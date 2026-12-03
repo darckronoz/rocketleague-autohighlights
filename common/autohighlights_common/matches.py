@@ -1,13 +1,14 @@
 """Access to the `matches` table, which tracks each replay through the pipeline jobs."""
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, fields
 from enum import StrEnum
 from typing import Self
 from uuid import UUID
 
 import psycopg
+from psycopg.types.json import Jsonb
 
 from autohighlights_common.jobs import require_env
 
@@ -23,10 +24,33 @@ class MatchStatus(StrEnum):
 
 
 @dataclass(frozen=True)
+class ProPlayer:
+    """A pro player of a match, as stored in the `pro_players` JSONB array.
+
+    Matches scraped before platform IDs were stored only have a name.
+    """
+
+    name: str
+    platform: str | None = None
+    platform_id: str | None = None
+    team: str | None = None
+    mvp: bool = False
+    on_winning_team: bool = False
+
+    @classmethod
+    def from_dict(cls, data: dict) -> Self:
+        return cls(**{field.name: data[field.name] for field in fields(cls) if field.name in data})
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+
+@dataclass(frozen=True)
 class Match:
     id: int
     ballchasing_id: UUID
     download_url: str
+    pro_players: tuple[ProPlayer, ...]
 
 
 class MatchRepository:
@@ -52,7 +76,7 @@ class MatchRepository:
             self._connection.close()
             self._connection = None
 
-    def insert_if_new(self, ballchasing_id: str, download_url: str, pro_players: list[str]) -> bool:
+    def insert_if_new(self, ballchasing_id: str, download_url: str, pro_players: Sequence[ProPlayer]) -> bool:
         """Insert the replay as a ready match. Returns False if it is already tracked."""
         row = self._connection.execute(
             """
@@ -61,7 +85,7 @@ class MatchRepository:
             ON CONFLICT (ballchasing_id) DO NOTHING
             RETURNING id
             """,
-            (ballchasing_id, download_url, pro_players, MatchStatus.READY.value),
+            (ballchasing_id, download_url, Jsonb([player.to_dict() for player in pro_players]), MatchStatus.READY.value),
         ).fetchone()
         return row is not None
 
@@ -75,7 +99,7 @@ class MatchRepository:
         with self._connection.transaction():
             row = self._connection.execute(
                 """
-                SELECT id, ballchasing_id, download_url
+                SELECT id, ballchasing_id, download_url, pro_players
                 FROM matches
                 WHERE status = %s
                 ORDER BY created_at, id
@@ -84,7 +108,7 @@ class MatchRepository:
                 """,
                 (status.value,),
             ).fetchone()
-            yield Match(*row) if row else None
+            yield _to_match(row) if row else None
 
     def update_status(self, match_id: int, status: MatchStatus) -> None:
         self._update(match_id, "UPDATE matches SET status = %s WHERE id = %s", (status.value, match_id))
@@ -99,3 +123,13 @@ class MatchRepository:
     def _update(self, match_id: int, query: str, params: tuple) -> None:
         if self._connection.execute(query, params).rowcount != 1:
             raise LookupError(f"Match {match_id} does not exist.")
+
+
+def _to_match(row: tuple) -> Match:
+    match_id, ballchasing_id, download_url, pro_players = row
+    return Match(
+        id=match_id,
+        ballchasing_id=ballchasing_id,
+        download_url=download_url,
+        pro_players=tuple(ProPlayer.from_dict(player) for player in pro_players),
+    )

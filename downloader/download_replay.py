@@ -7,6 +7,7 @@ from pathlib import Path
 import requests
 
 from autohighlights_common.ballchasing import TIMEOUT_SECONDS, create_session
+from autohighlights_common.files import write_atomically
 from autohighlights_common.jobs import exit_on_error, require_env
 from autohighlights_common.matches import MatchRepository, MatchStatus
 
@@ -18,16 +19,11 @@ PERMANENT_HTTP_STATUSES = {HTTPStatus.NOT_FOUND, HTTPStatus.GONE}
 
 def download_file(session: requests.Session, url: str, dest: Path) -> None:
     """Stream `url` into `dest`. `dest` only appears once the whole file has been received."""
-    partial = dest.with_name(f"{dest.name}.part")
-    try:
-        with session.get(url, stream=True, timeout=TIMEOUT_SECONDS) as response:
-            response.raise_for_status()
-            with partial.open("wb") as file:
-                for chunk in response.iter_content(chunk_size=DOWNLOAD_CHUNK_BYTES):
-                    file.write(chunk)
-        partial.replace(dest)
-    finally:
-        partial.unlink(missing_ok=True)
+    with write_atomically(dest) as partial, session.get(url, stream=True, timeout=TIMEOUT_SECONDS) as response:
+        response.raise_for_status()
+        with partial.open("wb") as file:
+            for chunk in response.iter_content(chunk_size=DOWNLOAD_CHUNK_BYTES):
+                file.write(chunk)
 
 
 def main() -> None:

@@ -7,3 +7,4 @@ PoC/renderer/plugin/build/
 PoC/recordings/
 data/
 renderer/plugin/build/
+.pytest_cache/

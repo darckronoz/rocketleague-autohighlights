@@ -2,7 +2,10 @@ name: autohighlights-scraper
 
 services:
   scraper:
-    build: .
+    build:
+      context: .
+      additional_contexts:
+        common: ../common
     environment:
       BALLCHASING_API_TOKEN: ${BALLCHASING_API_TOKEN:?BALLCHASING_API_TOKEN is not set}
       POSTGRES_HOST: db

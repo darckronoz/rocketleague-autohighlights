@@ -5,18 +5,12 @@ from datetime import datetime, timedelta, timezone
 
 import requests
 
-API_BASE_URL = "https://ballchasing.com/api"
+from autohighlights_common.ballchasing import API_BASE_URL, TIMEOUT_SECONDS
+
 PLAYLIST = "ranked-doubles"
 DAYS_BACK = 7
 PAGE_SIZE = 200
-TIMEOUT_SECONDS = 30
 TEAMS = ("blue", "orange")
-
-
-def create_session(token: str) -> requests.Session:
-    session = requests.Session()
-    session.headers["Authorization"] = token
-    return session
 
 
 def iter_recent_pro_replays(session: requests.Session) -> Iterator[dict]:

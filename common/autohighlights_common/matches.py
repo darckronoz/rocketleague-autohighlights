@@ -5,6 +5,8 @@ from typing import Self
 
 import psycopg
 
+from autohighlights_common.jobs import require_env
+
 
 class MatchStatus(StrEnum):
     READY = "ready"
@@ -19,6 +21,15 @@ class MatchRepository:
     def __init__(self, host: str, dbname: str, user: str, password: str):
         self._settings = {"host": host, "dbname": dbname, "user": user, "password": password}
         self._connection: psycopg.Connection | None = None
+
+    @classmethod
+    def from_env(cls) -> Self:
+        return cls(
+            host=require_env("POSTGRES_HOST"),
+            dbname=require_env("POSTGRES_DB"),
+            user=require_env("POSTGRES_USER"),
+            password=require_env("POSTGRES_PASSWORD"),
+        )
 
     def __enter__(self) -> Self:
         self._connection = psycopg.connect(**self._settings, autocommit=True)

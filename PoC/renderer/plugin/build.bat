@@ -1,0 +1,37 @@
+@echo off
+rem Builds ReplayLoader.dll against the BakkesMod SDK and installs it into BakkesMod.
+rem Requires Visual Studio with the "Desktop development with C++" workload.
+setlocal
+
+set "BAKKESMOD=%APPDATA%\bakkesmod\bakkesmod"
+set "SDK=%BAKKESMOD%\bakkesmodsdk"
+set "OUT=%~dp0build"
+set "COMMAND=ah_load_replay"
+set "WHITELIST=%BAKKESMOD%\data\rcon_commands.cfg"
+
+if not exist "%SDK%\lib\pluginsdk.lib" (
+  echo BakkesMod SDK not found at %SDK%
+  exit /b 1
+)
+
+for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSDIR=%%i"
+if not defined VSDIR (
+  echo No Visual Studio with the "Desktop development with C++" workload found.
+  exit /b 1
+)
+call "%VSDIR%\VC\Auxiliary\Build\vcvars64.bat" >nul || exit /b 1
+
+if not exist "%OUT%" mkdir "%OUT%"
+cl /nologo /LD /MD /O2 /EHsc /std:c++20 /W3 /DNDEBUG ^
+  /I "%SDK%\include" "%~dp0ReplayLoader.cpp" ^
+  /Fo"%OUT%\\" /Fe"%OUT%\ReplayLoader.dll" ^
+  /link "%SDK%\lib\pluginsdk.lib" || exit /b 1
+
+copy /Y "%OUT%\ReplayLoader.dll" "%BAKKESMOD%\plugins\" >nul || (
+  echo Could not copy the DLL. If the game is running, run "plugin unload replayloader" in the BakkesMod console first.
+  exit /b 1
+)
+
+findstr /x /c:"%COMMAND%" "%WHITELIST%" >nul || (echo.& echo %COMMAND%)>>"%WHITELIST%"
+
+echo Installed ReplayLoader.dll and whitelisted %COMMAND% for rcon.

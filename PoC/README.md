@@ -1,3 +1,6 @@
+# COMPLETED / APPROVED
+This passes the test, everything is working as expected, I leave the PoC here without audio, without hiding the HUD in the game and without changing the camera because with this I already know it works so I am now starting the main program develpoment.
+
 On this folder I will build the proof of concept, we need to do the main steps to see if it will work
 
 the most important part of this PoC is the renderer working

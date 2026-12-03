@@ -1,4 +1,7 @@
 
+PoC:
+- [ ] in progress
+
 JOBS:
 
 - [ ] Scrapper (the one that looks for the plays on ball chase) will need the username of the player (or unique id) and a date range.
@@ -10,3 +13,7 @@ JOBS:
 - [ ] Cleaner (this one takes the already uploaded videos and cleans all the leftover files on the PC or instance)
 
 This architecture is thinked to work either just local or with multiple jobs running in the cloud fully automated.
+
+IDEAS:
+
+- [ ] Record at 240 Fps if the computer allows at 2x game speed, then with ffmepg slow down to normal speed, tweack this to reduce recording times and optimize for 30FPS gameplay or 60.

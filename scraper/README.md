@@ -22,3 +22,5 @@ From the `scraper` folder:
 ```bash
 docker compose --env-file ../.env run --rm --build scraper
 ```
+
+The image installs the shared [`common`](../common/README.md) package.

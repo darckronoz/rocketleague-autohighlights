@@ -2,6 +2,8 @@
 
 PostgreSQL database that tracks every match and its status through the jobs (`ready` → `downloaded` → `rendered` → `edited` → `uploaded` → `cleaned`).
 
+A match that a job cannot process is set to `failed`, and the reason goes in its `error` column.
+
 - `db`: Postgres 19. Data lives in the `autohighlights-db_pgdata` volume, so it survives `down`/`up`. It is published on `127.0.0.1:${POSTGRES_HOST_PORT}`.
 - `migrate`: [dbmate](https://github.com/amacneil/dbmate). It applies the pending SQL files in `migrations/` once the DB is healthy, then exits.
 
@@ -31,7 +33,7 @@ docker compose --env-file ../.env run --rm migrate status      # list applied an
 docker compose --env-file ../.env run --rm migrate rollback    # undo the latest migration
 ```
 
-To add a status, write a migration that drops `matches_status_check` and adds it again with the new value. Add the value to `MatchStatus` in `scraper/matches.py` as well.
+To add a status, write a migration that drops `matches_status_check` and adds it again with the new value. Add the value to `MatchStatus` in `common/autohighlights_common/matches.py` as well.
 
 ## psql
 

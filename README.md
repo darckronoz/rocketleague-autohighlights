@@ -7,7 +7,7 @@ JOBS:
 - [x] Container DB (just a DB to save the status of each job so that every job can resume an in progress job in case of an unexpected failure or shutdown). See [db/README.md](db/README.md).
 - [x] Downloader (the jobs that grabs the jobs from the DB with a 'ready' status, downloads it and puts it on 'downloaded'). See [downloader/README.md](downloader/README.md).
 - [x] Renderer (the main and complex thing) (This one is an automation of rocket league to grab the file from ballchasing as input and output a video ready to be edited). See [renderer/README.md](renderer/README.md).
-- [ ] Editor (this one edits the video, for now it should just add an intro and outro, in the future it can be improved to create shorts, add subtitles etc). Started: it brings fast renders back to normal speed. See [editor/README.md](editor/README.md).
+- [ ] Editor (this one edits the video, for now it should just add an intro and outro, in the future it can be improved to create shorts, add subtitles etc)
 - [ ] Uploader ( this one takes the output from the editor and uploads it to youtube)
 - [ ] Cleaner (this one takes the already uploaded videos and cleans all the leftover files on the PC or instance)
 

@@ -1,0 +1,211 @@
+"""Play a replay in Rocket League through BakkesMod rcon and the AutoHighlights plugin (plugin/AutoHighlights.cpp).
+
+Runs with Windows Python: BakkesMod rcon only listens on the Windows localhost.
+"""
+
+import json
+import os
+import re
+import time
+from collections.abc import Callable
+from pathlib import Path
+
+import websocket
+
+from errors import ReplayFailed, ReplayRejected, SetupError
+from players import ReplayPlayer
+
+BAKKESMOD_DIR = Path(os.path.expandvars(r"%APPDATA%\bakkesmod\bakkesmod"))
+BAKKESMOD_CONFIG = BAKKESMOD_DIR / "cfg" / "config.cfg"
+STATUS_FILE = BAKKESMOD_DIR / "data" / "autohighlights_status.json"
+PLUGIN_NAME = "autohighlights"
+PLUGIN_VERSION = "1.0.0"
+LOAD_COMMAND = "autohighlights_load"
+VIEW_COMMAND = "autohighlights_view"
+RELEASE_COMMAND = "autohighlights_release"
+EXIT_COMMAND = "autohighlights_exit"
+DEFAULT_RCON_PORT = 9002
+CONNECT_TIMEOUT_SECONDS = 5
+POLL_INTERVAL_SECONDS = 0.5
+STATUS_MAX_AGE_SECONDS = 3
+PLUGIN_READY_TIMEOUT_SECONDS = 15
+EXIT_TIMEOUT_SECONDS = 30
+LOAD_TIMEOUT_SECONDS = 60
+VIEW_TIMEOUT_SECONDS = 10
+RELEASE_TIMEOUT_SECONDS = 10
+END_MARGIN_FRAMES = 2
+NEAR_END_RATIO = 0.95
+END_STALL_SECONDS = 3
+STUCK_SECONDS = 10
+STATUS_LOST_SECONDS = 10
+VIEW_LOST_SECONDS = 3
+MAX_PLAYBACK_SECONDS = 30 * 60
+BUILD_HINT = r"Run renderer\plugin\build.bat, then 'plugin reload autohighlights' in the BakkesMod console (F6)."
+
+
+def rcon_settings() -> tuple[int, str]:
+    if not BAKKESMOD_CONFIG.exists():
+        raise SetupError(f"BakkesMod config not found at {BAKKESMOD_CONFIG}. Is BakkesMod installed?")
+    text = BAKKESMOD_CONFIG.read_text(encoding="utf-8", errors="replace")
+    port = re.search(r'^rcon_port "(\d+)"', text, re.MULTILINE)
+    password = re.search(r'^rcon_password "([^"]*)"', text, re.MULTILINE)
+    if not password:
+        raise SetupError(f"rcon_password not found in {BAKKESMOD_CONFIG}")
+    return int(port[1]) if port else DEFAULT_RCON_PORT, password[1]
+
+
+def read_status() -> dict | None:
+    """The plugin's last status, or None if there is none that is up to date."""
+    try:
+        status = json.loads(STATUS_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return status if time.time() - status["time"] < STATUS_MAX_AGE_SECONDS else None
+
+
+def wait_for_status(condition: Callable[[dict], bool], timeout: float) -> dict | None:
+    """The first up-to-date status that meets `condition`, or None if none does within `timeout` seconds."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        status = read_status()
+        if status and condition(status):
+            return status
+        time.sleep(POLL_INTERVAL_SECONDS)
+    return None
+
+
+def is_error(status: dict) -> bool:
+    return status["last_event"].startswith("error")
+
+
+class RocketLeague:
+    def __init__(self):
+        self._port, self._password = rcon_settings()
+
+    def send(self, *commands: str) -> None:
+        """Send commands over a new rcon connection: BakkesMod drops idle connections after a few seconds."""
+        try:
+            connection = websocket.create_connection(f"ws://127.0.0.1:{self._port}", timeout=CONNECT_TIMEOUT_SECONDS)
+        except (OSError, websocket.WebSocketException) as error:
+            raise SetupError(
+                f"Cannot reach BakkesMod rcon on port {self._port}. "
+                f"Start Rocket League with BakkesMod injected. ({error})"
+            ) from error
+        try:
+            connection.send(f"rcon_password {self._password}")
+            if connection.recv() != "authyes":
+                raise SetupError("BakkesMod rcon rejected the password.")
+            for command in commands:
+                connection.send(command)
+        except (OSError, websocket.WebSocketException) as error:
+            raise SetupError(f"Lost the BakkesMod rcon connection: {error}") from error
+        finally:
+            connection.close()
+
+    def status(self) -> dict:
+        status = read_status()
+        if status is None:
+            raise SetupError("The AutoHighlights plugin status is not updating. Is Rocket League still running?")
+        return status
+
+    def ensure_plugin(self) -> None:
+        """Load the plugin unless it already runs, so BakkesMod's "plugin loaded" notice stays out of the video."""
+        status = read_status()
+        if status is None:
+            self.send("rcon_refresh_allowed", f"plugin load {PLUGIN_NAME}")
+            status = wait_for_status(lambda _: True, PLUGIN_READY_TIMEOUT_SECONDS)
+            if status is None:
+                raise SetupError(f"The AutoHighlights plugin did not start. {BUILD_HINT}")
+        if status.get("version") != PLUGIN_VERSION:
+            raise SetupError(
+                f"Rocket League runs version {status.get('version')} of the AutoHighlights plugin, "
+                f"the renderer needs {PLUGIN_VERSION}. {BUILD_HINT}"
+            )
+
+    def exit_replay(self) -> None:
+        if not self.status()["in_replay"]:
+            return
+        self.send(EXIT_COMMAND)
+        if wait_for_status(lambda s: not s["in_replay"], EXIT_TIMEOUT_SECONDS) is None:
+            raise SetupError(f"Rocket League did not leave the replay within {EXIT_TIMEOUT_SECONDS} s.")
+
+    def load(self, replay_path: Path) -> list[ReplayPlayer]:
+        """Load the replay paused on its first frame and return its players."""
+        if '"' in str(replay_path):
+            raise SetupError(f"The replay path cannot contain quotes: {replay_path}")
+        load_count = self.status()["load_count"]
+        self.send(f'{LOAD_COMMAND} "{replay_path}"')
+        status = wait_for_status(
+            lambda s: s["load_count"] > load_count and (is_error(s) or s["last_event"] == "held"),
+            LOAD_TIMEOUT_SECONDS,
+        )
+        if status is None:
+            raise ReplayFailed(f"The replay did not start within {LOAD_TIMEOUT_SECONDS} s.")
+        if is_error(status):
+            raise SetupError(f"The plugin could not load {replay_path}: {status['last_event']}")
+        if status["file_corrupted"]:
+            raise ReplayRejected("Rocket League reports the replay file as corrupted.")
+        return [ReplayPlayer.from_status(player) for player in status["players"]]
+
+    def view(self, player: ReplayPlayer) -> None:
+        """Follow the player in player view, with the HUD the plugin sets."""
+        self.send(f'{VIEW_COMMAND} "{player.key}"')
+        status = wait_for_status(
+            lambda s: is_error(s) or (s["view"] is not None and s["view"]["player"] == player.key and s["view"]["ok"]),
+            VIEW_TIMEOUT_SECONDS,
+        )
+        if status is None or is_error(status):
+            last = status or read_status()
+            raise ReplayFailed(f"Could not follow {player.describe()} in the replay. Last status: {last}")
+
+    def release(self) -> None:
+        """Resume the replay that load() left paused."""
+        self.send(RELEASE_COMMAND)
+        status = wait_for_status(
+            lambda s: is_error(s) or (s["last_event"] == "released" and not s["paused"]), RELEASE_TIMEOUT_SECONDS
+        )
+        if status is None or is_error(status):
+            raise ReplayFailed(f"The replay did not resume. Last status: {status or read_status()}")
+
+    def wait_for_end(self, check: Callable[[], None]) -> None:
+        """Block until the replay finishes playing, calling `check` on every poll.
+
+        The last frames sometimes stop advancing short of num_frames, so a stall near the end also counts
+        as the end. A stall earlier means playback is stuck.
+        """
+        now = time.monotonic()
+        deadline = now + MAX_PLAYBACK_SECONDS
+        last_frame, last_change, last_seen, view_lost_since = None, now, now, None
+        while time.monotonic() < deadline:
+            time.sleep(POLL_INTERVAL_SECONDS)
+            check()
+            now = time.monotonic()
+            status = read_status()
+            if status is None:
+                if now - last_seen > STATUS_LOST_SECONDS:
+                    raise ReplayFailed("The plugin status stopped updating during playback. Did Rocket League crash?")
+                continue
+            last_seen = now
+
+            frame, total = status["frame"], status["num_frames"]
+            if not status["in_replay"]:
+                raise ReplayFailed(f"Rocket League left the replay at frame {last_frame}.")
+            if total > 0 and frame >= total - END_MARGIN_FRAMES:
+                return
+
+            if status["view"] and status["view"]["ok"]:
+                view_lost_since = None
+            else:
+                view_lost_since = view_lost_since or now
+                if now - view_lost_since >= VIEW_LOST_SECONDS:
+                    raise ReplayFailed(f"Lost the pro's view at frame {frame} of {total}: {status['view']}")
+
+            if frame != last_frame:
+                last_frame, last_change = frame, now
+                continue
+            stalled = now - last_change
+            if total > 0 and frame > total * NEAR_END_RATIO and stalled >= END_STALL_SECONDS:
+                return
+            if stalled >= STUCK_SECONDS:
+                raise ReplayFailed(f"Replay playback is stuck at frame {frame} of {total}.")
+        raise ReplayFailed(f"The replay did not end within {MAX_PLAYBACK_SECONDS // 60} minutes.")

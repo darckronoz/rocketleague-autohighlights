@@ -1,6 +1,5 @@
 
-PoC:
-- [ ] in progress
+
 
 JOBS:
 
@@ -17,3 +16,6 @@ This architecture is thinked to work either just local or with multiple jobs run
 IDEAS:
 
 - [ ] Record at 240 Fps if the computer allows at 2x game speed, then with ffmepg slow down to normal speed, tweack this to reduce recording times and optimize for 30FPS gameplay or 60.
+
+PoC:
+- [x] Completed

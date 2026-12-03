@@ -5,7 +5,6 @@ Python package (`autohighlights_common`) with the code that more than one job ne
 - `matches`: the `matches` table: `MatchStatus`, `ProPlayer` (an entry of the `pro_players` JSONB column) and `MatchRepository`.
 - `ballchasing`: an authenticated ballchasing.com API session.
 - `jobs`: `require_env` and `exit_on_error` for the job entry points.
-- `files`: `write_atomically`, which writes a file under a `.part` name and renames it once complete, and `require_free_space`.
 
 Its dependencies are version ranges. Each job pins exact versions in its own `requirements.txt`.
 

@@ -4,6 +4,7 @@ Runs with Windows Python: it drives Rocket League (BakkesMod rcon) and OBS, whic
 """
 
 import os
+import shutil
 import sys
 import time
 from collections.abc import Iterator
@@ -15,7 +16,6 @@ import websocket
 from dotenv import load_dotenv
 from obsws_python.error import OBSSDKError
 
-from autohighlights_common.files import require_free_space
 from autohighlights_common.jobs import exit_on_error, require_env
 from autohighlights_common.matches import Match, MatchRepository, MatchStatus, ProPlayer
 
@@ -73,6 +73,12 @@ def choice_setting(name: str, choices: tuple[int, ...]) -> int:
 def resolve_dir(env_name: str, default: str) -> Path:
     """A folder from the environment. Relative paths are relative to the renderer folder, like the other jobs'."""
     return (RENDERER_DIR / (os.getenv(env_name) or default)).resolve()
+
+
+def check_free_space(folder: Path) -> None:
+    free = shutil.disk_usage(folder).free
+    if free < MIN_FREE_DISK_BYTES:
+        raise SetupError(f"Only {free / 1024**3:.1f} GB free in {folder}. The renderer needs {MIN_FREE_DISK_BYTES // 1024**3} GB.")
 
 
 def clear_folder(folder: Path) -> None:
@@ -170,7 +176,7 @@ def main() -> None:
         partial_dir = renders_dir / PARTIAL_DIR_NAME
         partial_dir.mkdir(parents=True, exist_ok=True)
         clear_folder(partial_dir)
-        require_free_space(renders_dir, MIN_FREE_DISK_BYTES)
+        check_free_space(renders_dir)
 
         with MatchRepository.from_env() as matches, matches.claim_next(MatchStatus.DOWNLOADED) as match:
             if match is None:

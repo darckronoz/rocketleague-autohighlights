@@ -1,0 +1,32 @@
+# Downloader
+
+One-shot job that downloads the replay file of one `ready` match and marks the match `downloaded`.
+
+On each run it:
+
+1. Takes the oldest match with status `ready` and locks its row until the run ends. Rows locked by another downloader are skipped, so several downloaders can run at the same time.
+2. Downloads `download_url` with the ballchasing API token into `<ballchasing_id>.replay.part`, then renames it to `<ballchasing_id>.replay`. A `.replay` file is always complete.
+3. Sets the match to `downloaded`, then exits.
+
+If there is no `ready` match, it prints a message and exits without error.
+
+## Failures
+
+- **The replay is gone from ballchasing** (HTTP 404 or 410): the match is set to `failed`, with the reason in its `error` column, and the job exits with code 1. That match is not tried again.
+- **Anything else** (invalid token, rate limit, ballchasing or network down, disk or DB error): nothing is written to the DB, so the match stays `ready` for the next run. No partial file is left behind, and the job exits with code 1.
+- **The job is killed mid-download**: the DB rolls the claim back, so the match stays `ready`. The next run overwrites any leftover `.part` file.
+
+## Setup
+
+1. Fill in `BALLCHASING_API_TOKEN` and the `POSTGRES_*` variables in the `.env` file at the repo root (see `.env.example`). `REPLAYS_HOST_DIR` sets where the replays go on the host. It defaults to `data/replays` at the repo root, which is ignored by git.
+2. Start the DB (see `db/README.md`). The downloader joins its `autohighlights` network.
+
+## Run
+
+From the `downloader` folder:
+
+```bash
+docker compose --env-file ../.env run --rm --build downloader
+```
+
+The image installs the shared [`common`](../common/README.md) package.

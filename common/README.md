@@ -1,0 +1,30 @@
+# Common
+
+Python package (`autohighlights_common`) with the code that more than one job needs:
+
+- `matches`: the `matches` table: `MatchStatus` and `MatchRepository`.
+- `ballchasing`: an authenticated ballchasing.com API session.
+- `jobs`: `require_env` and `exit_on_error` for the job entry points.
+
+Its dependencies are version ranges. Each job pins exact versions in its own `requirements.txt`.
+
+## Use it in a job
+
+The job's `compose.yml` passes this folder as an extra build context named `common`:
+
+```yaml
+build:
+  context: .
+  additional_contexts:
+    common: ../common
+```
+
+The job's `Dockerfile` installs it from that context, without copying it into the image:
+
+```dockerfile
+COPY requirements.txt .
+RUN --mount=type=bind,from=common,target=/tmp/common,rw \
+    pip install --no-cache-dir -r requirements.txt /tmp/common
+```
+
+Outside Docker, install it in the job's virtual environment with `pip install -e ../common`.

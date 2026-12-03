@@ -2,7 +2,7 @@
 
 from autohighlights_common.ballchasing import create_session
 from autohighlights_common.jobs import exit_on_error, require_env
-from autohighlights_common.matches import MatchRepository, ProPlayer
+from autohighlights_common.matches import MatchRepository
 
 from ballchasing import (
     DAYS_BACK,
@@ -13,10 +13,6 @@ from ballchasing import (
 )
 
 REPLAY_PAGE_URL = "https://ballchasing.com/replay"
-
-
-def describe(pro: ProPlayer) -> str:
-    return f"{pro.name} ({pro.platform}, {pro.team}{', MVP' if pro.mvp else ''})"
 
 
 def main() -> None:
@@ -35,7 +31,7 @@ def main() -> None:
             if matches.insert_if_new(replay_id, url, pros):
                 print(f"Title:    {replay.get('replay_title')}")
                 print(f"Date:     {replay.get('date')}")
-                print(f"Pros:     {', '.join(describe(pro) for pro in pros)}")
+                print(f"Pros:     {', '.join(pro.describe() for pro in pros)}")
                 print(f"Page:     {REPLAY_PAGE_URL}/{replay_id}")
                 print(f"Download: {url}")
                 return

@@ -47,6 +47,9 @@ class ProPlayer:
     def to_dict(self) -> dict:
         return asdict(self)
 
+    def describe(self) -> str:
+        return f"{self.name} ({self.platform}, {self.team}{', MVP' if self.mvp else ''})"
+
 
 @dataclass(frozen=True)
 class Match:

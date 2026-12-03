@@ -2,3 +2,5 @@ PoC/output/
 .env
 .venv/
 __pycache__/
+PoC/renderer/plugin/build/
+.venv-win/

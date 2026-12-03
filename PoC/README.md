@@ -34,3 +34,35 @@ pip install -r requirements.txt
 ```bash
 python download_replay.py
 ```
+
+## Replay loader
+
+`renderer/load_replay.py` loads a `.replay` file into Rocket League and starts playing it. It sends commands over BakkesMod rcon to our own BakkesMod plugin (`renderer/plugin/ReplayLoader.cpp`), which loads the file and reports its state in `%APPDATA%\bakkesmod\bakkesmod\data\replayloader_status.json`.
+
+It runs on **Windows** (PowerShell or cmd), not WSL, because BakkesMod rcon only listens on the Windows localhost.
+
+### One-time setup
+
+1. In Visual Studio Installer, modify your Visual Studio install and tick **Desktop development with C++**.
+2. Build and install the plugin. This copies `ReplayLoader.dll` into the BakkesMod plugins folder and allows the `ah_load_replay` command over rcon:
+
+```powershell
+PoC\renderer\plugin\build.bat
+```
+
+3. Create a Windows venv from the `PoC` folder:
+
+```powershell
+python -m venv .venv-win
+.venv-win\Scripts\pip install -r requirements.txt
+```
+
+### Run
+
+Open Rocket League with BakkesMod injected and stay at the main menu, then from the `PoC` folder:
+
+```powershell
+.venv-win\Scripts\python renderer\load_replay.py output\<replay_id>.replay
+```
+
+It exits once the replay is playing, or with an error message if it could not load it.

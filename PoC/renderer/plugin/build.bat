@@ -6,7 +6,7 @@ setlocal
 set "BAKKESMOD=%APPDATA%\bakkesmod\bakkesmod"
 set "SDK=%BAKKESMOD%\bakkesmodsdk"
 set "OUT=%~dp0build"
-set "COMMAND=ah_load_replay"
+set "COMMANDS=ah_load_replay,ah_release"
 set "WHITELIST=%BAKKESMOD%\data\rcon_commands.cfg"
 
 if not exist "%SDK%\lib\pluginsdk.lib" (
@@ -32,6 +32,6 @@ copy /Y "%OUT%\ReplayLoader.dll" "%BAKKESMOD%\plugins\" >nul || (
   exit /b 1
 )
 
-findstr /x /c:"%COMMAND%" "%WHITELIST%" >nul || (echo.& echo %COMMAND%)>>"%WHITELIST%"
+powershell -NoProfile -Command "$lines = @(Get-Content '%WHITELIST%'); foreach ($c in '%COMMANDS%'.Split(',')) { if ($lines -notcontains $c) { $lines += $c } }; Set-Content '%WHITELIST%' $lines -Encoding ascii" || exit /b 1
 
-echo Installed ReplayLoader.dll and whitelisted %COMMAND% for rcon.
+echo Installed ReplayLoader.dll and whitelisted %COMMANDS% for rcon.

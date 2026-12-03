@@ -23,10 +23,15 @@ then an automation to convert that url into a final video (this is the important
 ### Setup
 
 1. Log in with Steam on https://ballchasing.com and generate an API token on https://ballchasing.com/upload
-2. From the `PoC` folder:
+2. From the repo root, create the shared `.env` (also used by the `db` and `scraper` projects):
 
 ```bash
 cp .env.example .env              # then paste your token in BALLCHASING_API_TOKEN
+```
+
+3. From the `PoC` folder:
+
+```bash
 python -m venv .venv
 source .venv/bin/activate         # Windows: .venv\Scripts\activate
 pip install -r requirements.txt

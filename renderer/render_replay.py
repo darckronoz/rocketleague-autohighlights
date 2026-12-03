@@ -215,7 +215,7 @@ def print_game_fps(game_fps: tuple[float, ...], record_fps: int) -> None:
     print(f"Game fps: {sum(game_fps) / len(game_fps):.0f} average, {min(game_fps):.0f} lowest")
     if min(game_fps) < record_fps * GAME_FPS_TOLERANCE:
         print(f"Warning:  Rocket League drew fewer than the {record_fps} fps OBS records, so the video repeats "
-              "frames. Raise its frame rate cap, or lower RENDER_SPEED or VIDEO_FPS.", file=sys.stderr)
+              "frames. Raise its frame rate cap, or lower RENDER_SPEED or VIDEO_FPS.")
 
 
 if __name__ == "__main__":

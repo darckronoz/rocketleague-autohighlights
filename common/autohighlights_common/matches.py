@@ -1,5 +1,6 @@
 """Access to the `matches` table, which tracks each replay through the pipeline jobs."""
 
+import os
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, fields
@@ -11,6 +12,8 @@ import psycopg
 from psycopg.types.json import Jsonb
 
 from autohighlights_common.jobs import require_env
+
+DEFAULT_PORT = 5432
 
 
 class MatchStatus(StrEnum):
@@ -54,14 +57,15 @@ class Match:
 
 
 class MatchRepository:
-    def __init__(self, host: str, dbname: str, user: str, password: str):
-        self._settings = {"host": host, "dbname": dbname, "user": user, "password": password}
+    def __init__(self, host: str, dbname: str, user: str, password: str, port: int = DEFAULT_PORT):
+        self._settings = {"host": host, "port": port, "dbname": dbname, "user": user, "password": password}
         self._connection: psycopg.Connection | None = None
 
     @classmethod
     def from_env(cls) -> Self:
         return cls(
             host=require_env("POSTGRES_HOST"),
+            port=int(os.getenv("POSTGRES_PORT") or DEFAULT_PORT),
             dbname=require_env("POSTGRES_DB"),
             user=require_env("POSTGRES_USER"),
             password=require_env("POSTGRES_PASSWORD"),
@@ -112,6 +116,23 @@ class MatchRepository:
 
     def update_status(self, match_id: int, status: MatchStatus) -> None:
         self._update(match_id, "UPDATE matches SET status = %s WHERE id = %s", (status.value, match_id))
+
+    def mark_rendered(self, match_id: int, player: ProPlayer) -> None:
+        self._update(
+            match_id,
+            "UPDATE matches SET status = %s, rendered_player = %s WHERE id = %s",
+            (MatchStatus.RENDERED.value, Jsonb(player.to_dict()), match_id),
+        )
+
+    def add_render_attempt(self, match_id: int) -> int:
+        """Count a failed render attempt and return how many there have been."""
+        row = self._connection.execute(
+            "UPDATE matches SET render_attempts = render_attempts + 1 WHERE id = %s RETURNING render_attempts",
+            (match_id,),
+        ).fetchone()
+        if row is None:
+            raise LookupError(f"Match {match_id} does not exist.")
+        return row[0]
 
     def mark_failed(self, match_id: int, error: str) -> None:
         self._update(

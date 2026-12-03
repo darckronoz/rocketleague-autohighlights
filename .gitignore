@@ -5,3 +5,4 @@ __pycache__/
 PoC/renderer/plugin/build/
 .venv-win/
 PoC/recordings/
+data/

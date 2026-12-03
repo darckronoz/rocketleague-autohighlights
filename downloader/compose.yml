@@ -1,0 +1,22 @@
+name: autohighlights-downloader
+
+services:
+  downloader:
+    build:
+      context: .
+      additional_contexts:
+        common: ../common
+    environment:
+      BALLCHASING_API_TOKEN: ${BALLCHASING_API_TOKEN:?BALLCHASING_API_TOKEN is not set}
+      POSTGRES_HOST: db
+      POSTGRES_USER: ${POSTGRES_USER:?POSTGRES_USER is not set}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is not set}
+      POSTGRES_DB: ${POSTGRES_DB:?POSTGRES_DB is not set}
+      REPLAYS_DIR: /data/replays
+    volumes:
+      - ${REPLAYS_HOST_DIR:-../data/replays}:/data/replays
+
+networks:
+  default:
+    name: autohighlights
+    external: true

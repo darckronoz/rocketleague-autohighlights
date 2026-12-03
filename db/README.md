@@ -1,0 +1,40 @@
+# DB
+
+PostgreSQL database that tracks every match and its status through the jobs (`ready` → `downloaded` → `rendered` → `edited` → `uploaded` → `cleaned`).
+
+- `db`: Postgres 19. Data lives in the `autohighlights-db_pgdata` volume, so it survives `down`/`up`. It is published on `127.0.0.1:${POSTGRES_HOST_PORT}`.
+- `migrate`: [dbmate](https://github.com/amacneil/dbmate). It applies the pending SQL files in `migrations/` once the DB is healthy, then exits.
+
+Other job projects reach the DB at host `db` on the `autohighlights` Docker network that this project creates.
+
+## Setup
+
+Fill in the `POSTGRES_*` variables in the `.env` file at the repo root (see `.env.example`).
+
+## Run
+
+From the `db` folder:
+
+```bash
+docker compose --env-file ../.env up -d     # start the DB and apply pending migrations
+docker compose --env-file ../.env down      # stop it (data stays in the volume)
+```
+
+`--env-file` is needed because the `.env` file is shared with the other projects at the repo root.
+
+## Migrations
+
+To add a migration, create `migrations/<YYYYMMDDHHMMSS>_<name>.sql` with a `-- migrate:up` section and a `-- migrate:down` section. The next `up -d` applies it.
+
+```bash
+docker compose --env-file ../.env run --rm migrate status      # list applied and pending migrations
+docker compose --env-file ../.env run --rm migrate rollback    # undo the latest migration
+```
+
+To add a status, write a migration that drops `matches_status_check` and adds it again with the new value. Add the value to `MatchStatus` in `scraper/matches.py` as well.
+
+## psql
+
+```bash
+docker compose --env-file ../.env exec db psql -U autohighlights -d autohighlights
+```

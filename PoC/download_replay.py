@@ -18,15 +18,16 @@ TIMEOUT_SECONDS = 30
 DOWNLOAD_CHUNK_BYTES = 64 * 1024
 TEAMS = ("blue", "orange")
 POC_DIR = Path(__file__).resolve().parent
+ENV_FILE = POC_DIR.parent / ".env"
 OUTPUT_DIR = POC_DIR / "output"
 
 
 def load_api_token() -> str:
-    load_dotenv(POC_DIR / ".env")
+    load_dotenv(ENV_FILE)
     token = os.getenv("BALLCHASING_API_TOKEN", "").strip()
     if not token:
         sys.exit(
-            "BALLCHASING_API_TOKEN is not set. Copy PoC/.env.example to PoC/.env "
+            "BALLCHASING_API_TOKEN is not set. Copy .env.example to .env at the repo root "
             "and add your token from https://ballchasing.com/upload"
         )
     return token

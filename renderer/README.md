@@ -7,14 +7,14 @@ Unlike the other jobs, it runs on **Windows**, outside Docker. It drives Rocket 
 On each run it:
 
 1. Takes the oldest match with status `downloaded` and locks its row until the run ends. Rows locked by another renderer are skipped.
-2. Leaves any replay Rocket League is in. It then loads `<REPLAYS_HOST_DIR>/<ballchasing_id>.replay` paused on its first frame, through the AutoHighlights BakkesMod plugin (`plugin/AutoHighlights.cpp`).
-3. Picks the pro to follow, in this order: the MVP, a pro on the winning team, then the first pro. If that pro is not in the replay, it tries the next one.
+2. Leaves any replay Rocket League is in, and switches OBS to its `autohighlights` profile and scene collection.
+3. Loads `<REPLAYS_HOST_DIR>/<ballchasing_id>.replay` paused on its first frame, through the AutoHighlights BakkesMod plugin (`plugin/AutoHighlights.cpp`).
+4. Picks the pro to follow, in this order: the MVP, a pro on the winning team, then the first pro. If that pro is not in the replay, it tries the next one.
    - It finds the pro by platform ID: SteamID or Epic account ID.
    - As a last resort it matches the exact name on the same team. ballchasing sometimes changes special characters in names.
-4. Follows that pro in player view, using their own camera settings and ball cam, as they played.
+5. Follows that pro in player view, using their own camera settings and ball cam, as they played.
    - The replay controls and name tags are hidden.
    - The scoreboard, the clock and the pro's boost meter stay.
-5. Switches OBS to its `autohighlights` profile and scene collection.
 6. Brings Rocket League to the foreground, starts recording and resumes the replay.
 7. When the replay ends, it stops recording and saves the video as `<RENDERS_HOST_DIR>/<ballchasing_id>.mp4`: 1920x1080, 60 fps, H.264, with game sound. Then it goes back to the main menu.
 8. Sets the match to `rendered` and stores the followed pro in `rendered_player`.
@@ -35,7 +35,7 @@ Setup faults include:
 - Rocket League, BakkesMod or OBS is not open or not set up.
 - The plugin is outdated.
 - Rocket League lost focus, or OBS got no game sound in the first 15 s.
-- Less than 5 GB of free disk space.
+- Less than 20 GB of free disk space. A video takes up to about 0.8 GB per minute.
 - The replay file is missing.
 - A DB error.
 

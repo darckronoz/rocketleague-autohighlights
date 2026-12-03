@@ -6,3 +6,4 @@ PoC/renderer/plugin/build/
 .venv-win/
 PoC/recordings/
 data/
+renderer/plugin/build/

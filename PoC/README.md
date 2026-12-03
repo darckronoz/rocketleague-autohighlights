@@ -66,3 +66,35 @@ Open Rocket League with BakkesMod injected and stay at the main menu, then from 
 ```
 
 It exits once the replay is playing, or with an error message if it could not load it.
+
+## Recording
+
+`renderer/record_replay.py` records a replay with OBS:
+1. It loads the replay paused on its first frame and waits until OBS shows the game.
+2. It starts recording, resumes the replay, and stops recording when the replay ends.
+
+The video is saved as `PoC/recordings/<replay_id>.mp4` (ignored by git).
+
+Each run sets OBS to:
+- 2560x1440 at 120 fps
+- `PoC/recordings` as the recording folder
+- the `game` scene, with its `Game Capture` source pointed at `RocketLeague.exe` and capturing game audio
+- Desktop Audio and Mic/Aux muted, so only game sound is recorded
+
+These changes are not undone afterwards.
+
+### One-time setup
+
+1. OBS: **Tools > WebSocket Server Settings > Enable WebSocket server**. The script reads the port and password from OBS's own config.
+2. OBS: **Settings > Output > Recording**: Rate Control **CQP**, CQ Level **20**. The WebSocket API can't set encoder options.
+3. Rocket League: **Settings > Video > Frame Rate: Uncapped**.
+
+### Run
+
+Open OBS, then Rocket League with BakkesMod injected, and stay at the main menu. From the `PoC` folder:
+
+```powershell
+.venv-win\Scripts\python renderer\record_replay.py output\<replay_id>.replay
+```
+
+After recording, the script prints how many frames OBS skipped. Many skipped frames mean the GPU is too busy (for example, the uncapped game leaves OBS no headroom).

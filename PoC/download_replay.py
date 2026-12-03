@@ -3,6 +3,7 @@
 import json
 import os
 import sys
+from collections.abc import Iterator
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -15,6 +16,7 @@ PLAYLIST = "ranked-doubles"
 DAYS_BACK = 7
 TIMEOUT_SECONDS = 30
 DOWNLOAD_CHUNK_BYTES = 64 * 1024
+TEAMS = ("blue", "orange")
 POC_DIR = Path(__file__).resolve().parent
 OUTPUT_DIR = POC_DIR / "output"
 
@@ -58,6 +60,23 @@ def get_replay_details(session: requests.Session, replay_id: str) -> dict:
     return response.json()
 
 
+def iter_players(replay: dict) -> Iterator[dict]:
+    for team in TEAMS:
+        yield from replay.get(team, {}).get("players", [])
+
+
+def player_key(player: dict) -> tuple[str, str]:
+    player_id = player.get("id", {})
+    return player_id.get("platform", ""), player_id.get("id", "")
+
+
+def mark_pro_players(details: dict, replay_summary: dict) -> None:
+    """Copy the `pro` flag, only present in the replay list response, onto the detailed players."""
+    pro_keys = {player_key(player) for player in iter_players(replay_summary) if player.get("pro")}
+    for player in iter_players(details):
+        player["pro"] = player_key(player) in pro_keys
+
+
 def download_replay_file(session: requests.Session, replay_id: str, dest: Path) -> None:
     with session.get(
         f"{API_BASE_URL}/replays/{replay_id}/file", stream=True, timeout=TIMEOUT_SECONDS
@@ -85,7 +104,9 @@ def main() -> None:
         replay_path = OUTPUT_DIR / f"{replay_id}.replay"
         metadata_path = OUTPUT_DIR / f"{replay_id}.json"
 
-        save_metadata(get_replay_details(session, replay_id), metadata_path)
+        details = get_replay_details(session, replay_id)
+        mark_pro_players(details, replay)
+        save_metadata(details, metadata_path)
         download_replay_file(session, replay_id, replay_path)
     except requests.HTTPError as error:
         sys.exit(f"ballchasing API error: {error.response.status_code} {error.response.text}")

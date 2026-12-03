@@ -15,7 +15,7 @@ then an automation to convert that url into a final video (this is the important
 `download_replay.py` finds the most recent **ranked doubles** replay with at least one **pro player** played in the **last 7 days** on ballchasing.com and downloads it to `PoC/output/` (ignored by git):
 
 - `<replay_id>.replay`: the replay file
-- `<replay_id>.json`: the replay details (teams, players, stats)
+- `<replay_id>.json`: the replay details (teams, players, stats). Each player has a `pro` flag (`true` for pro players).
 
 ### Setup
 

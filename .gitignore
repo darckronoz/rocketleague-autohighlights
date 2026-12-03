@@ -4,3 +4,4 @@ PoC/output/
 __pycache__/
 PoC/renderer/plugin/build/
 .venv-win/
+PoC/recordings/

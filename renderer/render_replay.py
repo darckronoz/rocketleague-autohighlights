@@ -194,7 +194,7 @@ def main() -> None:
                 if attempts >= MAX_RENDER_ATTEMPTS:
                     matches.mark_failed(match.id, f"Render failed after {attempts} attempts: {error}")
             else:
-                matches.mark_rendered(match.id, result.pro)
+                matches.mark_rendered(match.id, result.pro, playback.speed)
 
         if failure:
             sys.exit(f"Match {match.ballchasing_id}: {failure}")

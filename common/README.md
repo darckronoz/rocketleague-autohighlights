@@ -2,7 +2,7 @@
 
 Python package (`autohighlights_common`) with the code that more than one job needs:
 
-- `matches`: the `matches` table: `MatchStatus` and `MatchRepository`.
+- `matches`: the `matches` table: `MatchStatus`, `ProPlayer` (an entry of the `pro_players` JSONB column) and `MatchRepository`.
 - `ballchasing`: an authenticated ballchasing.com API session.
 - `jobs`: `require_env` and `exit_on_error` for the job entry points.
 

@@ -1,15 +1,19 @@
 """Access to the `matches` table, which tracks each replay through the pipeline jobs."""
 
-from collections.abc import Iterator
+import os
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, fields
 from enum import StrEnum
 from typing import Self
 from uuid import UUID
 
 import psycopg
+from psycopg.types.json import Jsonb
 
 from autohighlights_common.jobs import require_env
+
+DEFAULT_PORT = 5432
 
 
 class MatchStatus(StrEnum):
@@ -23,21 +27,48 @@ class MatchStatus(StrEnum):
 
 
 @dataclass(frozen=True)
+class ProPlayer:
+    """A pro player of a match, as stored in the `pro_players` JSONB array.
+
+    Matches scraped before platform IDs were stored only have a name.
+    """
+
+    name: str
+    platform: str | None = None
+    platform_id: str | None = None
+    team: str | None = None
+    mvp: bool = False
+    on_winning_team: bool = False
+
+    @classmethod
+    def from_dict(cls, data: dict) -> Self:
+        return cls(**{field.name: data[field.name] for field in fields(cls) if field.name in data})
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+    def describe(self) -> str:
+        return f"{self.name} ({self.platform}, {self.team}{', MVP' if self.mvp else ''})"
+
+
+@dataclass(frozen=True)
 class Match:
     id: int
     ballchasing_id: UUID
     download_url: str
+    pro_players: tuple[ProPlayer, ...]
 
 
 class MatchRepository:
-    def __init__(self, host: str, dbname: str, user: str, password: str):
-        self._settings = {"host": host, "dbname": dbname, "user": user, "password": password}
+    def __init__(self, host: str, dbname: str, user: str, password: str, port: int = DEFAULT_PORT):
+        self._settings = {"host": host, "port": port, "dbname": dbname, "user": user, "password": password}
         self._connection: psycopg.Connection | None = None
 
     @classmethod
     def from_env(cls) -> Self:
         return cls(
             host=require_env("POSTGRES_HOST"),
+            port=int(os.getenv("POSTGRES_PORT") or DEFAULT_PORT),
             dbname=require_env("POSTGRES_DB"),
             user=require_env("POSTGRES_USER"),
             password=require_env("POSTGRES_PASSWORD"),
@@ -52,7 +83,7 @@ class MatchRepository:
             self._connection.close()
             self._connection = None
 
-    def insert_if_new(self, ballchasing_id: str, download_url: str, pro_players: list[str]) -> bool:
+    def insert_if_new(self, ballchasing_id: str, download_url: str, pro_players: Sequence[ProPlayer]) -> bool:
         """Insert the replay as a ready match. Returns False if it is already tracked."""
         row = self._connection.execute(
             """
@@ -61,7 +92,7 @@ class MatchRepository:
             ON CONFLICT (ballchasing_id) DO NOTHING
             RETURNING id
             """,
-            (ballchasing_id, download_url, pro_players, MatchStatus.READY.value),
+            (ballchasing_id, download_url, Jsonb([player.to_dict() for player in pro_players]), MatchStatus.READY.value),
         ).fetchone()
         return row is not None
 
@@ -75,7 +106,7 @@ class MatchRepository:
         with self._connection.transaction():
             row = self._connection.execute(
                 """
-                SELECT id, ballchasing_id, download_url
+                SELECT id, ballchasing_id, download_url, pro_players
                 FROM matches
                 WHERE status = %s
                 ORDER BY created_at, id
@@ -84,10 +115,27 @@ class MatchRepository:
                 """,
                 (status.value,),
             ).fetchone()
-            yield Match(*row) if row else None
+            yield _to_match(row) if row else None
 
     def update_status(self, match_id: int, status: MatchStatus) -> None:
         self._update(match_id, "UPDATE matches SET status = %s WHERE id = %s", (status.value, match_id))
+
+    def mark_rendered(self, match_id: int, player: ProPlayer) -> None:
+        self._update(
+            match_id,
+            "UPDATE matches SET status = %s, rendered_player = %s WHERE id = %s",
+            (MatchStatus.RENDERED.value, Jsonb(player.to_dict()), match_id),
+        )
+
+    def add_render_attempt(self, match_id: int) -> int:
+        """Count a failed render attempt and return how many there have been."""
+        row = self._connection.execute(
+            "UPDATE matches SET render_attempts = render_attempts + 1 WHERE id = %s RETURNING render_attempts",
+            (match_id,),
+        ).fetchone()
+        if row is None:
+            raise LookupError(f"Match {match_id} does not exist.")
+        return row[0]
 
     def mark_failed(self, match_id: int, error: str) -> None:
         self._update(
@@ -99,3 +147,13 @@ class MatchRepository:
     def _update(self, match_id: int, query: str, params: tuple) -> None:
         if self._connection.execute(query, params).rowcount != 1:
             raise LookupError(f"Match {match_id} does not exist.")
+
+
+def _to_match(row: tuple) -> Match:
+    match_id, ballchasing_id, download_url, pro_players = row
+    return Match(
+        id=match_id,
+        ballchasing_id=ballchasing_id,
+        download_url=download_url,
+        pro_players=tuple(ProPlayer.from_dict(player) for player in pro_players),
+    )

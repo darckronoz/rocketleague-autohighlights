@@ -4,7 +4,8 @@
 //   ah_load_replay "<absolute path to .replay>"
 //
 // Every 0.5 s it writes bakkesmod/data/replayloader_status.json so external
-// tools can tell whether the replay is loaded and playing.
+// tools can tell whether the replay is loaded and playing. load_count increases
+// with every ah_load_replay, so a caller can tell its own result from older ones.
 
 #include <bakkesmod/plugin/bakkesmodplugin.h>
 #include <bakkesmod/wrappers/includes.h>
@@ -57,6 +58,7 @@ private:
     void OnTick();
     void WriteStatus();
 
+    int loadCount_ = 0;
     std::string lastEvent_ = "idle";
     std::string requestedFile_;
     std::chrono::steady_clock::time_point lastStatusWrite_{};
@@ -83,6 +85,7 @@ void ReplayLoader::onUnload()
 
 void ReplayLoader::Load(const std::string& path)
 {
+    ++loadCount_;
     requestedFile_ = path;
     std::error_code ec;
     if (path.empty()) {
@@ -121,6 +124,7 @@ void ReplayLoader::WriteStatus()
 
     std::ostringstream json;
     json << "{\"time\": " << std::fixed << UnixTimeSeconds()
+         << ", \"load_count\": " << loadCount_
          << ", \"last_event\": \"" << JsonEscape(lastEvent_) << "\""
          << ", \"requested_file\": \"" << JsonEscape(requestedFile_) << "\""
          << ", \"in_replay\": " << (inReplay ? "true" : "false")

@@ -22,6 +22,7 @@ PLUGIN_NAME = "autohighlights"
 PLUGIN_VERSION = "1.1.0"
 LOAD_COMMAND = "autohighlights_load"
 VIEW_COMMAND = "autohighlights_view"
+SPEED_COMMAND = "autohighlights_speed"
 RELEASE_COMMAND = "autohighlights_release"
 EXIT_COMMAND = "autohighlights_exit"
 DEFAULT_RCON_PORT = 9002
@@ -32,6 +33,7 @@ PLUGIN_READY_TIMEOUT_SECONDS = 15
 EXIT_TIMEOUT_SECONDS = 30
 LOAD_TIMEOUT_SECONDS = 60
 VIEW_TIMEOUT_SECONDS = 10
+SPEED_TIMEOUT_SECONDS = 10
 RELEASE_TIMEOUT_SECONDS = 10
 END_MARGIN_FRAMES = 2
 NEAR_END_RATIO = 0.95
@@ -158,6 +160,16 @@ class RocketLeague:
             last = status or read_status()
             raise ReplayFailed(f"Could not follow {player.describe()} in the replay. Last status: {last}")
 
+    def set_speed(self, speed: int) -> None:
+        """Play the replay `speed` times faster than normal. Call it after view(), which keeps the speed applied."""
+        self.send(f'{SPEED_COMMAND} "{speed}"')
+        status = wait_for_status(
+            lambda s: is_error(s) or (s["view"] is not None and s["view"]["speed"] == speed and s["view"]["ok"]),
+            SPEED_TIMEOUT_SECONDS,
+        )
+        if status is None or is_error(status):
+            raise ReplayFailed(f"Could not play the replay at {speed}x. Last status: {status or read_status()}")
+
     def release(self) -> None:
         """Resume the replay that load() left paused."""
         self.send(RELEASE_COMMAND)
@@ -167,8 +179,9 @@ class RocketLeague:
         if status is None or is_error(status):
             raise ReplayFailed(f"The replay did not resume. Last status: {status or read_status()}")
 
-    def wait_for_end(self, check: Callable[[], None]) -> None:
-        """Block until the replay finishes playing, calling `check` on every poll.
+    def wait_for_end(self, check: Callable[[], None]) -> tuple[float, ...]:
+        """Block until the replay finishes playing, calling `check` on every poll. Returns the game's frame rate
+        from each status written during playback.
 
         The last frames sometimes stop advancing short of num_frames, so a stall near the end also counts
         as the end. A stall earlier means playback is stuck.
@@ -176,6 +189,7 @@ class RocketLeague:
         now = time.monotonic()
         deadline = now + MAX_PLAYBACK_SECONDS
         last_frame, last_change, last_seen, view_lost_since = None, now, now, None
+        game_fps: dict[float, float] = {}
         while time.monotonic() < deadline:
             time.sleep(POLL_INTERVAL_SECONDS)
             check()
@@ -186,12 +200,13 @@ class RocketLeague:
                     raise ReplayFailed("The plugin status stopped updating during playback. Did Rocket League crash?")
                 continue
             last_seen = now
+            game_fps[status["time"]] = status["game_fps"]
 
             frame, total = status["frame"], status["num_frames"]
             if not status["in_replay"]:
                 raise ReplayFailed(f"Rocket League left the replay at frame {last_frame}.")
             if total > 0 and frame >= total - END_MARGIN_FRAMES:
-                return
+                return tuple(game_fps.values())
 
             if status["view"] and status["view"]["ok"]:
                 view_lost_since = None
@@ -205,7 +220,7 @@ class RocketLeague:
                 continue
             stalled = now - last_change
             if total > 0 and frame > total * NEAR_END_RATIO and stalled >= END_STALL_SECONDS:
-                return
+                return tuple(game_fps.values())
             if stalled >= STUCK_SECONDS:
                 raise ReplayFailed(f"Replay playback is stuck at frame {frame} of {total}.")
         raise ReplayFailed(f"The replay did not end within {MAX_PLAYBACK_SECONDS // 60} minutes.")

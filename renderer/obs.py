@@ -33,7 +33,6 @@ CAPTURE_KIND = "game_capture"
 GAME_EXECUTABLE = "RocketLeague.exe"
 VIDEO_WIDTH = 1920
 VIDEO_HEIGHT = 1080
-FPS = 60
 # The WebSocket API cannot apply output settings while OBS runs, so they are set once by hand in the
 # profile (see README.md) and only checked here: (category, name) -> (accepted values, setting to fix).
 OUTPUT_SETTINGS = {
@@ -122,14 +121,14 @@ class ObsRecorder:
     def __exit__(self, *_) -> None:
         self._client.disconnect()
 
-    def prepare(self, record_dir: Path) -> None:
-        """Switch OBS to the renderer's profile and scene, pointed at the game. Safe to repeat."""
+    def prepare(self, record_dir: Path, fps: int) -> None:
+        """Switch OBS to the renderer's profile and scene, pointed at the game, recording at `fps`. Safe to repeat."""
         if self._client.get_record_status().output_active:
             raise SetupError("OBS is already recording. Stop that recording first.")
         self._use_profile()
         self._check_output_settings()
         self._use_scene_collection()
-        self._client.set_video_settings(FPS, 1, VIDEO_WIDTH, VIDEO_HEIGHT, VIDEO_WIDTH, VIDEO_HEIGHT)
+        self._client.set_video_settings(fps, 1, VIDEO_WIDTH, VIDEO_HEIGHT, VIDEO_WIDTH, VIDEO_HEIGHT)
         self._client.set_record_directory(str(record_dir))
         self._capture_game()
         self._mute_global_audio()

@@ -17,7 +17,7 @@ On each run it:
    - The scoreboard, the clock and the pro's boost meter stay.
 6. Brings Rocket League to the foreground, starts recording and resumes the replay.
 7. When the replay ends, it stops recording and saves the video as `<RENDERS_HOST_DIR>/<ballchasing_id>.mp4`: 2560x1440, 60 fps, H.264, with game sound. Then it goes back to the main menu.
-8. Sets the match to `rendered` and stores the followed pro in `rendered_player`.
+8. Sets the match to `rendered` and stores the followed pro in `rendered_player`. It also stores every player of the replay in `replay_players`, with the names the game shows and the followed pro marked as the POV. The editor puts them in its intro.
 
 If there is no `downloaded` match, it prints a message and exits without error.
 

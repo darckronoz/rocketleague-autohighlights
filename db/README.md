@@ -4,7 +4,7 @@ PostgreSQL database that tracks every match and its status through the jobs (`re
 
 A match that a job cannot process is set to `failed`, and the reason goes in its `error` column.
 
-The renderer counts its failed attempts in `render_attempts` and stores the pro whose view it recorded in `rendered_player`, shaped like a `pro_players` entry.
+The renderer counts its failed attempts in `render_attempts` and stores the pro whose view it recorded in `rendered_player`, shaped like a `pro_players` entry. It also stores every player of the replay in `replay_players`, as `{name, team, pov}` with the name the game shows, for the editor's intro.
 
 - `db`: Postgres 19. Data lives in the `autohighlights-db_pgdata` volume, so it survives `down`/`up`. It is published on `127.0.0.1:${POSTGRES_HOST_PORT}`.
 - `migrate`: [dbmate](https://github.com/amacneil/dbmate). It applies the pending SQL files in `migrations/` once the DB is healthy, then exits.

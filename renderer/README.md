@@ -16,7 +16,7 @@ On each run it:
    - The replay controls and name tags are hidden.
    - The scoreboard, the clock and the pro's boost meter stay.
 6. Brings Rocket League to the foreground, starts recording and resumes the replay.
-7. When the replay ends, it stops recording and saves the video as `<RENDERS_HOST_DIR>/<ballchasing_id>.mp4`: 1920x1080, 60 fps, H.264, with game sound. Then it goes back to the main menu.
+7. When the replay ends, it stops recording and saves the video as `<RENDERS_HOST_DIR>/<ballchasing_id>.mp4`: 2560x1440, 60 fps, H.264, with game sound. Then it goes back to the main menu.
 8. Sets the match to `rendered` and stores the followed pro in `rendered_player`.
 
 If there is no `downloaded` match, it prints a message and exits without error.
@@ -35,7 +35,7 @@ Setup faults include:
 - Rocket League, BakkesMod or OBS is not open or not set up.
 - The plugin is outdated.
 - Rocket League lost focus, or OBS got no game sound in the first 15 s.
-- Less than 20 GB of free disk space. A video takes up to about 0.8 GB per minute.
+- Less than 20 GB of free disk space. A video takes about 0.9 GB per minute.
 - The replay file is missing.
 - A DB error.
 
@@ -56,7 +56,7 @@ Once per PC:
 
 2. **Rocket League** with [BakkesMod](https://bakkesmod.com):
    - **Settings > Audio:** set Music Volume to 0. Videos get game sounds only.
-   - **Settings > Video:** use Windowed or Borderless, at 60 fps or more. Any resolution works; OBS scales it to 1080p.
+   - **Settings > Video:** use Windowed or Borderless at 2560x1440, with VSync off and a frame rate cap above 60 (120 or more), so every frame OBS records is a fresh one. Another resolution works, but OBS scales it to 2560x1440, which looks softer.
 3. **The AutoHighlights plugin.** In Visual Studio Installer, add the **Desktop development with C++** workload. Then run:
 
    ```powershell
@@ -72,7 +72,7 @@ Once per PC:
      - Encoder: **Hardware (NVENC, H.264)**
 
      OBS doesn't let the WebSocket API change these while it runs, so the renderer only checks them.
-   - On its first run, the renderer creates the `autohighlights` scene collection, with a `game` scene and a `Game Capture` source. On each run it sets the video to 1920x1080 at 60 fps. OBS stays on this profile and scene collection afterwards; switch back to your own from the **Profile** and **Scene Collection** menus.
+   - On its first run, the renderer creates the `autohighlights` scene collection, with a `game` scene and a `Game Capture` source. On each run it sets the video to 2560x1440 at 60 fps. OBS stays on this profile and scene collection afterwards; switch back to your own from the **Profile** and **Scene Collection** menus.
 5. **`.env`.** Fill in the `POSTGRES_*` variables in the `.env` file at the repo root (see `.env.example`).
    - The renderer reaches the DB at `127.0.0.1:${POSTGRES_HOST_PORT}`. To use another DB, set `POSTGRES_HOST` and `POSTGRES_PORT`.
    - `REPLAYS_HOST_DIR` defaults to `../data/replays` and `RENDERS_HOST_DIR` to `../data/renders`. Both are relative to the `renderer` folder and must be paths Windows can reach.
@@ -86,7 +86,11 @@ Open OBS, then Rocket League with BakkesMod injected, and stay at the main menu.
 .venv-win\Scripts\python render_replay.py
 ```
 
-At the end it prints how many frames OBS skipped. Many skipped frames mean the GPU is too busy. Capping Rocket League's frame rate leaves OBS more headroom.
+At the end it prints:
+
+- How many frames OBS skipped. Many skipped frames mean the GPU is too busy. Capping Rocket League's frame rate leaves OBS more headroom.
+- How many frames per second Rocket League drew, on average and at its lowest. If it drew fewer than the 60 fps OBS records, OBS repeats frames and the video stutters, so the renderer prints a warning.
+- How long the whole run took.
 
 ## Tests
 

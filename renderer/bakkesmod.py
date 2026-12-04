@@ -19,7 +19,7 @@ BAKKESMOD_DIR = Path(os.path.expandvars(r"%APPDATA%\bakkesmod\bakkesmod"))
 BAKKESMOD_CONFIG = BAKKESMOD_DIR / "cfg" / "config.cfg"
 STATUS_FILE = BAKKESMOD_DIR / "data" / "autohighlights_status.json"
 PLUGIN_NAME = "autohighlights"
-PLUGIN_VERSION = "1.0.0"
+PLUGIN_VERSION = "1.1.0"
 LOAD_COMMAND = "autohighlights_load"
 VIEW_COMMAND = "autohighlights_view"
 RELEASE_COMMAND = "autohighlights_release"
@@ -167,8 +167,9 @@ class RocketLeague:
         if status is None or is_error(status):
             raise ReplayFailed(f"The replay did not resume. Last status: {status or read_status()}")
 
-    def wait_for_end(self, check: Callable[[], None]) -> None:
-        """Block until the replay finishes playing, calling `check` on every poll.
+    def wait_for_end(self, check: Callable[[], None]) -> tuple[float, ...]:
+        """Block until the replay finishes playing, calling `check` on every poll. Returns the game's frame rate
+        from each status written during playback.
 
         The last frames sometimes stop advancing short of num_frames, so a stall near the end also counts
         as the end. A stall earlier means playback is stuck.
@@ -176,6 +177,7 @@ class RocketLeague:
         now = time.monotonic()
         deadline = now + MAX_PLAYBACK_SECONDS
         last_frame, last_change, last_seen, view_lost_since = None, now, now, None
+        game_fps: dict[float, float] = {}
         while time.monotonic() < deadline:
             time.sleep(POLL_INTERVAL_SECONDS)
             check()
@@ -186,12 +188,13 @@ class RocketLeague:
                     raise ReplayFailed("The plugin status stopped updating during playback. Did Rocket League crash?")
                 continue
             last_seen = now
+            game_fps[status["time"]] = status["game_fps"]
 
             frame, total = status["frame"], status["num_frames"]
             if not status["in_replay"]:
                 raise ReplayFailed(f"Rocket League left the replay at frame {last_frame}.")
             if total > 0 and frame >= total - END_MARGIN_FRAMES:
-                return
+                return tuple(game_fps.values())
 
             if status["view"] and status["view"]["ok"]:
                 view_lost_since = None
@@ -205,7 +208,7 @@ class RocketLeague:
                 continue
             stalled = now - last_change
             if total > 0 and frame > total * NEAR_END_RATIO and stalled >= END_STALL_SECONDS:
-                return
+                return tuple(game_fps.values())
             if stalled >= STUCK_SECONDS:
                 raise ReplayFailed(f"Replay playback is stuck at frame {frame} of {total}.")
         raise ReplayFailed(f"The replay did not end within {MAX_PLAYBACK_SECONDS // 60} minutes.")

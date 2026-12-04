@@ -14,6 +14,7 @@
 //
 // Every 0.5 s it writes bakkesmod/data/autohighlights_status.json so the renderer can follow the replay.
 // load_count increases with every autohighlights_load, so a caller can tell its own result from older ones.
+// game_fps is how many frames the game drew per second over the last 0.5 s.
 
 #include <bakkesmod/plugin/bakkesmodplugin.h>
 #include <bakkesmod/wrappers/includes.h>
@@ -29,7 +30,7 @@
 #include <system_error>
 #include <vector>
 
-#define AUTOHIGHLIGHTS_VERSION "1.0.0"
+#define AUTOHIGHLIGHTS_VERSION "1.1.0"
 
 namespace {
 
@@ -143,6 +144,8 @@ private:
     std::string requestedFile_;
     std::string viewKey_;
     int viewReapplied_ = 0;
+    int ticks_ = 0;
+    double gameFps_ = 0;
     std::chrono::steady_clock::time_point lastStatusWrite_{};
 };
 
@@ -343,8 +346,13 @@ void AutoHighlights::OnTick()
 {
     ApplyPendingHold();
     EnforceView();
+    ++ticks_;
     const auto now = std::chrono::steady_clock::now();
-    if (now - lastStatusWrite_ < kStatusInterval) return;
+    const auto elapsed = now - lastStatusWrite_;
+    if (elapsed < kStatusInterval) return;
+    // The game ticks once per frame it draws.
+    gameFps_ = ticks_ / std::chrono::duration<double>(elapsed).count();
+    ticks_ = 0;
     lastStatusWrite_ = now;
     WriteStatus();
 }
@@ -378,7 +386,8 @@ void AutoHighlights::WriteStatus()
          << ", \"frame\": " << frame
          << ", \"num_frames\": " << numFrames
          << ", \"record_fps\": " << recordFps
-         << ", \"file_corrupted\": " << JsonBool(fileCorrupted);
+         << ", \"file_corrupted\": " << JsonBool(fileCorrupted)
+         << ", \"game_fps\": " << gameFps_;
 
     json << ", \"players\": [";
     const auto players = Players();

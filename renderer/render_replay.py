@@ -22,7 +22,7 @@ from autohighlights_common.matches import Match, MatchRepository, MatchStatus, P
 import game_window
 from bakkesmod import RocketLeague
 from errors import ReplayFailed, ReplayRejected, SetupError
-from obs import FrameStats, ObsRecorder
+from obs import FPS, FrameStats, ObsRecorder
 from players import choose_pro
 
 RENDERER_DIR = Path(__file__).resolve().parent
@@ -35,6 +35,8 @@ VIDEO_SUFFIX = ".mp4"
 MAX_RENDER_ATTEMPTS = 3
 MIN_FREE_DISK_BYTES = 20 * 1024**3
 AUDIO_CHECK_SECONDS = 15
+# Below this share of the recording fps, the game drew too few frames and OBS had to repeat some.
+GAME_FPS_TOLERANCE = 0.95
 
 
 @dataclass(frozen=True)
@@ -43,6 +45,7 @@ class Render:
     video: Path
     seconds: float
     frames: FrameStats
+    game_fps: tuple[float, ...]
 
 
 def resolve_dir(env_name: str, default: str) -> Path:
@@ -101,14 +104,14 @@ def record(match: Match, replay_path: Path, renders_dir: Path, rocket_league: Ro
                 raise SetupError(f"OBS got no game sound in the first {AUDIO_CHECK_SECONDS} s. "
                                  "Check Rocket League's master and effects volume.")
 
-        rocket_league.wait_for_end(check)
+        game_fps = rocket_league.wait_for_end(check)
     seconds = obs.recorded_seconds()
     recording = obs.stop()
     frames = obs.frame_stats() - frames_before
 
     video = renders_dir / f"{match.ballchasing_id}{VIDEO_SUFFIX}"
     recording.replace(video)
-    return Render(pro, video, seconds, frames)
+    return Render(pro, video, seconds, frames, game_fps)
 
 
 def render(match: Match, replay_path: Path, renders_dir: Path) -> Render:
@@ -160,6 +163,7 @@ def main() -> None:
                 raise SetupError(f"Replay file not found: {replay_path}. Check REPLAYS_HOST_DIR, "
                                  f"or set match {match.id} back to 'ready' to download it again.")
             failure = None
+            started = time.monotonic()
             try:
                 result = render(match, replay_path, renders_dir)
             except ReplayRejected as error:
@@ -181,6 +185,17 @@ def main() -> None:
         print(f"Length:   {result.seconds:.0f} s")
         print(f"Skipped:  {result.frames.render_skipped} of {result.frames.rendered} rendered frames, "
               f"{result.frames.encode_skipped} of {result.frames.encoded} encoded frames")
+        print_game_fps(result.game_fps)
+        print(f"Run time: {time.monotonic() - started:.0f} s")
+
+
+def print_game_fps(game_fps: tuple[float, ...]) -> None:
+    if not game_fps:
+        return
+    print(f"Game fps: {sum(game_fps) / len(game_fps):.0f} average, {min(game_fps):.0f} lowest")
+    if min(game_fps) < FPS * GAME_FPS_TOLERANCE:
+        print(f"Warning:  Rocket League drew fewer than the {FPS} fps OBS records, so the video repeats frames. "
+              "Raise its frame rate cap.")
 
 
 if __name__ == "__main__":

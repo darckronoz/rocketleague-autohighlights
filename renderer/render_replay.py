@@ -22,7 +22,7 @@ from autohighlights_common.matches import Match, MatchRepository, MatchStatus, P
 import game_window
 from bakkesmod import RocketLeague
 from errors import ReplayFailed, ReplayRejected, SetupError
-from obs import FrameStats, ObsRecorder
+from obs import FPS, FrameStats, ObsRecorder
 from players import choose_pro
 
 RENDERER_DIR = Path(__file__).resolve().parent
@@ -35,22 +35,8 @@ VIDEO_SUFFIX = ".mp4"
 MAX_RENDER_ATTEMPTS = 3
 MIN_FREE_DISK_BYTES = 20 * 1024**3
 AUDIO_CHECK_SECONDS = 15
-SPEEDS = (1, 2, 4)
-VIDEO_FPS_CHOICES = (60, 30)
 # Below this share of the recording fps, the game drew too few frames and OBS had to repeat some.
 GAME_FPS_TOLERANCE = 0.95
-
-
-@dataclass(frozen=True)
-class Playback:
-    """How fast the replay plays, and the frame rate of the video once the editor slows it back to normal speed."""
-
-    speed: int
-    video_fps: int
-
-    @property
-    def record_fps(self) -> int:
-        return self.speed * self.video_fps
 
 
 @dataclass(frozen=True)
@@ -60,14 +46,6 @@ class Render:
     seconds: float
     frames: FrameStats
     game_fps: tuple[float, ...]
-
-
-def choice_setting(name: str, choices: tuple[int, ...]) -> int:
-    """An integer setting from the environment that must be one of `choices`. The first one is the default."""
-    value = (os.getenv(name) or str(choices[0])).strip()
-    if value not in {str(choice) for choice in choices}:
-        sys.exit(f"{name} must be one of {', '.join(map(str, choices))}, not '{value}'.")
-    return int(value)
 
 
 def resolve_dir(env_name: str, default: str) -> Path:
@@ -100,17 +78,15 @@ def exit_on_setup_error() -> Iterator[None]:
         sys.exit(f"Lost the connection to OBS or BakkesMod: {error}")
 
 
-def record(match: Match, replay_path: Path, renders_dir: Path, playback: Playback,
-           rocket_league: RocketLeague, obs: ObsRecorder) -> Render:
+def record(match: Match, replay_path: Path, renders_dir: Path, rocket_league: RocketLeague, obs: ObsRecorder) -> Render:
     partial_dir = renders_dir / PARTIAL_DIR_NAME
     rocket_league.ensure_plugin()
     rocket_league.exit_replay()
-    obs.prepare(partial_dir, playback.record_fps)
+    obs.prepare(partial_dir)
 
     players = rocket_league.load(replay_path)
     pro, player = choose_pro(match.pro_players, players)
     rocket_league.view(player)
-    rocket_league.set_speed(playback.speed)
     game_window.focus()
     obs.wait_for_capture()
 
@@ -138,12 +114,12 @@ def record(match: Match, replay_path: Path, renders_dir: Path, playback: Playbac
     return Render(pro, video, seconds, frames, game_fps)
 
 
-def render(match: Match, replay_path: Path, renders_dir: Path, playback: Playback) -> Render:
+def render(match: Match, replay_path: Path, renders_dir: Path) -> Render:
     """Record the match's replay. Whatever happens, OBS stops, partial files go and the game leaves the replay."""
     rocket_league = RocketLeague()
     with ObsRecorder() as obs:
         try:
-            return record(match, replay_path, renders_dir, playback, rocket_league, obs)
+            return record(match, replay_path, renders_dir, rocket_league, obs)
         finally:
             cleanup(obs, rocket_league, renders_dir / PARTIAL_DIR_NAME)
 
@@ -170,7 +146,6 @@ def main() -> None:
         os.environ["POSTGRES_PORT"] = require_env("POSTGRES_HOST_PORT")
     replays_dir = resolve_dir("REPLAYS_HOST_DIR", DEFAULT_REPLAYS_DIR)
     renders_dir = resolve_dir("RENDERS_HOST_DIR", DEFAULT_RENDERS_DIR)
-    playback = Playback(choice_setting("RENDER_SPEED", SPEEDS), choice_setting("VIDEO_FPS", VIDEO_FPS_CHOICES))
 
     with exit_on_error(), exit_on_setup_error():
         partial_dir = renders_dir / PARTIAL_DIR_NAME
@@ -190,7 +165,7 @@ def main() -> None:
             failure = None
             started = time.monotonic()
             try:
-                result = render(match, replay_path, renders_dir, playback)
+                result = render(match, replay_path, renders_dir)
             except ReplayRejected as error:
                 failure = f"Render rejected: {error}"
                 matches.mark_failed(match.id, failure)
@@ -200,28 +175,27 @@ def main() -> None:
                 if attempts >= MAX_RENDER_ATTEMPTS:
                     matches.mark_failed(match.id, f"Render failed after {attempts} attempts: {error}")
             else:
-                matches.mark_rendered(match.id, result.pro, playback.speed)
+                matches.mark_rendered(match.id, result.pro)
 
         if failure:
             sys.exit(f"Match {match.ballchasing_id}: {failure}")
         print(f"Match:    {match.ballchasing_id}")
         print(f"Pro:      {result.pro.describe()}")
         print(f"Video:    {result.video} ({result.video.stat().st_size:,} bytes)")
-        print(f"Speed:    {playback.speed}x, recorded at {playback.record_fps} fps for a {playback.video_fps} fps video")
-        print(f"Length:   {result.seconds:.0f} s recorded, {result.seconds * playback.speed:.0f} s of replay")
+        print(f"Length:   {result.seconds:.0f} s")
         print(f"Skipped:  {result.frames.render_skipped} of {result.frames.rendered} rendered frames, "
               f"{result.frames.encode_skipped} of {result.frames.encoded} encoded frames")
-        print_game_fps(result.game_fps, playback.record_fps)
+        print_game_fps(result.game_fps)
         print(f"Run time: {time.monotonic() - started:.0f} s")
 
 
-def print_game_fps(game_fps: tuple[float, ...], record_fps: int) -> None:
+def print_game_fps(game_fps: tuple[float, ...]) -> None:
     if not game_fps:
         return
     print(f"Game fps: {sum(game_fps) / len(game_fps):.0f} average, {min(game_fps):.0f} lowest")
-    if min(game_fps) < record_fps * GAME_FPS_TOLERANCE:
-        print(f"Warning:  Rocket League drew fewer than the {record_fps} fps OBS records, so the video repeats "
-              "frames. Raise its frame rate cap, or lower RENDER_SPEED or VIDEO_FPS.")
+    if min(game_fps) < FPS * GAME_FPS_TOLERANCE:
+        print(f"Warning:  Rocket League drew fewer than the {FPS} fps OBS records, so the video repeats frames. "
+              "Raise its frame rate cap.")
 
 
 if __name__ == "__main__":

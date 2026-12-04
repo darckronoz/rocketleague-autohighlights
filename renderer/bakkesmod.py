@@ -22,7 +22,6 @@ PLUGIN_NAME = "autohighlights"
 PLUGIN_VERSION = "1.1.0"
 LOAD_COMMAND = "autohighlights_load"
 VIEW_COMMAND = "autohighlights_view"
-SPEED_COMMAND = "autohighlights_speed"
 RELEASE_COMMAND = "autohighlights_release"
 EXIT_COMMAND = "autohighlights_exit"
 DEFAULT_RCON_PORT = 9002
@@ -33,7 +32,6 @@ PLUGIN_READY_TIMEOUT_SECONDS = 15
 EXIT_TIMEOUT_SECONDS = 30
 LOAD_TIMEOUT_SECONDS = 60
 VIEW_TIMEOUT_SECONDS = 10
-SPEED_TIMEOUT_SECONDS = 10
 RELEASE_TIMEOUT_SECONDS = 10
 END_MARGIN_FRAMES = 2
 NEAR_END_RATIO = 0.95
@@ -159,16 +157,6 @@ class RocketLeague:
         if status is None or is_error(status):
             last = status or read_status()
             raise ReplayFailed(f"Could not follow {player.describe()} in the replay. Last status: {last}")
-
-    def set_speed(self, speed: int) -> None:
-        """Play the replay `speed` times faster than normal. Call it after view(), which keeps the speed applied."""
-        self.send(f'{SPEED_COMMAND} "{speed}"')
-        status = wait_for_status(
-            lambda s: is_error(s) or (s["view"] is not None and s["view"]["speed"] == speed and s["view"]["ok"]),
-            SPEED_TIMEOUT_SECONDS,
-        )
-        if status is None or is_error(status):
-            raise ReplayFailed(f"Could not play the replay at {speed}x. Last status: {status or read_status()}")
 
     def release(self) -> None:
         """Resume the replay that load() left paused."""

@@ -6,7 +6,7 @@ setlocal
 set "BAKKESMOD=%APPDATA%\bakkesmod\bakkesmod"
 set "SDK=%BAKKESMOD%\bakkesmodsdk"
 set "OUT=%~dp0build"
-set "COMMANDS=autohighlights_load,autohighlights_view,autohighlights_speed,autohighlights_release,autohighlights_exit"
+set "COMMANDS=autohighlights_load,autohighlights_view,autohighlights_release,autohighlights_exit"
 set "WHITELIST=%BAKKESMOD%\data\rcon_commands.cfg"
 
 if not exist "%SDK%\lib\pluginsdk.lib" (

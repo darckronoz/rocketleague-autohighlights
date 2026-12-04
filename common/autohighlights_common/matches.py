@@ -57,7 +57,6 @@ class Match:
     ballchasing_id: UUID
     download_url: str
     pro_players: tuple[ProPlayer, ...]
-    render_speed: int
 
 
 class MatchRepository:
@@ -107,7 +106,7 @@ class MatchRepository:
         with self._connection.transaction():
             row = self._connection.execute(
                 """
-                SELECT id, ballchasing_id, download_url, pro_players, render_speed
+                SELECT id, ballchasing_id, download_url, pro_players
                 FROM matches
                 WHERE status = %s
                 ORDER BY created_at, id
@@ -121,11 +120,11 @@ class MatchRepository:
     def update_status(self, match_id: int, status: MatchStatus) -> None:
         self._update(match_id, "UPDATE matches SET status = %s WHERE id = %s", (status.value, match_id))
 
-    def mark_rendered(self, match_id: int, player: ProPlayer, speed: int) -> None:
+    def mark_rendered(self, match_id: int, player: ProPlayer) -> None:
         self._update(
             match_id,
-            "UPDATE matches SET status = %s, rendered_player = %s, render_speed = %s WHERE id = %s",
-            (MatchStatus.RENDERED.value, Jsonb(player.to_dict()), speed, match_id),
+            "UPDATE matches SET status = %s, rendered_player = %s WHERE id = %s",
+            (MatchStatus.RENDERED.value, Jsonb(player.to_dict()), match_id),
         )
 
     def add_render_attempt(self, match_id: int) -> int:
@@ -151,11 +150,10 @@ class MatchRepository:
 
 
 def _to_match(row: tuple) -> Match:
-    match_id, ballchasing_id, download_url, pro_players, render_speed = row
+    match_id, ballchasing_id, download_url, pro_players = row
     return Match(
         id=match_id,
         ballchasing_id=ballchasing_id,
         download_url=download_url,
         pro_players=tuple(ProPlayer.from_dict(player) for player in pro_players),
-        render_speed=render_speed,
     )

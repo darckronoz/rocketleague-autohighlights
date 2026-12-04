@@ -7,9 +7,6 @@
 //       Follow a player (a key from the status file's players) in player view, which uses that player's own
 //       camera settings and ball cam. The replay controls and name tags are hidden; the scoreboard and the
 //       player's boost meter stay. The view is applied again whenever the game changes it.
-//   autohighlights_speed "<factor>"
-//       Play the replay at this speed (1 is normal speed). Like the view, it is applied again whenever the game
-//       changes it, while a player is followed. A new autohighlights_load resets it to 1.
 //   autohighlights_release
 //       Resume the paused replay.
 //   autohighlights_exit
@@ -25,12 +22,10 @@
 
 #include <algorithm>
 #include <chrono>
-#include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
-#include <stdexcept>
 #include <string>
 #include <system_error>
 #include <vector>
@@ -41,7 +36,6 @@ namespace {
 
 constexpr const char* kLoadCommand = "autohighlights_load";
 constexpr const char* kViewCommand = "autohighlights_view";
-constexpr const char* kSpeedCommand = "autohighlights_speed";
 constexpr const char* kReleaseCommand = "autohighlights_release";
 constexpr const char* kExitCommand = "autohighlights_exit";
 constexpr const char* kTickEvent = "Function Engine.GameViewportClient.Tick";
@@ -50,9 +44,6 @@ constexpr const char* kPlayerCameraMode = "PlayerView";
 // The replay viewer names a followed player's focus "Player_<player key>".
 constexpr const char* kPlayerFocusPrefix = "Player_";
 constexpr auto kStatusInterval = std::chrono::milliseconds(500);
-constexpr float kNormalSpeed = 1.0f;
-constexpr float kMaxSpeed = 16.0f;
-constexpr float kSpeedTolerance = 0.001f;
 
 struct ReplayPlayer
 {
@@ -134,7 +125,6 @@ public:
 private:
     void Load(const std::string& path);
     void View(const std::string& playerKey);
-    void Speed(const std::string& factor);
     void Release();
     void Exit();
     void OnTick();
@@ -142,7 +132,6 @@ private:
     void EnforceView();
     void ApplyView(ReplayViewerDataWrapper viewer);
     bool ViewApplied(ReplayViewerDataWrapper viewer) const;
-    bool SpeedApplied(ReplayViewerDataWrapper viewer) const;
     void SetEvent(const char* command, const std::string& event);
     void WriteStatus();
     ReplayViewerDataWrapper Viewer();
@@ -154,7 +143,6 @@ private:
     std::string lastEvent_ = "idle";
     std::string requestedFile_;
     std::string viewKey_;
-    float speed_ = kNormalSpeed;
     int viewReapplied_ = 0;
     int ticks_ = 0;
     double gameFps_ = 0;
@@ -175,11 +163,6 @@ void AutoHighlights::onLoad()
         const std::string key = args.size() > 1 ? args[1] : "";
         gameWrapper->Execute([this, key](GameWrapper*) { View(key); });
     }, "Follow a player in player view with a minimal HUD: autohighlights_view \"<player key>\"", PERMISSION_ALL);
-
-    cvarManager->registerNotifier(kSpeedCommand, [this](std::vector<std::string> args) {
-        const std::string factor = args.size() > 1 ? args[1] : "";
-        gameWrapper->Execute([this, factor](GameWrapper*) { Speed(factor); });
-    }, "Play the replay at this speed, 1 being normal: autohighlights_speed \"<factor>\"", PERMISSION_ALL);
 
     cvarManager->registerNotifier(kReleaseCommand, [this](std::vector<std::string>) {
         gameWrapper->Execute([this](GameWrapper*) { Release(); });
@@ -254,7 +237,6 @@ void AutoHighlights::Load(const std::string& path)
     requestedFile_ = path;
     holdPending_ = false;
     viewKey_.clear();
-    speed_ = kNormalSpeed;
     viewReapplied_ = 0;
     std::error_code ec;
     if (path.empty()) {
@@ -316,32 +298,6 @@ void AutoHighlights::ApplyView(ReplayViewerDataWrapper viewer)
     viewer.SetShowMatchInfoHUD(1);
 }
 
-void AutoHighlights::Speed(const std::string& factor)
-{
-    auto viewer = Viewer();
-    if (!viewer) {
-        SetEvent(kSpeedCommand, "error: not in replay");
-        return;
-    }
-    float speed = 0;
-    try {
-        speed = std::stof(factor);
-    } catch (const std::exception&) {
-    }
-    if (!(speed > 0 && speed <= kMaxSpeed)) {
-        SetEvent(kSpeedCommand, "error: invalid speed");
-        return;
-    }
-    speed_ = speed;
-    viewer.SetSlomo(speed_);
-    SetEvent(kSpeedCommand, "speed_requested");
-}
-
-bool AutoHighlights::SpeedApplied(ReplayViewerDataWrapper viewer) const
-{
-    return std::abs(viewer.GetSlomo() - speed_) < kSpeedTolerance;
-}
-
 bool AutoHighlights::ViewApplied(ReplayViewerDataWrapper viewer) const
 {
     return !viewKey_.empty()
@@ -352,17 +308,12 @@ bool AutoHighlights::ViewApplied(ReplayViewerDataWrapper viewer) const
         && viewer.GetbShowMatchInfoHUD();
 }
 
-// Only re-applies what something changed: setting the camera mode again restarts its blend.
+// Only re-applies when something changed it: setting the camera mode again restarts its blend.
 void AutoHighlights::EnforceView()
 {
     if (viewKey_.empty()) return;
     auto viewer = Viewer();
-    if (!viewer) return;
-    if (!SpeedApplied(viewer)) {
-        viewer.SetSlomo(speed_);
-        ++viewReapplied_;
-    }
-    if (ViewApplied(viewer)) return;
+    if (!viewer || ViewApplied(viewer)) return;
     ApplyView(viewer);
     ++viewReapplied_;
 }
@@ -379,13 +330,10 @@ void AutoHighlights::Release()
     SetEvent(kReleaseCommand, "released");
 }
 
-// Leaves the replay at normal speed, so a replay watched by hand afterwards does not start sped up.
 void AutoHighlights::Exit()
 {
     holdPending_ = false;
     viewKey_.clear();
-    speed_ = kNormalSpeed;
-    if (auto viewer = Viewer()) viewer.SetSlomo(speed_);
     if (!gameWrapper->IsInReplay()) {
         SetEvent(kExitCommand, "exited");
         return;
@@ -461,8 +409,7 @@ void AutoHighlights::WriteStatus()
              << ", \"view\": {\"player\": " << JsonString(viewKey_)
              << ", \"camera_mode\": " << JsonString(viewer.GetCameraMode())
              << ", \"focus\": " << JsonString(viewer.GetFocusActorString())
-             << ", \"speed\": " << viewer.GetSlomo()
-             << ", \"ok\": " << JsonBool(ViewApplied(viewer) && SpeedApplied(viewer))
+             << ", \"ok\": " << JsonBool(ViewApplied(viewer))
              << ", \"reapplied\": " << viewReapplied_ << "}";
     } else {
         json << ", \"paused\": false, \"view\": null";

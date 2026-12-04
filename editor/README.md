@@ -12,7 +12,7 @@ On each run it:
 4. Writes the edited video with ffmpeg in one pass:
    - The intro is drawn over the first 4.5 s, with the game sound.
    - The last frame is held for 5 s, dimmed, with the outro drawn over it. The game sound fades out over the last 0.5 s of gameplay, so the end card is silent.
-   - Video: H.264 (libx264, CRF 20, preset medium) at the render's size and frame rate, about 48 Mbps at 2560x1440 60 fps. Audio: 192 kbps AAC.
+   - Video: H.264 (libx264, CRF 20, preset medium) at the render's size and frame rate. At 2560x1440 60 fps that is 50 to 80 Mbps depending on the arena, about 0.4 to 0.6 GB per minute. Audio: 192 kbps AAC.
 5. Saves it as `<EDITS_HOST_DIR>/<ballchasing_id>.mp4`. It is written in the work folder first and moved there once complete. Then it deletes the work folder.
 6. Sets the match to `edited`, then prints the POV, the length before and after, and how long it took.
 
@@ -20,7 +20,7 @@ The rendered video stays in `RENDERS_HOST_DIR`.
 
 If there is no `rendered` match, it prints a message and exits without error.
 
-On a 24-thread PC, a 4-minute render takes about 1.5 minutes to draw the overlays and about 4 minutes to encode.
+On a 24-thread PC the overlays take about 1.5 minutes to draw, and encoding takes about as long as the video: a 5-minute render took 7.5 minutes in all.
 
 ## Failures
 

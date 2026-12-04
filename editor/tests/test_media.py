@@ -1,19 +1,25 @@
-"""add_intro_and_outro on short generated videos and overlays. Needs ffmpeg and ffprobe on the PATH."""
+"""add_overlays on short generated videos and overlays. Needs ffmpeg and ffprobe on the PATH."""
 
+import itertools
 import re
 import subprocess
+from collections.abc import Iterator
 from fractions import Fraction
 from pathlib import Path
 
 import pytest
 
-from media import FRAME_NAME, EditFailed, Overlay, add_intro_and_outro, probe
+from media import FRAME_NAME, HUD_FADE_SECONDS, Box, EditFailed, HudStream, Overlay, add_overlays, probe
 
 SIZE = "320x180"
 FPS = 60
 SOURCE_SECONDS = 2
 INTRO_SECONDS = 0.5
 OUTRO_SECONDS = 1
+HUD_BOX = Box(16, 16, 64, 32)
+HUD_FRAME = bytes((0, 255, 0, 255)) * HUD_BOX.width * HUD_BOX.height
+# Clear of the HUD.
+LOWER_HALF = Box(0, 90, 320, 90)
 
 
 def ffmpeg(*args: str) -> subprocess.CompletedProcess:
@@ -41,27 +47,41 @@ def overlay(folder: Path, seconds: float, colour: str) -> Overlay:
     return Overlay(folder, seconds)
 
 
+def hud(frames: int) -> HudStream:
+    """An opaque green HUD."""
+    return HudStream(HUD_BOX, itertools.repeat(HUD_FRAME, frames))
+
+
 @pytest.fixture(scope="module")
-def edited(source, tmp_path_factory) -> Path:
-    folder = tmp_path_factory.mktemp("edit")
-    dest = folder / "edited.mp4"
-    intro = overlay(folder / "intro", INTRO_SECONDS, "red")
-    outro = overlay(folder / "outro", OUTRO_SECONDS, "blue")
-    add_intro_and_outro(source, probe(source), intro, outro, dest)
+def overlays(tmp_path_factory) -> tuple[Overlay, Overlay]:
+    folder = tmp_path_factory.mktemp("overlays")
+    return overlay(folder / "intro", INTRO_SECONDS, "red"), overlay(folder / "outro", OUTRO_SECONDS, "blue")
+
+
+@pytest.fixture(scope="module")
+def edited(source, overlays, tmp_path_factory) -> Path:
+    dest = tmp_path_factory.mktemp("edit") / "edited.mp4"
+    add_overlays(source, probe(source), hud(SOURCE_SECONDS * FPS), *overlays, dest)
     return dest
 
 
-def shrunk_frame(video: Path, seconds: float, size: str) -> bytes:
-    """The frame at `seconds`, scaled down to `size` by averaging, as RGB bytes."""
+def shrunk_frame(video: Path, seconds: float, size: str, box: Box | None = None) -> bytes:
+    """The frame at `seconds`, or its `box`, scaled down to `size` by averaging, as RGB bytes."""
+    crop = f"crop={box.width}:{box.height}:{box.x}:{box.y}," if box else ""
     return subprocess.run(
         ["ffmpeg", "-v", "error", "-ss", str(seconds), "-i", str(video), "-frames:v", "1",
-         "-vf", f"scale={size}:flags=area", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
+         "-vf", f"{crop}scale={size}:flags=area", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
         check=True, capture_output=True,
     ).stdout
 
 
-def mean_rgb(video: Path, seconds: float) -> tuple[int, int, int]:
-    return tuple(shrunk_frame(video, seconds, "1:1"))
+def mean_rgb(video: Path, seconds: float, box: Box | None = None) -> tuple[int, int, int]:
+    return tuple(shrunk_frame(video, seconds, "1:1", box))
+
+
+def hud_shows(video: Path, seconds: float) -> bool:
+    red, green, blue = mean_rgb(video, seconds, HUD_BOX)
+    return green > red + 150 and green > blue + 150
 
 
 def difference(video: Path, first: float, second: float) -> int:
@@ -87,7 +107,15 @@ def test_draws_the_intro_over_the_start(source, edited):
     before, after = mean_rgb(source, 0.2), mean_rgb(edited, 0.2)
 
     assert after[0] > before[0] + 40
-    assert mean_rgb(edited, INTRO_SECONDS + 0.5) == pytest.approx(mean_rgb(source, INTRO_SECONDS + 0.5), abs=3)
+    after_intro = INTRO_SECONDS + 0.5
+    assert mean_rgb(edited, after_intro, LOWER_HALF) == pytest.approx(mean_rgb(source, after_intro, LOWER_HALF), abs=3)
+
+
+def test_shows_the_hud_from_the_end_of_the_intro_until_the_end_card(edited):
+    assert not hud_shows(edited, INTRO_SECONDS - HUD_FADE_SECONDS - 0.1)
+    assert hud_shows(edited, INTRO_SECONDS + 0.1)
+    assert hud_shows(edited, SOURCE_SECONDS - 0.1)
+    assert not hud_shows(edited, SOURCE_SECONDS + HUD_FADE_SECONDS + 0.1)
 
 
 def test_holds_the_last_frame_under_the_outro(edited):
@@ -95,7 +123,8 @@ def test_holds_the_last_frame_under_the_outro(edited):
 
     assert blue > red + 40 and blue > green + 40
     assert difference(edited, 0.6, 1.6) > 40
-    assert difference(edited, SOURCE_SECONDS + 0.1, SOURCE_SECONDS + OUTRO_SECONDS - 0.1) < 6
+    end_card = SOURCE_SECONDS + HUD_FADE_SECONDS + 0.1
+    assert difference(edited, end_card, SOURCE_SECONDS + OUTRO_SECONDS - 0.1) < 6
 
 
 def test_keeps_the_game_sound_and_silences_the_end_card(edited):
@@ -109,3 +138,17 @@ def test_reports_a_video_ffmpeg_cannot_read(tmp_path):
 
     with pytest.raises(EditFailed):
         probe(broken)
+
+
+def test_reports_ffmpeg_failing_while_the_hud_streams(overlays, source, tmp_path):
+    with pytest.raises(EditFailed, match="ffmpeg exited"):
+        add_overlays(tmp_path / "missing.mp4", probe(source), hud(10**9), *overlays, tmp_path / "edited.mp4")
+
+
+def test_stops_ffmpeg_when_the_hud_fails(overlays, source, tmp_path):
+    def broken() -> Iterator[bytes]:
+        yield HUD_FRAME
+        raise RuntimeError("no more HUD")
+
+    with pytest.raises(RuntimeError, match="no more HUD"):
+        add_overlays(source, probe(source), HudStream(HUD_BOX, broken()), *overlays, tmp_path / "edited.mp4")

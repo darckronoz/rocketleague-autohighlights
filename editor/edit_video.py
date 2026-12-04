@@ -16,7 +16,7 @@ from autohighlights_common.matches import Match, MatchRepository, MatchStatus
 
 from hud import BOOST_SUFFIX, hud_stream, read_boost_timeline
 from media import EditFailed, VideoInfo, add_overlays, probe
-from overlays import OverlayRenderer, intro_query, team_query
+from overlays import OverlayRenderer, page_query
 
 VIDEO_SUFFIX = ".mp4"
 # Work files of a match being edited go in <EDITS_DIR>/.partial/<ballchasing_id>/.
@@ -54,9 +54,9 @@ def edit(match: Match, source: Path, boost: Path, edits_dir: Path, work_dir: Pat
     rendered = probe(source)
     timeline = read_boost_timeline(boost, match.players, rendered.seconds)
     with OverlayRenderer() as overlays:
-        intro = overlays.render("intro", intro_query(match.players), rendered, work_dir / "intro")
+        intro = overlays.render("intro", page_query(match.players), rendered, work_dir / "intro")
         outro = overlays.render("outro", [], rendered, work_dir / "outro")
-        sprites = overlays.render_hud(team_query(match.players), rendered)
+        sprites = overlays.render_hud(page_query(match.players), rendered)
     partial = work_dir / source.name
     add_overlays(source, rendered, hud_stream(sprites, timeline, match.players, rendered), intro, outro, partial)
     edited = probe(partial)

@@ -10,13 +10,14 @@ import pytest
 from autohighlights_common.matches import MatchPlayer
 
 from media import FRAME_NAME, VideoInfo
-from overlays import BOOST_VALUES, DEMOLISHED, OverlayRenderer, display_order, intro_query, team_query
+from overlays import BOOST_VALUES, DEMOLISHED, OverlayRenderer, display_order, page_query
 
 # Small and at 30 fps, to keep the tests quick. The pages scale to any 16:9 size.
 VIDEO = VideoInfo(seconds=60, fps=Fraction(30), width=320, height=180)
 # The renders' size, where a CSS pixel is 4/3 of a video pixel.
 RENDER = VideoInfo(seconds=60, fps=Fraction(60), width=2560, height=1440)
 KICKOFF_BOOST = 33
+GOLD = (255, 225, 77)
 INTRO_SECONDS = 4.5
 OUTRO_SECONDS = 5
 PLAYERS = (
@@ -52,7 +53,7 @@ def renderer():
 
 @pytest.fixture(scope="module")
 def intro(renderer, tmp_path_factory):
-    return renderer.render("intro", intro_query(PLAYERS), VIDEO, tmp_path_factory.mktemp("intro"))
+    return renderer.render("intro", page_query(PLAYERS), VIDEO, tmp_path_factory.mktemp("intro"))
 
 
 @pytest.fixture(scope="module")
@@ -62,15 +63,15 @@ def outro(renderer, tmp_path_factory):
 
 @pytest.fixture(scope="module")
 def hud(renderer):
-    return renderer.render_hud(team_query(PLAYERS), RENDER)
+    return renderer.render_hud(page_query(PLAYERS), RENDER)
 
 
 def frames(overlay) -> list[Path]:
     return sorted(overlay.folder.glob("*.png"))
 
 
-def test_intro_query_lists_blue_then_orange_in_game_order_then_the_pov():
-    assert intro_query(PLAYERS) == [
+def test_page_query_lists_blue_then_orange_in_game_order_then_the_pov():
+    assert page_query(PLAYERS) == [
         ("blue", "TempoH"), ("blue", "Joyo"), ("orange", "Atow"), ("orange", "Arsenal✟"), ("pov", "Atow"),
     ]
 
@@ -79,12 +80,8 @@ def test_display_order_is_blue_then_orange_in_game_order():
     assert display_order(PLAYERS) == [1, 2, 0, 3]
 
 
-def test_team_query_has_no_pov():
-    assert team_query(PLAYERS) == [("blue", "TempoH"), ("blue", "Joyo"), ("orange", "Atow"), ("orange", "Arsenal✟")]
-
-
-def test_intro_query_without_a_pov():
-    assert intro_query([MatchPlayer("TempoH", "blue")]) == [("blue", "TempoH")]
+def test_page_query_without_a_pov():
+    assert page_query([MatchPlayer("TempoH", "blue")]) == [("blue", "TempoH")]
 
 
 @pytest.mark.parametrize("name, seconds", [("intro", INTRO_SECONDS), ("outro", OUTRO_SECONDS)])
@@ -146,3 +143,11 @@ def test_hud_rows_fit_the_plates_they_were_cut_from(hud):
     for row, box in enumerate(hud.row_boxes):
         cut = hud.base.crop((box.x, box.y, box.x + box.width, box.y + box.height))
         assert cut.tobytes() == hud.rows[KICKOFF_BOOST][row].tobytes()
+
+
+def test_hud_draws_only_the_povs_row_in_gold(hud):
+    pov_row = display_order(PLAYERS).index(next(index for index, player in enumerate(PLAYERS) if player.pov))
+
+    gold_rows = [row for row, image in enumerate(hud.rows[KICKOFF_BOOST]) if GOLD + (255,) in image.get_flattened_data()]
+
+    assert gold_rows == [pov_row]

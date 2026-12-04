@@ -9,7 +9,7 @@ On each run it:
 3. Draws the two overlays with headless Chromium, one transparent PNG per video frame, in `<EDITS_HOST_DIR>/.partial/<ballchasing_id>/`:
    - **Intro** (4.5 s, over the kickoff). Two see-through slabs, blue and orange, slam together on a diagonal seam. The players' names come out of the seam, with the POV player marked, and a "VS" is stamped on it. A header reads `RANKED 2V2 / POV <PRO>`. Then everything collapses into the seam.
    - **Outro** (5 s end card). A rank bar climbs DIAMANTE → CAMPEÓN → GRAN CAMPEÓN → SSL and bursts. Then "¡SUSCRÍBETE Y SUBIRÁS A SSL!" lands, and a cursor clicks the SUSCRÍBETE button, which turns into SUSCRITO.
-4. Draws the **boost HUD** with headless Chromium, in pieces kept in memory: its plates once, then each player's row at every boost value. The HUD has one dark see-through plate per team on each side of the game's scoreboard, blue on the left and orange on the right. Each row shows a player's name, their boost from 0 to 100 and a thin bar in the team's colours. While a player is demolished, their row dims and reads DEMO.
+4. Draws the **boost HUD** with headless Chromium, in pieces kept in memory: its plates once, then each player's row at every boost value. The HUD has one dark see-through plate per team on each side of the game's scoreboard, blue on the left and orange on the right. Each row shows a player's name, their boost from 0 to 100 and a thin bar in the team's colours. The POV player's name and boost are gold. While a player is demolished, their row dims and reads DEMO.
 5. Writes the edited video with ffmpeg in one pass:
    - The HUD is drawn over the gameplay. For each video frame, the editor pastes the rows whose boost changed into the HUD and streams it to ffmpeg, so its frames are never stored. It fades in as the intro collapses, and fades out as the end card starts.
    - The intro is drawn over the first 4.5 s, with the game sound.
@@ -64,12 +64,12 @@ The pages are in `overlays/`: `intro.html`, `outro.html`, `hud.html`, and the sh
 - **HUD.** `hud.html` is not animated. Its `setBoost(row, value)` shows a row's boost, and -1 shows it demolished. The editor cuts each row out of the page by its box, so a row must draw nothing outside its box, and rows must not overlap.
   - The plates sit beside Rocket League's scoreboard as the game draws it in the renders: `--board-half` and `--board-gap` in `hud.html`. If the game's HUD scale changes, update them.
 
-To preview a page, open it in a browser. The animation plays once; reload to play it again. The HUD takes an optional `boost` per row, blue rows first.
+To preview a page, open it in a browser. The animation plays once; reload to play it again. The HUD takes an optional `pov`, and an optional `boost` per row, blue rows first.
 
 ```
 overlays/intro.html?blue=SirRex&blue=Ice&orange=Drzbble&orange=MKT_SENJU&pov=SirRex
 overlays/outro.html
-overlays/hud.html?blue=SirRex&blue=Ice&orange=Drzbble&orange=MKT_SENJU&boost=78&boost=21&boost=-1&boost=100
+overlays/hud.html?blue=SirRex&blue=Ice&orange=Drzbble&orange=MKT_SENJU&pov=SirRex&boost=78&boost=21&boost=-1&boost=100
 ```
 
 ## Tests

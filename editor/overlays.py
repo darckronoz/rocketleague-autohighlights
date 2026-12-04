@@ -60,14 +60,11 @@ def display_order(players: Sequence[MatchPlayer]) -> list[int]:
     return [index for team in TEAMS for index, player in enumerate(players) if player.team == team]
 
 
-def team_query(players: Sequence[MatchPlayer]) -> list[tuple[str, str]]:
-    """A page's query with each player's name under their team, in display order."""
-    return [(players[index].team, players[index].name) for index in display_order(players)]
-
-
-def intro_query(players: Sequence[MatchPlayer]) -> list[tuple[str, str]]:
-    """The intro page's query: the players in display order, then the POV's name."""
-    return team_query(players) + [("pov", player.name) for player in players if player.pov]
+def page_query(players: Sequence[MatchPlayer]) -> list[tuple[str, str]]:
+    """A page's query: each player's name under their team, in display order, then the POV's name."""
+    return [(players[index].team, players[index].name) for index in display_order(players)] + [
+        ("pov", player.name) for player in players if player.pov
+    ]
 
 
 def video_box(rect: Sequence[float], scale: float, even: bool = False) -> Box:

@@ -49,8 +49,8 @@ def exit_on_youtube_error() -> Iterator[None]:
     except YouTubeError as error:
         sys.exit(f"YouTube API error: {error}. {ERROR_HINTS.get(error.reason, '')}".rstrip())
     except RefreshError as error:
-        sys.exit(f"YouTube sign-in failed: {error}. If the refresh token expired or was revoked, run authorize.py "
-                 "again (see uploader/README.md).")
+        sys.exit(f"YouTube sign-in failed: {error}. Check YOUTUBE_CLIENT_ID and YOUTUBE_CLIENT_SECRET. If the refresh "
+                 "token expired or was revoked, run authorize.py again (see uploader/README.md).")
     except (TransportError, requests.RequestException) as error:
         sys.exit(f"Request to YouTube failed: {error}")
 

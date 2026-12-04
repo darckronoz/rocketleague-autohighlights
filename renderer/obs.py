@@ -31,8 +31,8 @@ SCENE = "game"
 CAPTURE_SOURCE = "Game Capture"
 CAPTURE_KIND = "game_capture"
 GAME_EXECUTABLE = "RocketLeague.exe"
-VIDEO_WIDTH = 1920
-VIDEO_HEIGHT = 1080
+VIDEO_WIDTH = 2560
+VIDEO_HEIGHT = 1440
 FPS = 60
 # The WebSocket API cannot apply output settings while OBS runs, so they are set once by hand in the
 # profile (see README.md) and only checked here: (category, name) -> (accepted values, setting to fix).

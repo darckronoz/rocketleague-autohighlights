@@ -21,6 +21,7 @@ from autohighlights_common.matches import Match, MatchPlayer, MatchRepository, M
 
 import game_window
 from bakkesmod import RocketLeague
+from boost import BOOST_SUFFIX, video_boost_csv
 from errors import ReplayFailed, ReplayRejected, SetupError
 from obs import FPS, FrameStats, ObsRecorder
 from players import choose_pro, match_players
@@ -44,6 +45,7 @@ class Render:
     pro: ProPlayer
     players: tuple[MatchPlayer, ...]
     video: Path
+    boost: Path
     seconds: float
     frames: FrameStats
     game_fps: tuple[float, ...]
@@ -107,12 +109,20 @@ def record(match: Match, replay_path: Path, renders_dir: Path, rocket_league: Ro
 
         game_fps = rocket_league.wait_for_end(check)
     seconds = obs.recorded_seconds()
+    # The boost log is timed back from here, where the video ends.
+    stopped_at = time.time()
     recording = obs.stop()
     frames = obs.frame_stats() - frames_before
+    # Leaving the replay closes the boost log.
+    rocket_league.exit_replay()
+    partial_boost = partial_dir / f"{match.ballchasing_id}{BOOST_SUFFIX}"
+    partial_boost.write_text(video_boost_csv(rocket_league.boost_log(), players, stopped_at), encoding="utf-8")
 
     video = renders_dir / f"{match.ballchasing_id}{VIDEO_SUFFIX}"
+    boost = renders_dir / partial_boost.name
+    partial_boost.replace(boost)
     recording.replace(video)
-    return Render(pro, match_players(players, player), video, seconds, frames, game_fps)
+    return Render(pro, match_players(players, player), video, boost, seconds, frames, game_fps)
 
 
 def render(match: Match, replay_path: Path, renders_dir: Path) -> Render:
@@ -183,6 +193,7 @@ def main() -> None:
         print(f"Match:    {match.ballchasing_id}")
         print(f"Pro:      {result.pro.describe()}")
         print(f"Video:    {result.video} ({result.video.stat().st_size:,} bytes)")
+        print(f"Boost:    {result.boost}")
         print(f"Length:   {result.seconds:.0f} s")
         print(f"Skipped:  {result.frames.render_skipped} of {result.frames.rendered} rendered frames, "
               f"{result.frames.encode_skipped} of {result.frames.encoded} encoded frames")

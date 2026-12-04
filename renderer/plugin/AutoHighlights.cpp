@@ -8,13 +8,18 @@
 //       camera settings and ball cam. The replay controls and name tags are hidden; the scoreboard and the
 //       player's boost meter stay. The view is applied again whenever the game changes it.
 //   autohighlights_release
-//       Resume the paused replay.
+//       Resume the paused replay, and start the boost log.
 //   autohighlights_exit
-//       Leave the replay and go back to the main menu.
+//       Leave the replay and go back to the main menu. This closes the boost log.
 //
 // Every 0.5 s it writes bakkesmod/data/autohighlights_status.json so the renderer can follow the replay.
 // load_count increases with every autohighlights_load, so a caller can tell its own result from older ones.
 // game_fps is how many frames the game drew per second over the last 0.5 s.
+//
+// From autohighlights_release until autohighlights_exit, it writes bakkesmod/data/autohighlights_boost.csv: a header
+// "unix_seconds,<player key>,..." with the players at the release, then one row per game frame. A row has the unix
+// time, then each player's boost from 0 to 100, or -1 while their car is out of play: demolished (a replay hides the
+// car until it respawns), or respawning at a kickoff for a few frames.
 
 #include <bakkesmod/plugin/bakkesmodplugin.h>
 #include <bakkesmod/wrappers/includes.h>
@@ -22,15 +27,17 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <iomanip>
 #include <sstream>
 #include <string>
 #include <system_error>
 #include <vector>
 
-#define AUTOHIGHLIGHTS_VERSION "1.1.0"
+#define AUTOHIGHLIGHTS_VERSION "1.2.0"
 
 namespace {
 
@@ -40,6 +47,8 @@ constexpr const char* kReleaseCommand = "autohighlights_release";
 constexpr const char* kExitCommand = "autohighlights_exit";
 constexpr const char* kTickEvent = "Function Engine.GameViewportClient.Tick";
 constexpr const char* kStatusFileName = "autohighlights_status.json";
+constexpr const char* kBoostLogFileName = "autohighlights_boost.csv";
+constexpr int kOutOfPlay = -1;
 constexpr const char* kPlayerCameraMode = "PlayerView";
 // The replay viewer names a followed player's focus "Player_<player key>".
 constexpr const char* kPlayerFocusPrefix = "Player_";
@@ -114,6 +123,16 @@ std::string PlayerKey(PriWrapper pri)
     return pri.GetUniqueIdWrapper().GetIdString();
 }
 
+// The player's boost from 0 to 100, as the game shows it, or kOutOfPlay.
+int BoostPercent(PriWrapper pri)
+{
+    auto car = pri.GetCar();
+    if (!car || car.GetbHidden()) return kOutOfPlay;
+    auto boost = car.GetBoostComponent();
+    if (!boost) return kOutOfPlay;
+    return std::clamp(static_cast<int>(std::lround(boost.GetCurrentBoostAmount() * 100)), 0, 100);
+}
+
 }  // namespace
 
 class AutoHighlights : public BakkesMod::Plugin::BakkesModPlugin
@@ -134,10 +153,15 @@ private:
     bool ViewApplied(ReplayViewerDataWrapper viewer) const;
     void SetEvent(const char* command, const std::string& event);
     void WriteStatus();
+    void StartBoostLog();
+    void WriteBoostSample();
+    void StopBoostLog();
     ReplayViewerDataWrapper Viewer();
     std::vector<PriWrapper> PlayerPris();
     std::vector<ReplayPlayer> Players();
 
+    std::ofstream boostLog_;
+    std::vector<std::string> boostLogKeys_;
     int loadCount_ = 0;
     bool holdPending_ = false;
     std::string lastEvent_ = "idle";
@@ -179,6 +203,7 @@ void AutoHighlights::onLoad()
 void AutoHighlights::onUnload()
 {
     gameWrapper->UnhookEvent(kTickEvent);
+    StopBoostLog();
 }
 
 ReplayViewerDataWrapper AutoHighlights::Viewer()
@@ -236,6 +261,7 @@ void AutoHighlights::Load(const std::string& path)
     ++loadCount_;
     requestedFile_ = path;
     holdPending_ = false;
+    StopBoostLog();
     viewKey_.clear();
     viewReapplied_ = 0;
     std::error_code ec;
@@ -326,6 +352,7 @@ void AutoHighlights::Release()
         SetEvent(kReleaseCommand, "error: not in replay");
         return;
     }
+    StartBoostLog();
     viewer.SetPausedForScrub(0);
     SetEvent(kReleaseCommand, "released");
 }
@@ -333,6 +360,7 @@ void AutoHighlights::Release()
 void AutoHighlights::Exit()
 {
     holdPending_ = false;
+    StopBoostLog();
     viewKey_.clear();
     if (!gameWrapper->IsInReplay()) {
         SetEvent(kExitCommand, "exited");
@@ -346,6 +374,7 @@ void AutoHighlights::OnTick()
 {
     ApplyPendingHold();
     EnforceView();
+    WriteBoostSample();
     ++ticks_;
     const auto now = std::chrono::steady_clock::now();
     const auto elapsed = now - lastStatusWrite_;
@@ -427,4 +456,44 @@ void AutoHighlights::WriteStatus()
     }
     std::error_code ec;
     std::filesystem::rename(tempPath, statusPath, ec);
+}
+
+// The old log is deleted first, so a log that cannot be written leaves no file rather than another replay's.
+void AutoHighlights::StartBoostLog()
+{
+    StopBoostLog();
+    const auto path = gameWrapper->GetDataFolder() / kBoostLogFileName;
+    std::error_code ec;
+    std::filesystem::remove(path, ec);
+    boostLog_.open(path, std::ios::trunc | std::ios::binary);
+    if (!boostLog_) {
+        cvarManager->log("Could not write " + path.string());
+        StopBoostLog();
+        return;
+    }
+    boostLog_ << std::fixed << std::setprecision(4) << "unix_seconds";
+    for (auto pri : PlayerPris()) {
+        boostLogKeys_.push_back(PlayerKey(pri));
+        boostLog_ << ',' << boostLogKeys_.back();
+    }
+    boostLog_ << '\n';
+}
+
+void AutoHighlights::WriteBoostSample()
+{
+    if (!boostLog_.is_open()) return;
+    const auto pris = PlayerPris();
+    boostLog_ << UnixTimeSeconds();
+    for (const auto& key : boostLogKeys_) {
+        const auto pri = std::find_if(pris.begin(), pris.end(), [&](PriWrapper p) { return PlayerKey(p) == key; });
+        boostLog_ << ',' << (pri == pris.end() ? kOutOfPlay : BoostPercent(*pri));
+    }
+    boostLog_ << '\n';
+}
+
+void AutoHighlights::StopBoostLog()
+{
+    if (boostLog_.is_open()) boostLog_.close();
+    boostLog_.clear();
+    boostLogKeys_.clear();
 }

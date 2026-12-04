@@ -15,8 +15,11 @@ On each run it:
 5. Follows that pro in player view, using their own camera settings and ball cam, as they played.
    - The replay controls and name tags are hidden.
    - The scoreboard, the clock and the pro's boost meter stay.
-6. Brings Rocket League to the foreground, starts recording and resumes the replay.
+6. Brings Rocket League to the foreground, starts recording and resumes the replay. From then on, the plugin logs every player's boost on every frame the game draws.
 7. When the replay ends, it stops recording and saves the video as `<RENDERS_HOST_DIR>/<ballchasing_id>.mp4`: 2560x1440, 60 fps, H.264, with game sound. Then it goes back to the main menu.
+   - Next to the video it saves the boost log as `<ballchasing_id>.boost.csv`, with the players in `replay_players` order. The editor draws its HUD from it. See the editor's [boost timeline](../editor/README.md#boost-timeline).
+   - Its times are counted back from the moment the renderer asked OBS to stop, where the video ends. The start of the recording is not used: OBS reports it late, by its encoder's delay (about 0.3 s).
+   - A demolished car stays in a replay, hidden until it respawns. The plugin logs it as out of play.
 8. Sets the match to `rendered` and stores the followed pro in `rendered_player`. It also stores every player of the replay in `replay_players`, with the names the game shows and the followed pro marked as the POV. The editor puts them in its intro.
 
 If there is no `downloaded` match, it prints a message and exits without error.
@@ -33,15 +36,15 @@ If there is no `downloaded` match, it prints a message and exits without error.
 
 Setup faults include:
 - Rocket League, BakkesMod or OBS is not open or not set up.
-- The plugin is outdated.
+- The plugin is outdated, or wrote no boost log.
 - Rocket League lost focus, or OBS got no game sound in the first 15 s.
 - Less than 20 GB of free disk space. A video takes about 0.9 GB per minute.
 - The replay file is missing.
 - A DB error.
 
-Whatever goes wrong, the renderer stops the OBS recording, deletes the partial video and leaves the replay.
+Whatever goes wrong, the renderer stops the OBS recording, deletes the partial video and boost log, and leaves the replay.
 
-If the job is killed mid-run, the DB rolls the claim back. Leftover partial videos in `<RENDERS_HOST_DIR>/.partial` are deleted at the next start.
+If the job is killed mid-run, the DB rolls the claim back. Leftover partial files in `<RENDERS_HOST_DIR>/.partial` are deleted at the next start.
 
 ## Setup
 
@@ -57,6 +60,7 @@ Once per PC:
 2. **Rocket League** with [BakkesMod](https://bakkesmod.com):
    - **Settings > Audio:** set Music Volume to 0. Videos get game sounds only.
    - **Settings > Video:** use Windowed or Borderless at 2560x1440, with VSync off and a frame rate cap above 60 (120 or more), so every frame OBS records is a fresh one. Another resolution works, but OBS scales it to 2560x1440, which looks softer.
+   - Keep the size of the game's own HUD as it is. The editor places its boost HUD beside the scoreboard as the game draws it now (see the editor's [overlays](../editor/README.md#overlays)).
 3. **The AutoHighlights plugin.** In Visual Studio Installer, add the **Desktop development with C++** workload. Then run:
 
    ```powershell

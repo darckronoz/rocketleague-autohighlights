@@ -1,0 +1,85 @@
+<!doctype html>
+<!--
+  Boost HUD drawn over the gameplay: one see-through plate per team on each side of the game's scoreboard, with a row
+  per player showing their name, their boost and a bar. The POV player's name and boost are gold.
+
+  Query (repeat blue/orange once per player, in display order; pov is optional; boost is optional, one per row in the
+  same order, blue first, and -1 shows a demolished player):
+    blue=TempoH&blue=Joyo&orange=Atow&orange=Arsenal&pov=Atow&boost=78&boost=21&boost=-1&boost=100
+
+  setBoost(row, value) shows a row's boost. The editor draws every row at every value, and builds the HUD of each
+  video frame from those pieces, so a row must draw nothing outside its own box.
+-->
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<link rel="stylesheet" href="overlay.css">
+<style>
+  /* Rocket League's scoreboard, as it draws it in the renders: 358px wide, centred, from y = 8 to 86. */
+  :root { --board-half: 179px; --board-gap: 14px; }
+
+  .plate {
+    position: absolute; top: 8px; width: 340px; padding: 6px 12px; display: flex; flex-direction: column; gap: 4px;
+    background: rgba(var(--ink), .4);
+  }
+  .plate:empty { display: none; }
+  .plate.blue { right: calc(50% + var(--board-half) + var(--board-gap)); border-right: 3px solid var(--blue-hi); }
+  .plate.orange { left: calc(50% + var(--board-half) + var(--board-gap)); border-left: 3px solid var(--orange-hi); }
+
+  .row { display: flex; align-items: center; gap: 10px; height: 30px; }
+  .orange .row { flex-direction: row-reverse; }
+  .name {
+    flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 600; font-size: 22px; letter-spacing: 1px;
+    text-transform: uppercase; text-shadow: 0 1px 2px rgba(0, 0, 0, .6);
+  }
+  .orange .name { text-align: right; }
+  .value { width: 40px; font-weight: 800; font-style: italic; font-size: 24px; text-align: right; }
+  .orange .value { text-align: left; }
+  .bar { position: relative; width: 120px; height: 6px; background: rgba(255, 255, 255, .14); }
+  .bar > i { position: absolute; top: 0; bottom: 0; width: calc(var(--boost, 0) * 1%); }
+  .blue .bar > i { left: 0; background: linear-gradient(90deg, var(--blue), var(--blue-hi)); }
+  .orange .bar > i { right: 0; background: linear-gradient(90deg, var(--orange-hi), var(--orange)); }
+  .row.pov :is(.name, .value) { color: var(--gold); }
+
+  .row.demo { opacity: .45; }
+  .row.demo .value { font-style: normal; font-weight: 600; font-size: 16px; letter-spacing: 2px; }
+</style>
+</head>
+<body>
+<div class="plate blue" id="blue"></div>
+<div class="plate orange" id="orange"></div>
+<script src="overlay.js"></script>
+<script>
+  const DEMOLISHED = -1, KICKOFF_BOOST = 33, MIN_NAME_SIZE = 16;
+  const query = new URLSearchParams(location.search);
+  const pov = query.get("pov");
+
+  function addRow(team, name) {
+    const row = document.createElement("div");
+    row.className = "row";
+    row.classList.toggle("pov", name === pov);
+    row.innerHTML = '<span class="name"></span><b class="value"></b><i class="bar"><i></i></i>';
+    row.querySelector(".name").textContent = name;
+    document.getElementById(team).appendChild(row);
+  }
+
+  function setBoost(index, value) {
+    const row = document.querySelectorAll(".row")[index];
+    const demolished = value === DEMOLISHED;
+    row.classList.toggle("demo", demolished);
+    row.querySelector(".value").textContent = demolished ? "DEMO" : value;
+    row.querySelector(".bar > i").style.setProperty("--boost", demolished ? 0 : value);
+  }
+
+  whenFontsReady(() => {
+    for (const team of ["blue", "orange"]) for (const name of query.getAll(team)) addRow(team, name);
+    const boosts = query.getAll("boost").map(Number);
+    document.querySelectorAll(".row").forEach((row, i) => {
+      const name = row.querySelector(".name");
+      fitWidth(name, name.clientWidth, MIN_NAME_SIZE);
+      setBoost(i, boosts[i] ?? KICKOFF_BOOST);
+    });
+  });
+</script>
+</body>
+</html>

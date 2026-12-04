@@ -6,8 +6,9 @@ from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
 
-# libx264 quality: CRF 18 looks the same as the render to the eye. YouTube encodes the upload again anyway.
-VIDEO_CRF = "18"
+# libx264 quality. At 2560x1440 60 fps, CRF 20 gives about 48 Mbps, twice what YouTube recommends for uploads, and
+# encodes at about the video's own speed with the medium preset. CRF 18 gives 70 Mbps for no visible gain.
+VIDEO_CRF = "20"
 VIDEO_PRESET = "medium"
 AUDIO_BITRATE = "192k"
 # The game sound fades out over the last moment of gameplay, so the end card starts silent without a cut.

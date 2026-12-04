@@ -1,0 +1,61 @@
+"""Draw the thumbnail: the moment's frame from the render, zoomed on the action, with the SSL badge and the POV player's
+name drawn over it by the editor's thumbnail.html, in headless Chromium."""
+
+from pathlib import Path
+from urllib.parse import urlencode
+
+from PIL import Image
+from playwright.sync_api import sync_playwright
+
+from autohighlights_common.media import MediaError, VideoInfo, run
+
+from framing import CROP, THUMBNAIL_HEIGHT, THUMBNAIL_WIDTH
+
+# The page is in the editor's overlays, with the pages it shares its look with. The image keeps the repo's layout.
+PAGE = Path(__file__).resolve().parent.parent / "editor" / "overlays" / "thumbnail.html"
+# The overlay pages are laid out in 1920x1080 CSS pixels.
+DESIGN_WIDTH = 1920
+DESIGN_HEIGHT = 1080
+
+
+def extract_frame(render: Path, video: VideoInfo, seconds: float, out: Path) -> None:
+    """Save the frame of `render` at `seconds` as a thumbnail-sized PNG, cropped to the CROP window."""
+    width, height = round(CROP.width * video.width), round(CROP.height * video.height)
+    left, top = round(CROP.left * video.width), round(CROP.top * video.height)
+    run([
+        "ffmpeg", "-nostdin", "-v", "error", "-y", "-ss", f"{seconds:.6f}", "-i", str(render), "-frames:v", "1",
+        # The renders are BT.709 (OBS's default), so their colours are read with that matrix.
+        "-vf", f"crop={width}:{height}:{left}:{top},"
+               f"scale={THUMBNAIL_WIDTH}:{THUMBNAIL_HEIGHT}:flags=lanczos:in_color_matrix=bt709:in_range=tv",
+        str(out),
+    ])
+    if not out.is_file():
+        raise MediaError(f"ffmpeg found no frame at {seconds:.3f} s of {render.name}.")
+
+
+def trimmed_badge(badge: Path) -> Image.Image:
+    """The badge image without the transparent margin around it, so the page can place it by its edges. Raises
+    ValueError if it is fully transparent."""
+    with Image.open(badge) as image:
+        image = image.convert("RGBA")
+    edges = image.getchannel("A").getbbox()
+    if edges is None:
+        raise ValueError(f"{badge} is fully transparent.")
+    return image.crop(edges)
+
+
+def draw_thumbnail(frame: Path, badge: Path, name: str, out: Path) -> None:
+    """Draw thumbnail.html with `frame`, `badge` and `name` as a THUMBNAIL_WIDTH x THUMBNAIL_HEIGHT PNG at `out`."""
+    query = urlencode({"frame": frame.resolve().as_uri(), "badge": badge.resolve().as_uri(), "name": name})
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        try:
+            page = browser.new_page(
+                viewport={"width": DESIGN_WIDTH, "height": DESIGN_HEIGHT},
+                device_scale_factor=THUMBNAIL_WIDTH / DESIGN_WIDTH,
+            )
+            page.goto(f"{PAGE.as_uri()}?{query}")
+            page.wait_for_function("document.documentElement.dataset.ready")
+            page.screenshot(path=out)
+        finally:
+            browser.close()

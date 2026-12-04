@@ -22,6 +22,7 @@
     position: absolute; top: 8px; width: 340px; padding: 6px 12px; display: flex; flex-direction: column; gap: 4px;
     background: rgba(var(--ink), .4);
   }
+  .plate:empty { display: none; }
   .plate.blue { right: calc(50% + var(--board-half) + var(--board-gap)); border-right: 3px solid var(--blue-hi); }
   .plate.orange { left: calc(50% + var(--board-half) + var(--board-gap)); border-left: 3px solid var(--orange-hi); }
 

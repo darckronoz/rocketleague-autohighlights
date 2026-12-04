@@ -32,6 +32,16 @@ class VideoInfo:
 
 
 @dataclass(frozen=True)
+class Box:
+    """A rectangle of the video, in pixels."""
+
+    x: int
+    y: int
+    width: int
+    height: int
+
+
+@dataclass(frozen=True)
 class Overlay:
     """A transparent animation: one FRAME_NAME PNG per video frame in `folder`."""
 

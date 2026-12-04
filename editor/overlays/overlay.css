@@ -1,0 +1,61 @@
+/* Shared by the overlay pages: fonts, palette, page frame, the colour-block reveal and the spark burst. */
+
+@font-face { font-family: "Barlow Condensed"; src: url("fonts/BarlowCondensed-SemiBold.ttf"); font-weight: 600; font-style: normal; }
+@font-face { font-family: "Barlow Condensed"; src: url("fonts/BarlowCondensed-ExtraBoldItalic.ttf"); font-weight: 800; font-style: italic; }
+@font-face { font-family: "Barlow Condensed"; src: url("fonts/BarlowCondensed-BlackItalic.ttf"); font-weight: 900; font-style: italic; }
+
+:root {
+  --blue-hi: #00c2ff; --blue: #1d4dff;
+  --orange-hi: #ffb000; --orange: #ff3c1f;
+  --ink: 7, 11, 30;
+  --gold: #ffe14d;
+  --cyan: #00f0ff; --magenta: #ff2bd6;
+  --ssl: #e9e4ff; --ssl-glow: #b86bff;
+  /* The seam the intro's slabs meet on, and the outro's stripes: 15.52 degrees off vertical. */
+  --seam-angle: 15.52deg;
+}
+
+html, body {
+  margin: 0; width: 1920px; height: 1080px; overflow: hidden; background: transparent; color: #fff;
+  font-family: "Barlow Condensed", sans-serif;
+}
+/* The editor stops every animation at each frame's time: an animation that is over must keep its end state, and
+   one that has not started its first keyframe. */
+*, *::before, *::after { box-sizing: border-box; animation-fill-mode: both !important; }
+
+/* A block of colour sweeps over the element and leaves it behind. Set --at (start) and --block (colour);
+   .from-right sweeps the other way. */
+.reveal { position: relative; --block: #fff; }
+.reveal > * { animation: reveal-content .5s var(--at) linear; }
+.reveal::after {
+  content: ""; position: absolute; inset: 8% -10px; background: var(--block);
+  animation: reveal-block .5s var(--at) cubic-bezier(.7, 0, .3, 1);
+}
+.reveal.from-right::after { animation-name: reveal-block-right; }
+@keyframes reveal-content { 0%, 49.9% { opacity: 0; } 50%, 100% { opacity: 1; } }
+@keyframes reveal-block {
+  0% { transform: scaleX(0); transform-origin: left; }
+  50% { transform: scaleX(1); transform-origin: left; }
+  50.1% { transform: scaleX(1); transform-origin: right; }
+  100% { transform: scaleX(0); transform-origin: right; }
+}
+@keyframes reveal-block-right {
+  0% { transform: scaleX(0); transform-origin: right; }
+  50% { transform: scaleX(1); transform-origin: right; }
+  50.1% { transform: scaleX(1); transform-origin: left; }
+  100% { transform: scaleX(0); transform-origin: left; }
+}
+
+/* Sparks fly out of a .burst point at --at. overlay.js fills the burst. */
+.burst { position: absolute; width: 0; height: 0; }
+.spark {
+  position: absolute; left: 0; top: 0; width: var(--length); height: 4px; border-radius: 2px;
+  background: linear-gradient(90deg, transparent, var(--spark, #fff));
+  box-shadow: 0 0 8px var(--spark, #fff); transform-origin: 0 50%;
+  animation: spark .6s calc(var(--at) + var(--delay)) cubic-bezier(.1, .7, .3, 1);
+}
+@keyframes spark {
+  0% { opacity: 0; transform: rotate(var(--angle)) translateX(0) scaleX(.2); }
+  8% { opacity: 1; }
+  100% { opacity: 0; transform: rotate(var(--angle)) translateX(var(--distance)) scaleX(1); }
+}

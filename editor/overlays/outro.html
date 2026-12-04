@@ -1,0 +1,161 @@
+<!doctype html>
+<!--
+  End card drawn over the video's last frame, held: a rank bar climbs to SSL and bursts, "¡SUSCRÍBETE Y SUBIRÁS A
+  SSL!" lands, and a cursor clicks the subscribe button, which turns into "SUSCRITO". No query parameters.
+-->
+<html lang="es" data-seconds="5">
+<head>
+<meta charset="utf-8">
+<link rel="stylesheet" href="overlay.css">
+<style>
+  #backdrop {
+    position: absolute; inset: 0;
+    background:
+      repeating-linear-gradient(105.52deg, rgba(255, 255, 255, .03) 0 2px, transparent 2px 22px),
+      radial-gradient(ellipse at center, rgba(4, 6, 14, .62) 30%, rgba(4, 6, 14, .9) 100%);
+    animation: fade-in .45s ease-out, stripes 5s linear;
+  }
+  @keyframes fade-in { from { opacity: 0; } }
+  @keyframes stripes { to { background-position: 230px 0, 0 0; } }
+
+  /* ---------- Rank bar: the fill speeds up, each rank lights up as the fill passes it ---------- */
+  #ladder { position: absolute; left: 330px; top: 150px; width: 1260px; animation: rise .45s .1s cubic-bezier(.2, .8, .3, 1); }
+  @keyframes rise { from { opacity: 0; transform: translateY(30px); } }
+  .tiers { position: relative; height: 70px; }
+  .tier {
+    position: absolute; left: var(--x); bottom: 10px; transform: translateX(-50%); white-space: nowrap;
+    font-weight: 600; font-size: 34px; letter-spacing: 5px;
+    animation: light .4s var(--lit) ease-out;
+  }
+  @keyframes light {
+    0% { opacity: .35; color: #fff; text-shadow: none; transform: translateX(-50%); }
+    35% { opacity: 1; transform: translateX(-50%) scale(1.3); }
+    100% { opacity: 1; color: var(--c); text-shadow: 0 0 16px var(--c); transform: translateX(-50%); }
+  }
+  .tier.ssl { bottom: 2px; transform-origin: 50% 80%; font-weight: 900; font-style: italic; font-size: 64px; letter-spacing: 2px;
+              animation: light .4s var(--lit) ease-out, ssl-burst .7s 2s cubic-bezier(.3, 1.6, .5, 1); }
+  .tier.ssl::before { content: "SSL"; }
+  @keyframes ssl-burst {
+    0% { scale: 1; }
+    40% { scale: 1.7; text-shadow: 0 0 40px var(--ssl-glow), 0 0 80px var(--ssl-glow); }
+    100% { scale: 1.3; text-shadow: 0 0 22px var(--ssl-glow); }
+  }
+  .track {
+    position: relative; height: 28px; transform: skewX(calc(-1 * var(--seam-angle)));
+    background: rgba(255, 255, 255, .08); box-shadow: inset 0 0 0 2px rgba(255, 255, 255, .25);
+    animation: maxed .6s 2s ease-out;
+  }
+  @keyframes maxed {
+    0% { box-shadow: inset 0 0 0 2px rgba(255, 255, 255, .25); }
+    25% { box-shadow: inset 0 0 0 2px #fff, 0 0 70px 14px #fff; }
+    100% { box-shadow: inset 0 0 0 2px var(--ssl), 0 0 26px 2px var(--ssl-glow); }
+  }
+  /* The same stops drive the fill and its glowing head: 12% at .85 s, 40% at 1.26 s, 68% at 1.64 s, full at 2 s. */
+  .fill {
+    position: absolute; inset: 0;
+    background: linear-gradient(90deg, #3fb7ff 0%, #8a5cff 42%, #ff4fd8 72%, #fff 100%);
+    animation: fill 1.65s .35s linear;
+  }
+  @keyframes fill {
+    0% { clip-path: inset(0 100% 0 0); } 30% { clip-path: inset(0 88% 0 0); } 55% { clip-path: inset(0 60% 0 0); }
+    78% { clip-path: inset(0 32% 0 0); } 100% { clip-path: inset(0 0 0 0); }
+  }
+  .head {
+    position: absolute; top: -6px; bottom: -6px; width: 6px; margin-left: -3px; background: #fff;
+    box-shadow: 0 0 18px 6px rgba(255, 255, 255, .8);
+    animation: head 1.65s .35s linear;
+  }
+  @keyframes head {
+    0% { left: 0; opacity: 0; } 5% { opacity: 1; } 30% { left: 12%; } 55% { left: 40%; } 78% { left: 68%; }
+    99% { left: 100%; opacity: 1; } 100% { left: 100%; opacity: 0; }
+  }
+  .tick { position: absolute; left: var(--x); top: 0; bottom: 0; width: 3px; background: rgba(255, 255, 255, .55); }
+
+  /* ---------- Title ---------- */
+  #title { position: absolute; left: 0; right: 0; top: 330px; text-align: center; }
+  .shout {
+    display: block; font-weight: 900; font-style: italic; font-size: 176px; line-height: 1; letter-spacing: 1px;
+    animation: slam .4s 2.2s cubic-bezier(.4, 0, .3, 1.3), chroma .7s 2.25s ease-out;
+  }
+  @keyframes slam { from { opacity: 0; transform: scale(1.9); filter: blur(10px); } }
+  @keyframes chroma {
+    from { text-shadow: -30px 0 var(--cyan), 30px 0 var(--magenta); }
+    to { text-shadow: -5px 0 var(--cyan), 5px 0 var(--magenta), 0 10px 30px rgba(0, 0, 0, .6); }
+  }
+  .promise { display: inline-block; margin-top: 18px; --block: var(--ssl-glow); }
+  .promise > span { display: block; font-weight: 800; font-style: italic; font-size: 92px; line-height: 1.05; letter-spacing: 2px; }
+  .promise b { font-weight: 900; color: var(--ssl); text-shadow: 0 0 24px var(--ssl-glow), 0 0 50px var(--ssl-glow); }
+
+  /* ---------- Subscribe button and the cursor that clicks it ---------- */
+  #button {
+    position: absolute; left: 960px; top: 812px; width: 500px; height: 104px; margin-left: -250px;
+    animation: pop .4s 2.9s cubic-bezier(.3, 1.6, .5, 1);
+  }
+  @keyframes pop { from { opacity: 0; transform: scale(.4); } }
+  .press { position: absolute; inset: 0; clip-path: polygon(16px 0, 100% 0, calc(100% - 16px) 100%, 0 100%);
+           animation: press .2s 3.64s ease-out; }
+  @keyframes press { 50% { transform: scale(.93); } }
+  .face {
+    position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; gap: 22px;
+    font-weight: 600; font-size: 46px; letter-spacing: 6px;
+  }
+  .face svg { flex: none; }
+  .subscribe { background: linear-gradient(#ff3048, #e0001e); box-shadow: inset 0 -6px 0 rgba(0, 0, 0, .22); animation: hide .15s 3.72s linear; }
+  @keyframes hide { to { opacity: 0; } }
+  .subscribed { background: #262b38; color: #cfd6e6; animation: show .15s 3.72s linear; }
+  @keyframes show { from { opacity: 0; } }
+  .ripple {
+    position: absolute; left: 403px; top: 57px; width: 0; height: 0; border-radius: 50%;
+    background: rgba(255, 255, 255, .55); transform: translate(-50%, -50%);
+    animation: ripple .55s 3.68s ease-out;
+  }
+  @keyframes ripple { 0% { width: 0; height: 0; opacity: 0; } 5% { opacity: 1; } 100% { width: 620px; height: 620px; opacity: 0; } }
+  #cursor { position: absolute; left: 1110px; top: 866px; animation: glide .62s 3s cubic-bezier(.2, .7, .3, 1); }
+  @keyframes glide { 0% { opacity: 0; transform: translate(360px, 230px); } 20% { opacity: 1; } }
+  #cursor svg { display: block; transform-origin: 0 0; filter: drop-shadow(0 6px 8px rgba(0, 0, 0, .55)); animation: click .18s 3.64s ease-out; }
+  @keyframes click { 50% { transform: scale(.8); } }
+</style>
+</head>
+<body>
+<div id="backdrop"></div>
+<div id="ladder">
+  <div class="tiers">
+    <span class="tier" style="--x: 12%; --lit: .85s; --c: #6fd0ff">DIAMANTE</span>
+    <span class="tier" style="--x: 40%; --lit: 1.26s; --c: #b28cff">CAMPEÓN</span>
+    <span class="tier" style="--x: 68%; --lit: 1.64s; --c: #ff7ce4">GRAN CAMPEÓN</span>
+    <span class="tier ssl" style="--x: 100%; --lit: 2s; --c: var(--ssl)"></span>
+  </div>
+  <div class="track">
+    <div class="fill"></div>
+    <i class="tick" style="--x: 12%"></i><i class="tick" style="--x: 40%"></i><i class="tick" style="--x: 68%"></i>
+    <div class="head"></div>
+  </div>
+</div>
+<div class="burst" style="left: 1590px; top: 190px; --at: 2s; --spark: var(--ssl)" data-sparks="26"></div>
+<div id="title">
+  <span class="shout">¡SUSCRÍBETE</span>
+  <div class="promise reveal" style="--at: 2.45s"><span>Y SUBIRÁS A <b>SSL</b>!</span></div>
+</div>
+<div id="button">
+  <div class="press">
+    <div class="face subscribe">
+      <svg width="40" height="44" viewBox="0 0 40 44"><path d="M4 2 L38 22 L4 42 Z" fill="#fff"/></svg>SUSCRÍBETE
+    </div>
+    <div class="face subscribed">
+      SUSCRITO<svg width="42" height="34" viewBox="0 0 42 34"><path d="M3 18 L15 30 L39 4" fill="none" stroke="#cfd6e6" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    </div>
+    <div class="ripple"></div>
+  </div>
+</div>
+<div id="cursor">
+  <svg width="58" height="78" viewBox="0 0 38 52">
+    <path d="M2 2 L2 44 L13 34 L20 50 L28 46.5 L21 31 L36 31 Z" fill="#fff" stroke="#0b0e18" stroke-width="3" stroke-linejoin="round"/>
+  </svg>
+</div>
+<script src="overlay.js"></script>
+<script>
+  fillBursts(11);
+  whenFontsReady(() => {});
+</script>
+</body>
+</html>

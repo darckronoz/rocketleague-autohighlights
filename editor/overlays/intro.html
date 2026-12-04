@@ -1,0 +1,214 @@
+<!doctype html>
+<!--
+  Intro drawn over the kickoff: two see-through slabs slam together on a diagonal seam, the players' names come
+  out of the seam, a "VS" is stamped on it, then everything collapses into the seam.
+
+  Query (repeat blue/orange once per player, in display order):
+    blue=TempoH&blue=Joyo&orange=Atow&orange=Arsenal&pov=Atow
+-->
+<html lang="es" data-seconds="4.5">
+<head>
+<meta charset="utf-8">
+<link rel="stylesheet" href="overlay.css">
+<style>
+  #stage { position: absolute; inset: 0; animation: shake .28s .32s linear; }
+  @keyframes shake {
+    0%, 100% { transform: none; } 20% { transform: translate(-9px, 6px); } 40% { transform: translate(8px, -5px); }
+    60% { transform: translate(-5px, 3px); } 80% { transform: translate(3px, -2px); }
+  }
+  .layer { position: absolute; inset: 0; }
+
+  /* ---------- Slabs: the seam runs from (1110, 0) to (810, 1080) and crosses the centre ---------- */
+  .slab-out { animation: collapse .45s 3.8s cubic-bezier(.6, 0, .9, .5); transform-origin: 960px 540px; }
+  @keyframes collapse { to { transform: scaleX(0); opacity: .4; } }
+  .slab { position: absolute; height: 570px; }
+  .slab.blue {
+    left: 0; top: 230px; width: 1040px;
+    clip-path: polygon(0 0, 1039px 0, 881px 570px, 0 570px);
+    background:
+      repeating-linear-gradient(105.52deg, rgba(255, 255, 255, .035) 0 2px, transparent 2px 16px),
+      linear-gradient(270deg, rgba(16, 34, 112, .93) 0%, rgba(var(--ink), .8) 32%, rgba(var(--ink), .18) 100%);
+    animation: enter-blue .32s cubic-bezier(.55, 0, .85, .4);
+  }
+  .slab.orange {
+    left: 878px; top: 290px; width: 1042px;
+    clip-path: polygon(158px 0, 1042px 0, 1042px 570px, 0 570px);
+    background:
+      repeating-linear-gradient(105.52deg, rgba(255, 255, 255, .035) 0 2px, transparent 2px 16px),
+      linear-gradient(90deg, rgba(112, 30, 8, .93) 0%, rgba(28, 10, 8, .8) 32%, rgba(28, 10, 8, .18) 100%);
+    animation: enter-orange .32s cubic-bezier(.55, 0, .85, .4);
+  }
+  @keyframes enter-blue { from { transform: translate(-1150px, -330px); } }
+  @keyframes enter-orange { from { transform: translate(1150px, 330px); } }
+  .rim { position: absolute; inset: 0; }
+  .blue .rim { clip-path: polygon(1025px 0, 1039px 0, 881px 570px, 867px 570px);
+               background: linear-gradient(#fff, var(--blue-hi) 40%, var(--blue)); }
+  .orange .rim { clip-path: polygon(158px 0, 172px 0, 14px 570px, 0 570px);
+                 background: linear-gradient(var(--orange), var(--orange-hi) 60%, #fff); }
+
+  /* ---------- Seam: flashes at the impact, a sheen runs down it, it retracts at the end ---------- */
+  #seam { position: absolute; left: 957px; top: -110px; width: 6px; height: 1300px; transform: rotate(var(--seam-angle)); }
+  #seam > div, #seam > div > div { position: absolute; inset: 0; }
+  .seam-out { animation: retract .35s 4.1s cubic-bezier(.6, 0, .9, .5); }
+  @keyframes retract { to { transform: scaleY(0); opacity: 0; } }
+  .seam-line {
+    background: linear-gradient(transparent, #fff 12%, #fff 88%, transparent); box-shadow: 0 0 14px rgba(255, 255, 255, .7);
+    animation: seam-flash .5s .3s ease-out;
+  }
+  @keyframes seam-flash {
+    0% { transform: scaleY(.15); opacity: 0; }
+    25% { transform: scaleY(1); opacity: 1; box-shadow: 0 0 70px 20px #fff; }
+    100% { box-shadow: 0 0 14px rgba(255, 255, 255, .7); }
+  }
+  .sheen {
+    position: absolute; left: 0; top: 0; width: 6px; height: 260px;
+    background: linear-gradient(transparent, var(--gold), transparent); box-shadow: 0 0 22px 6px rgba(255, 225, 77, .6);
+    animation: sheen .7s 2s ease-in-out;
+  }
+  @keyframes sheen { 0% { transform: translateY(-260px); opacity: 0; } 15%, 85% { opacity: 1; } 100% { transform: translateY(1300px); opacity: 0; } }
+
+  /* ---------- Teams: they come out of the seam ---------- */
+  .team { position: absolute; display: flex; flex-direction: column; gap: 6px; }
+  /* Blue grows up from just above the VS, orange down from just below it. */
+  .blue .team { right: 80px; bottom: 266px; align-items: flex-end; --block: var(--blue-hi); --glow: rgba(0, 194, 255, .75); }
+  .orange .team { left: 150px; top: 270px; align-items: flex-start; --block: var(--orange-hi); --glow: rgba(255, 140, 0, .75); }
+  .tag > span {
+    display: block; padding: 3px 22px 3px 24px; font-weight: 600; font-size: 30px; letter-spacing: 9px;
+    clip-path: polygon(9px 0, 100% 0, calc(100% - 9px) 100%, 0 100%);
+  }
+  .blue .tag > span { background: linear-gradient(90deg, var(--blue), var(--blue-hi)); }
+  .orange .tag > span { background: linear-gradient(90deg, var(--orange-hi), var(--orange)); }
+  .name { display: flex; align-items: center; gap: 18px; white-space: nowrap; }
+  .name > b {
+    font-weight: 800; font-style: italic; font-size: 100px; line-height: 104px; text-transform: uppercase;
+    text-shadow: 0 0 24px var(--glow), 0 5px 0 rgba(0, 0, 0, .45);
+  }
+  .three .name > b { font-size: 70px; line-height: 74px; }
+  .pov {
+    font-style: normal; font-weight: 600; font-size: 26px; letter-spacing: 4px; padding: 2px 10px 2px 13px;
+    color: rgb(var(--ink)); background: var(--gold);
+  }
+
+  /* ---------- VS stamp ---------- */
+  #vs-out { position: absolute; left: 960px; top: 540px; animation: vs-out .3s 3.65s cubic-bezier(.5, 0, .9, .4); }
+  @keyframes vs-out { 30% { transform: scale(1.12); } 100% { transform: scale(0); opacity: 0; } }
+  .flare {
+    position: absolute; left: -480px; top: -3px; width: 960px; height: 6px;
+    background: linear-gradient(90deg, transparent, var(--gold), #fff, var(--gold), transparent);
+    animation: flare .5s .72s ease-out;
+  }
+  @keyframes flare { 0% { transform: scaleX(0); opacity: 1; } 100% { transform: scaleX(1); opacity: 0; } }
+  .plate {
+    position: absolute; left: -125px; top: -78px; width: 250px; height: 156px;
+    display: flex; align-items: center; justify-content: center;
+    background: rgb(var(--ink)); border: 5px solid var(--gold); transform: skewX(calc(-1 * var(--seam-angle)));
+    animation: stamp .38s .55s cubic-bezier(.5, 0, .4, 1.4);
+  }
+  @keyframes stamp {
+    0% { transform: skewX(calc(-1 * var(--seam-angle))) scale(2.3); opacity: 0; filter: blur(8px); }
+    55% { opacity: 1; filter: none; }
+    100% { transform: skewX(calc(-1 * var(--seam-angle))) scale(1); }
+  }
+  .plate span {
+    font-weight: 900; font-style: italic; font-size: 150px; line-height: 1; color: var(--gold);
+    transform: skewX(var(--seam-angle)) translateY(4px);
+    -webkit-text-stroke: 5px rgb(var(--ink)); paint-order: stroke fill;
+    animation: chroma .6s .6s ease-out;
+  }
+  @keyframes chroma {
+    from { text-shadow: -26px 0 var(--cyan), 26px 0 var(--magenta); }
+    to { text-shadow: -5px 0 var(--cyan), 5px 0 var(--magenta); }
+  }
+
+  /* ---------- Header ---------- */
+  #header { position: absolute; left: 0; right: 0; top: 150px; display: flex; justify-content: center;
+            animation: header-out .3s 3.65s ease-in; }
+  @keyframes header-out { to { transform: translateY(-24px); opacity: 0; } }
+  #header span { display: block; padding: 8px 28px; background: rgba(var(--ink), .88); font-weight: 600; font-size: 34px;
+                 letter-spacing: 9px; clip-path: polygon(14px 0, 100% 0, calc(100% - 14px) 100%, 0 100%); }
+  #header em { font-style: normal; color: var(--gold); }
+</style>
+</head>
+<body>
+<div id="stage">
+  <div class="layer slab-out">
+    <div class="slab blue"><div class="rim"></div><div class="team" id="blue"></div></div>
+  </div>
+  <div class="layer slab-out">
+    <div class="slab orange"><div class="rim"></div><div class="team" id="orange"></div></div>
+  </div>
+  <div id="seam"><div class="seam-out"><div class="seam-line"><div class="sheen"></div></div></div></div>
+  <div class="burst" style="left: 960px; top: 540px; --at: .32s" data-sparks="24"></div>
+  <div class="burst" style="left: 1063px; top: 170px; --at: .36s; --spark: var(--blue-hi)" data-sparks="12"></div>
+  <div class="burst" style="left: 860px; top: 900px; --at: .38s; --spark: var(--orange-hi)" data-sparks="12"></div>
+  <div id="vs-out"><div class="flare"></div><div class="plate"><span>VS</span></div></div>
+  <div id="header"><div class="reveal" style="--at: .75s; --block: var(--gold)"><span></span></div></div>
+</div>
+<script src="overlay.js"></script>
+<script>
+  const SEAM_TOP_X = 1110, SEAM_SLOPE = 300 / 1080;  // the seam moves this many px left per px down
+  const TEXT_GAP = 70, EDGE_GAP = 70;
+  // Lines level with the VS plate (centred on y = 540) keep further from the seam, so the plate never covers them.
+  const VS_CLEARANCE = 150, VS_REACH = 190;
+  const seamX = y => SEAM_TOP_X - SEAM_SLOPE * y;
+  const gapAt = y => TEXT_GAP + VS_CLEARANCE * Math.max(0, 1 - Math.abs(y - 540) / VS_REACH);
+  // Position in the page before any transform, so the slabs' entrance does not matter.
+  const layoutBox = element => {
+    let x = 0, y = 0;
+    for (let e = element; e; e = e.offsetParent) { x += e.offsetLeft; y += e.offsetTop; }
+    return { x, y, width: element.offsetWidth, height: element.offsetHeight };
+  };
+
+  const query = new URLSearchParams(location.search);
+  const pov = query.get("pov");
+  const teams = { blue: query.getAll("blue"), orange: query.getAll("orange") };
+  const size = Math.max(teams.blue.length, teams.orange.length, 1);
+
+  function buildTeam(team, tag, firstAt) {
+    const box = document.getElementById(team);
+    box.classList.toggle("three", size > 2);
+    const lines = teams[team].map((name, i) => {
+      const line = document.createElement("div");
+      line.className = "name reveal";
+      line.style.setProperty("--at", `${firstAt + .09 * (i + 1)}s`);
+      const text = document.createElement("b");
+      text.textContent = name;
+      line.appendChild(text);
+      if (name === pov) line.insertAdjacentHTML("beforeend", '<i class="pov">POV</i>');
+      return line;
+    });
+    const chip = document.createElement("div");
+    chip.className = "tag reveal";
+    chip.style.setProperty("--at", `${firstAt}s`);
+    chip.innerHTML = "<span></span>";
+    chip.firstChild.textContent = tag;
+    // Blue reads down from its tag; orange mirrors it, with its tag under the names.
+    for (const element of team === "blue" ? [chip, ...lines] : [...lines, chip]) {
+      if (team === "blue") element.classList.add("from-right");
+      box.appendChild(element);
+    }
+  }
+
+  // Each line's inner edge follows the seam, and a long name shrinks to fit between the seam and the screen edge.
+  function alongSeam(team) {
+    for (const line of document.getElementById(team).children) {
+      const box = layoutBox(line), centre = box.y + box.height / 2, seam = seamX(centre), gap = gapAt(centre);
+      const room = team === "blue" ? seam - gap - EDGE_GAP : 1920 - EDGE_GAP - seam - gap;
+      if (line.classList.contains("name")) fitWidth(line.firstChild, room - (line.offsetWidth - line.firstChild.offsetWidth));
+      const fitted = layoutBox(line);
+      if (team === "blue") line.style.marginRight = `${fitted.x + fitted.width - (seam - gap)}px`;
+      else line.style.marginLeft = `${seam + gap - fitted.x}px`;
+    }
+  }
+
+  buildTeam("blue", "AZUL", .42);
+  buildTeam("orange", "NARANJA", .46);
+  const header = document.querySelector("#header span");
+  header.textContent = `RANKED ${size}V${size}`;
+  if (pov) header.insertAdjacentHTML("beforeend", " <em>/</em> ");
+  if (pov) header.append(`POV ${pov.toUpperCase()}`);
+  fillBursts(7);
+  whenFontsReady(() => { alongSeam("blue"); alongSeam("orange"); fitWidth(header, 1500); });
+</script>
+</body>
+</html>

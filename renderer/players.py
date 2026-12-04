@@ -4,7 +4,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, fields
 from typing import Self
 
-from autohighlights_common.matches import ProPlayer
+from autohighlights_common.matches import MatchPlayer, ProPlayer
 
 from errors import ReplayRejected
 
@@ -57,3 +57,8 @@ def choose_pro(pros: Sequence[ProPlayer], players: Sequence[ReplayPlayer]) -> tu
         f"None of the pro players is in the replay. Pros: {', '.join(pro.describe() for pro in pros) or 'none'}. "
         f"Replay players: {', '.join(player.describe() for player in players) or 'none'}."
     )
+
+
+def match_players(players: Sequence[ReplayPlayer], followed: ReplayPlayer) -> tuple[MatchPlayer, ...]:
+    """The replay's players as the DB stores them, in the game's order, with the followed player as the POV."""
+    return tuple(MatchPlayer(player.name, player.team, pov=player == followed) for player in players)

@@ -17,13 +17,13 @@ from dotenv import load_dotenv
 from obsws_python.error import OBSSDKError
 
 from autohighlights_common.jobs import exit_on_error, require_env
-from autohighlights_common.matches import Match, MatchRepository, MatchStatus, ProPlayer
+from autohighlights_common.matches import Match, MatchPlayer, MatchRepository, MatchStatus, ProPlayer
 
 import game_window
 from bakkesmod import RocketLeague
 from errors import ReplayFailed, ReplayRejected, SetupError
 from obs import FPS, FrameStats, ObsRecorder
-from players import choose_pro
+from players import choose_pro, match_players
 
 RENDERER_DIR = Path(__file__).resolve().parent
 ENV_FILE = RENDERER_DIR.parent / ".env"
@@ -42,6 +42,7 @@ GAME_FPS_TOLERANCE = 0.95
 @dataclass(frozen=True)
 class Render:
     pro: ProPlayer
+    players: tuple[MatchPlayer, ...]
     video: Path
     seconds: float
     frames: FrameStats
@@ -111,7 +112,7 @@ def record(match: Match, replay_path: Path, renders_dir: Path, rocket_league: Ro
 
     video = renders_dir / f"{match.ballchasing_id}{VIDEO_SUFFIX}"
     recording.replace(video)
-    return Render(pro, video, seconds, frames, game_fps)
+    return Render(pro, match_players(players, player), video, seconds, frames, game_fps)
 
 
 def render(match: Match, replay_path: Path, renders_dir: Path) -> Render:
@@ -175,7 +176,7 @@ def main() -> None:
                 if attempts >= MAX_RENDER_ATTEMPTS:
                     matches.mark_failed(match.id, f"Render failed after {attempts} attempts: {error}")
             else:
-                matches.mark_rendered(match.id, result.pro)
+                matches.mark_rendered(match.id, result.pro, result.players)
 
         if failure:
             sys.exit(f"Match {match.ballchasing_id}: {failure}")

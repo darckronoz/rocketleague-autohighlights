@@ -26,8 +26,19 @@ class MatchStatus(StrEnum):
     FAILED = "failed"
 
 
+class JsonbEntry:
+    """A dataclass stored as an object of a JSONB array. Keys missing from the stored object take the field default."""
+
+    @classmethod
+    def from_dict(cls, data: dict) -> Self:
+        return cls(**{field.name: data[field.name] for field in fields(cls) if field.name in data})
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+
 @dataclass(frozen=True)
-class ProPlayer:
+class ProPlayer(JsonbEntry):
     """A pro player of a match, as stored in the `pro_players` JSONB array.
 
     Matches scraped before platform IDs were stored only have a name.
@@ -40,15 +51,20 @@ class ProPlayer:
     mvp: bool = False
     on_winning_team: bool = False
 
-    @classmethod
-    def from_dict(cls, data: dict) -> Self:
-        return cls(**{field.name: data[field.name] for field in fields(cls) if field.name in data})
-
-    def to_dict(self) -> dict:
-        return asdict(self)
-
     def describe(self) -> str:
         return f"{self.name} ({self.platform}, {self.team}{', MVP' if self.mvp else ''})"
+
+
+@dataclass(frozen=True)
+class MatchPlayer(JsonbEntry):
+    """A player of the rendered replay, as stored in the `replay_players` JSONB array.
+
+    The name is the one the game shows. `pov` marks the player whose view was recorded.
+    """
+
+    name: str
+    team: str
+    pov: bool = False
 
 
 @dataclass(frozen=True)
@@ -57,6 +73,8 @@ class Match:
     ballchasing_id: UUID
     download_url: str
     pro_players: tuple[ProPlayer, ...]
+    # Empty until the match is rendered.
+    players: tuple[MatchPlayer, ...] = ()
 
 
 class MatchRepository:
@@ -106,7 +124,7 @@ class MatchRepository:
         with self._connection.transaction():
             row = self._connection.execute(
                 """
-                SELECT id, ballchasing_id, download_url, pro_players
+                SELECT id, ballchasing_id, download_url, pro_players, replay_players
                 FROM matches
                 WHERE status = %s
                 ORDER BY created_at, id
@@ -120,11 +138,16 @@ class MatchRepository:
     def update_status(self, match_id: int, status: MatchStatus) -> None:
         self._update(match_id, "UPDATE matches SET status = %s WHERE id = %s", (status.value, match_id))
 
-    def mark_rendered(self, match_id: int, player: ProPlayer) -> None:
+    def mark_rendered(self, match_id: int, player: ProPlayer, players: Sequence[MatchPlayer]) -> None:
         self._update(
             match_id,
-            "UPDATE matches SET status = %s, rendered_player = %s WHERE id = %s",
-            (MatchStatus.RENDERED.value, Jsonb(player.to_dict()), match_id),
+            "UPDATE matches SET status = %s, rendered_player = %s, replay_players = %s WHERE id = %s",
+            (
+                MatchStatus.RENDERED.value,
+                Jsonb(player.to_dict()),
+                Jsonb([entry.to_dict() for entry in players]),
+                match_id,
+            ),
         )
 
     def add_render_attempt(self, match_id: int) -> int:
@@ -150,10 +173,11 @@ class MatchRepository:
 
 
 def _to_match(row: tuple) -> Match:
-    match_id, ballchasing_id, download_url, pro_players = row
+    match_id, ballchasing_id, download_url, pro_players, replay_players = row
     return Match(
         id=match_id,
         ballchasing_id=ballchasing_id,
         download_url=download_url,
         pro_players=tuple(ProPlayer.from_dict(player) for player in pro_players),
+        players=tuple(MatchPlayer.from_dict(player) for player in replay_players or ()),
     )

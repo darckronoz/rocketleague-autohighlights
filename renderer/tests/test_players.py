@@ -1,9 +1,9 @@
 import pytest
 
-from autohighlights_common.matches import ProPlayer
+from autohighlights_common.matches import MatchPlayer, ProPlayer
 
 from errors import ReplayRejected
-from players import ReplayPlayer, choose_pro, find_player, rank_pros
+from players import ReplayPlayer, choose_pro, find_player, match_players, rank_pros
 
 STEAM_PRO = ProPlayer("☆ esk. ☆", "steam", "76561198314070409", "orange")
 EPIC_PRO = ProPlayer("Joseph Mourinho", "epic", "062501267958489AAFA8AE3671732975", "blue")
@@ -74,3 +74,11 @@ def test_choose_pro_follows_ranking():
 def test_choose_pro_rejects_replay_without_any_pro():
     with pytest.raises(ReplayRejected, match="None of the pro players"):
         choose_pro([ProPlayer("gone", "steam", "1", "blue")], PLAYERS)
+
+
+def test_match_players_keeps_game_order_and_marks_followed_player():
+    assert match_players(PLAYERS, STEAM_PLAYER) == (
+        MatchPlayer("Rocket", "orange"),
+        MatchPlayer("☆ esk. ☆", "orange", pov=True),
+        MatchPlayer("Joseph Mourinho", "blue"),
+    )

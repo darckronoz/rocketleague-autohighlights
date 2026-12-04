@@ -2,6 +2,7 @@
 
 import json
 import subprocess
+from collections.abc import Iterable
 from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
@@ -39,6 +40,14 @@ class Box:
     y: int
     width: int
     height: int
+
+
+@dataclass(frozen=True)
+class HudStream:
+    """Raw RGBA frames of `box`'s size, one per video frame, to draw at `box`."""
+
+    box: Box
+    frames: Iterable[bytes]
 
 
 @dataclass(frozen=True)

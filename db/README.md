@@ -6,7 +6,7 @@ A match that a job cannot process is set to `failed`, and the reason goes in its
 
 The renderer counts its failed attempts in `render_attempts` and stores the pro whose view it recorded in `rendered_player`, shaped like a `pro_players` entry. It also stores every player of the replay in `replay_players`, as `{name, team, pov}` with the name the game shows, for the editor's intro.
 
-The metadata job writes the video's YouTube title and description in `video_title` and `video_description`. Their checks are YouTube's limits: a title is not blank and has at most 100 characters, a description has at most 5000 bytes, and neither contains `<` or `>`.
+The metadata job takes `edited` matches without a `video_title`, and writes the video's YouTube title and description in `video_title` and `video_description`. Their checks are YouTube's limits: a title is not blank and has at most 100 characters, a description has at most 5000 bytes, and neither contains `<` or `>`.
 
 The uploader writes:
 

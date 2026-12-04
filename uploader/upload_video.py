@@ -25,8 +25,7 @@ from youtube import (
 )
 
 VIDEO_SUFFIX = ".mp4"
-# TODO: Upload the thumbnail the metadata job makes for each match, and delete thumbnail.png.
-THUMBNAIL = Path(__file__).with_name("thumbnail.png")
+THUMBNAIL_SUFFIX = ".png"
 # Held while a run lasts: one uploader at a time, so two never pick the same slot.
 JOB_LOCK = "uploader"
 # YouTube refused the match's own title or description: uploading it again would fail the same way.
@@ -96,6 +95,7 @@ def upload_video(matches: MatchRepository, youtube: YouTube, upload: PendingUplo
 
 def main() -> None:
     edits_dir = Path(require_env("EDITS_DIR"))
+    thumbnails_dir = Path(require_env("THUMBNAILS_DIR"))
     schedule = load_schedule()
     youtube = YouTube(authorized_session(
         require_env("YOUTUBE_CLIENT_ID"), require_env("YOUTUBE_CLIENT_SECRET"), require_env("YOUTUBE_REFRESH_TOKEN"),
@@ -111,6 +111,11 @@ def main() -> None:
             return
 
         video = edits_dir / f"{upload.ballchasing_id}{VIDEO_SUFFIX}"
+        thumbnail = thumbnails_dir / f"{upload.ballchasing_id}{THUMBNAIL_SUFFIX}"
+        # Checked before uploading, so a video never waits on YouTube without its thumbnail.
+        if not thumbnail.is_file():
+            sys.exit(f"Thumbnail not found: {thumbnail}. Check THUMBNAILS_HOST_DIR, or clear match {upload.match_id}'s "
+                     "video_title so the metadata job makes it again.")
         started = time.monotonic()
         video_id, publish_at = upload.video_id, upload.publish_at
         if video_id is None:
@@ -124,7 +129,7 @@ def main() -> None:
                 failure = f"YouTube refused its title or description: {error}"
                 matches.mark_upload_failed(upload.match_id, failure)
                 sys.exit(f"Match {upload.ballchasing_id} marked as failed. {failure}")
-        youtube.set_thumbnail(video_id, THUMBNAIL)
+        youtube.set_thumbnail(video_id, thumbnail)
         matches.update_status(upload.match_id, MatchStatus.UPLOADED)
 
     local = publish_at.astimezone(schedule.zone)

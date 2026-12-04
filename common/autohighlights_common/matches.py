@@ -132,8 +132,9 @@ class MatchRepository:
         return row is not None
 
     @contextmanager
-    def claim_next(self, status: MatchStatus) -> Iterator[Match | None]:
-        """Lock the oldest match in `status` for the duration of the block, or yield None if there is none.
+    def claim_next(self, status: MatchStatus, without_title: bool = False) -> Iterator[Match | None]:
+        """Lock the oldest match in `status` for the duration of the block, or yield None if there is none. With
+        `without_title`, only matches that have no video title yet count.
 
         Matches locked by another job are skipped. Changes made in the block are committed when it
         exits normally and rolled back if it raises, which leaves the match in `status` for a later run.
@@ -143,12 +144,12 @@ class MatchRepository:
                 """
                 SELECT id, ballchasing_id, download_url, pro_players, replay_players
                 FROM matches
-                WHERE status = %s
+                WHERE status = %s AND (video_title IS NULL OR NOT %s)
                 ORDER BY created_at, id
                 LIMIT 1
                 FOR UPDATE SKIP LOCKED
                 """,
-                (status.value,),
+                (status.value, without_title),
             ).fetchone()
             yield _to_match(row) if row else None
 
@@ -182,6 +183,19 @@ class MatchRepository:
             match_id,
             "UPDATE matches SET status = %s, error = %s WHERE id = %s",
             (MatchStatus.FAILED.value, error, match_id),
+        )
+
+    def video_titles(self) -> set[str]:
+        """The titles given to the matches' videos so far."""
+        rows = self._connection.execute("SELECT video_title FROM matches WHERE video_title IS NOT NULL").fetchall()
+        return {title for (title,) in rows}
+
+    def set_metadata(self, match_id: int, title: str, description: str) -> None:
+        """Give the match's video its YouTube title and description, which lets the uploader take it."""
+        self._update(
+            match_id,
+            "UPDATE matches SET video_title = %s, video_description = %s WHERE id = %s",
+            (title, description, match_id),
         )
 
     def try_lock(self, name: str) -> bool:

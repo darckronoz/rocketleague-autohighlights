@@ -6,9 +6,10 @@ import pytest
 from PIL import Image
 
 from autohighlights_common.matches import MatchPlayer
+from autohighlights_common.media import VideoInfo
 
 from hud import BoostTimeline, frame_boosts, hud_stream, read_boost_timeline, without_short_gaps
-from media import Box, EditFailed, VideoInfo
+from media import Box, EditFailed
 from overlays import BOOST_VALUES, DEMOLISHED, HudSprites
 
 # In replay_players order: the HUD shows the blue player first.

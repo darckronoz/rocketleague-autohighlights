@@ -1,13 +1,14 @@
-"""Read rendered videos with ffprobe and draw the HUD, the intro and the outro on them with ffmpeg."""
+"""Draw the HUD, the intro and the outro on rendered videos with ffmpeg."""
 
 import contextlib
-import json
 import subprocess
 import tempfile
 from collections.abc import Iterable
 from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
+
+from autohighlights_common.media import VideoInfo, failure
 
 # libx264 quality. At 2560x1440 60 fps, CRF 20 gave 50 to 80 Mbps depending on the arena, well above YouTube's
 # recommended upload bitrate, and encodes at about the video's own speed with the medium preset. CRF 18 gave about 45%
@@ -21,19 +22,10 @@ AUDIO_FADE_SECONDS = 0.5
 HUD_FADE_SECONDS = 0.3
 # printf-style name of an overlay's frames, numbered from 0.
 FRAME_NAME = "%05d.png"
-STDERR_TAIL_LINES = 5
 
 
 class EditFailed(Exception):
-    """ffmpeg could not read or write the video, or the match cannot be edited. The message says why."""
-
-
-@dataclass(frozen=True)
-class VideoInfo:
-    seconds: float
-    fps: Fraction
-    width: int
-    height: int
+    """The match cannot be edited. The message says why."""
 
 
 @dataclass(frozen=True)
@@ -62,18 +54,6 @@ class Overlay:
     seconds: float
 
 
-def failure(command: list[str], returncode: int, stderr: str) -> EditFailed:
-    tail = "\n".join(stderr.strip().splitlines()[-STDERR_TAIL_LINES:])
-    return EditFailed(f"{command[0]} exited with code {returncode}: {tail}")
-
-
-def run(command: list[str]) -> str:
-    result = subprocess.run(command, capture_output=True, text=True)
-    if result.returncode != 0:
-        raise failure(command, result.returncode, result.stderr)
-    return result.stdout
-
-
 def run_with_input(command: list[str], chunks: Iterable[bytes]) -> None:
     """Run `command`, writing `chunks` to its standard input as it reads them. Its error output goes to a file, so a
     full pipe can never block it."""
@@ -95,20 +75,6 @@ def run_with_input(command: list[str], chunks: Iterable[bytes]) -> None:
         if process.returncode != 0:
             stderr.seek(0)
             raise failure(command, process.returncode, stderr.read().decode(errors="replace"))
-
-
-def probe(video: Path) -> VideoInfo:
-    output = run([
-        "ffprobe", "-v", "error", "-select_streams", "v:0",
-        "-show_entries", "stream=avg_frame_rate,width,height,duration:format=duration", "-of", "json", str(video),
-    ])
-    info = json.loads(output)
-    if not info.get("streams"):
-        raise EditFailed(f"{video.name} has no video stream.")
-    stream = info["streams"][0]
-    # A fragmented MP4 has no duration on its streams, only on the file.
-    seconds = stream.get("duration") or info["format"]["duration"]
-    return VideoInfo(float(seconds), Fraction(stream["avg_frame_rate"]), int(stream["width"]), int(stream["height"]))
 
 
 def overlay_input(overlay: Overlay, fps: Fraction) -> list[str]:

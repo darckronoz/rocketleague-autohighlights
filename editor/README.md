@@ -56,13 +56,14 @@ The image installs ffmpeg, Playwright's headless Chromium (with the fonts it nee
 
 ## Overlays
 
-The pages are in `overlays/`: `intro.html`, `outro.html`, `hud.html`, and the shared `overlay.css` and `overlay.js`. They use Barlow Condensed (`overlays/fonts`, SIL Open Font License).
+The pages are in `overlays/`: `intro.html`, `outro.html`, `hud.html`, and the shared `overlay.css` and `overlay.js`. They use Barlow Condensed (`overlays/fonts`, SIL Open Font License). `thumbnail.html` is here too, so the thumbnails share the videos' look, but the [metadata job](../metadata/README.md) draws it, not the editor.
 
 - **Layout.** A page is laid out in 1920x1080 CSS pixels and scaled to the video's size.
 - **Ready signal.** Once its fonts are loaded and its names fit, it sets `data-ready` on `<html>`. `data-seconds` there says how long it lasts.
 - **Animations.** All motion is CSS animations that start when the page loads. The editor stops every animation at each frame's time, so the frames are exact. A rule in `overlay.css` makes every animation keep its first keyframe before it starts and its last after it ends. Don't animate the same property of one element with two animations: nest elements instead.
 - **HUD.** `hud.html` is not animated. Its `setBoost(row, value)` shows a row's boost, and -1 shows it demolished. The editor cuts each row out of the page by its box, so a row must draw nothing outside its box, and rows must not overlap.
   - The plates sit beside Rocket League's scoreboard as the game draws it in the renders: `--board-half` and `--board-gap` in `hud.html`. If the game's HUD scale changes, update them.
+- **Thumbnail.** `thumbnail.html` is not animated either. It shows the frame the metadata job picked, with the SSL badge and the POV player's name in a band across the top. The metadata job keeps the car and the ball below that band, so if the band's height changes, update `BAND_HEIGHT` in `metadata/framing.py`.
 
 To preview a page, open it in a browser. The animation plays once; reload to play it again. The HUD takes an optional `pov`, and an optional `boost` per row, blue rows first.
 
@@ -70,6 +71,7 @@ To preview a page, open it in a browser. The animation plays once; reload to pla
 overlays/intro.html?blue=SirRex&blue=Ice&orange=Drzbble&orange=MKT_SENJU&pov=SirRex
 overlays/outro.html
 overlays/hud.html?blue=SirRex&blue=Ice&orange=Drzbble&orange=MKT_SENJU&pov=SirRex&boost=78&boost=21&boost=-1&boost=100
+overlays/thumbnail.html?frame=<frame.png>&badge=../../data/assets/ssl.png&name=SirRex
 ```
 
 ## Tests

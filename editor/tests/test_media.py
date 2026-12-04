@@ -9,7 +9,9 @@ from pathlib import Path
 
 import pytest
 
-from media import FRAME_NAME, HUD_FADE_SECONDS, Box, EditFailed, HudStream, Overlay, add_overlays, probe
+from autohighlights_common.media import MediaError, probe
+
+from media import FRAME_NAME, HUD_FADE_SECONDS, Box, HudStream, Overlay, add_overlays
 
 SIZE = "320x180"
 FPS = 60
@@ -136,12 +138,12 @@ def test_reports_a_video_ffmpeg_cannot_read(tmp_path):
     broken = tmp_path / "broken.mp4"
     broken.write_text("not a video")
 
-    with pytest.raises(EditFailed):
+    with pytest.raises(MediaError):
         probe(broken)
 
 
 def test_reports_ffmpeg_failing_while_the_hud_streams(overlays, source, tmp_path):
-    with pytest.raises(EditFailed, match="ffmpeg exited"):
+    with pytest.raises(MediaError, match="ffmpeg exited"):
         add_overlays(tmp_path / "missing.mp4", probe(source), hud(10**9), *overlays, tmp_path / "edited.mp4")
 
 

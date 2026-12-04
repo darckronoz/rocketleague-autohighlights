@@ -13,9 +13,10 @@ from playwright.sync_api import Error as BrowserError
 
 from autohighlights_common.jobs import exit_on_error, require_env
 from autohighlights_common.matches import Match, MatchRepository, MatchStatus
+from autohighlights_common.media import MediaError, VideoInfo, probe
 
 from hud import BOOST_SUFFIX, hud_stream, read_boost_timeline
-from media import EditFailed, VideoInfo, add_overlays, probe
+from media import EditFailed, add_overlays
 from overlays import OverlayRenderer, page_query
 
 VIDEO_SUFFIX = ".mp4"
@@ -88,7 +89,7 @@ def main() -> None:
             started = time.monotonic()
             try:
                 result = edit(match, source, boost, edits_dir, work_dir)
-            except EditFailed as error:
+            except (EditFailed, MediaError) as error:
                 failure = f"Edit failed: {error}"
                 matches.mark_failed(match.id, failure)
             else:

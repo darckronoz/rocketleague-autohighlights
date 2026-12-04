@@ -19,8 +19,9 @@ BAKKESMOD_DIR = Path(os.path.expandvars(r"%APPDATA%\bakkesmod\bakkesmod"))
 BAKKESMOD_CONFIG = BAKKESMOD_DIR / "cfg" / "config.cfg"
 STATUS_FILE = BAKKESMOD_DIR / "data" / "autohighlights_status.json"
 BOOST_LOG_FILE = BAKKESMOD_DIR / "data" / "autohighlights_boost.csv"
+POV_LOG_FILE = BAKKESMOD_DIR / "data" / "autohighlights_pov.csv"
 PLUGIN_NAME = "autohighlights"
-PLUGIN_VERSION = "1.2.0"
+PLUGIN_VERSION = "1.3.0"
 LOAD_COMMAND = "autohighlights_load"
 VIEW_COMMAND = "autohighlights_view"
 RELEASE_COMMAND = "autohighlights_release"
@@ -78,6 +79,17 @@ def wait_for_status(condition: Callable[[dict], bool], timeout: float) -> dict |
 
 def is_error(status: dict) -> bool:
     return status["last_event"].startswith("error")
+
+
+def read_log(path: Path, what: str) -> str:
+    """A log the plugin wrote from release() on. It is complete once exit_replay() has returned."""
+    try:
+        log = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        raise SetupError(f"The AutoHighlights plugin wrote no {what} log at {path}. {CONSOLE_HINT}") from None
+    if len(log.splitlines()) < 2:
+        raise SetupError(f"The AutoHighlights plugin's {what} log at {path} has no samples. {CONSOLE_HINT}")
+    return log
 
 
 class RocketLeague:
@@ -170,14 +182,10 @@ class RocketLeague:
             raise ReplayFailed(f"The replay did not resume. Last status: {status or read_status()}")
 
     def boost_log(self) -> str:
-        """The boost log the plugin wrote from release() on. It is complete once exit_replay() has returned."""
-        try:
-            log = BOOST_LOG_FILE.read_text(encoding="utf-8")
-        except FileNotFoundError:
-            raise SetupError(f"The AutoHighlights plugin wrote no boost log at {BOOST_LOG_FILE}. {CONSOLE_HINT}") from None
-        if len(log.splitlines()) < 2:
-            raise SetupError(f"The AutoHighlights plugin logged no boost in {BOOST_LOG_FILE}. {CONSOLE_HINT}")
-        return log
+        return read_log(BOOST_LOG_FILE, "boost")
+
+    def pov_log(self) -> str:
+        return read_log(POV_LOG_FILE, "POV")
 
     def wait_for_end(self, check: Callable[[], None]) -> tuple[float, ...]:
         """Block until the replay finishes playing, calling `check` on every poll. Returns the game's frame rate

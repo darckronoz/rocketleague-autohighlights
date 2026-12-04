@@ -9,7 +9,7 @@ JOBS:
 - [x] Renderer (the main and complex thing) (This one is an automation of rocket league to grab the file from ballchasing as input and output a video ready to be edited). See [renderer/README.md](renderer/README.md).
 - [x] Editor (this one edits the video, for now it should just add an intro and outro, in the future it can be improved to create shorts, add subtitles etc). See [editor/README.md](editor/README.md).
    - [x] Custom HUD over the gameplay that shows every player's boost. See [editor/README.md](editor/README.md).
-- [ ] Thumbnail and metadata creation. (at the beginning we the thumbnail using a frame of the main player touching the ball and the SSL logo, and the data we use a bank of phrases and the name of the player)
+- [x] Thumbnail and metadata creation. (at the beginning we the thumbnail using a frame of the main player touching the ball and the SSL logo, and the data we use a bank of phrases and the name of the player). See [metadata/README.md](metadata/README.md).
    - [ ] In the future we use AI to generate thumbnail and metadata and a new module that analyze the uploaded videos to grab the better performing ones).   
 - [x] Uploader ( this one takes the output from the editor and uploads it to youtube). See [uploader/README.md](uploader/README.md).
 - [ ] Cleaner (this one takes the already uploaded videos and cleans all the leftover files on the PC or instance)

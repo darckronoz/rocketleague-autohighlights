@@ -1,0 +1,139 @@
+"""Upload the video of the oldest edited match that has a title and description to YouTube, scheduled for the next free
+publish slot, and mark the match as uploaded."""
+
+import sys
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
+from datetime import UTC, datetime
+from pathlib import Path
+
+import requests
+from google.auth.exceptions import RefreshError, TransportError
+
+from autohighlights_common.jobs import exit_on_error, require_env
+from autohighlights_common.matches import MatchRepository, MatchStatus, PendingUpload
+
+from schedule import Schedule
+from youtube import (
+    UploadIncomplete,
+    UploadSessionExpired,
+    YouTube,
+    YouTubeError,
+    authorized_session,
+    video_resource,
+)
+
+VIDEO_SUFFIX = ".mp4"
+# TODO: Upload the thumbnail the metadata job makes for each match, and delete thumbnail.png.
+THUMBNAIL = Path(__file__).with_name("thumbnail.png")
+# Held while a run lasts: one uploader at a time, so two never pick the same slot.
+JOB_LOCK = "uploader"
+# YouTube refused the match's own title or description: uploading it again would fail the same way.
+METADATA_ERRORS = {"invalidTitle", "invalidDescription"}
+ERROR_HINTS = {
+    "quotaExceeded": "The project's daily API quota resets at midnight Pacific time.",
+    "uploadLimitExceeded": "The channel reached its upload limit. Try again later.",
+    "uploadRateLimitExceeded": "The channel set too many thumbnails in the last 24 hours. Try again later.",
+    "forbidden": "Check that the signed-in account owns the channel and that the channel can use custom thumbnails.",
+}
+
+
+@contextmanager
+def exit_on_youtube_error() -> Iterator[None]:
+    """YouTube failing is not the match's fault: nothing is written to the DB, and the next run resumes."""
+    try:
+        yield
+    except (UploadSessionExpired, UploadIncomplete) as error:
+        sys.exit(f"{error} The next run resumes the upload.")
+    except YouTubeError as error:
+        sys.exit(f"YouTube API error: {error}. {ERROR_HINTS.get(error.reason, '')}".rstrip())
+    except RefreshError as error:
+        sys.exit(f"YouTube sign-in failed: {error}. If the refresh token expired or was revoked, run authorize.py "
+                 "again (see uploader/README.md).")
+    except (TransportError, requests.RequestException) as error:
+        sys.exit(f"Request to YouTube failed: {error}")
+
+
+def load_schedule() -> Schedule:
+    try:
+        return Schedule.parse(
+            require_env("UPLOAD_TIMEZONE"), require_env("UPLOAD_SLOTS"), require_env("UPLOAD_MIN_LEAD_MINUTES"),
+        )
+    except ValueError as error:
+        sys.exit(f"Invalid upload schedule: {error}")
+
+
+def upload_video(matches: MatchRepository, youtube: YouTube, upload: PendingUpload, video: Path,
+                 schedule: Schedule) -> tuple[str, datetime]:
+    """Upload the match's video, resuming its stored session if it can. Returns the video's ID and publish time."""
+    size = video.stat().st_size
+    session_uri, publish_at = upload.session_uri, upload.publish_at
+    if session_uri is not None:
+        try:
+            status = youtube.upload_status(session_uri, size)
+        except UploadSessionExpired:
+            status = None
+        if status is not None and status.video_id is not None:
+            matches.set_youtube_video(upload.match_id, status.video_id)
+            return status.video_id, publish_at
+        # Its publish time is fixed in the session: finishing it now would publish the video at once.
+        if status is None or publish_at <= datetime.now(UTC):
+            print("Restarting the upload: the previous session expired or its publish time passed.")
+            matches.reset_upload(upload.match_id)
+            session_uri = None
+
+    if session_uri is None:
+        earliest = datetime.now(UTC) + schedule.lead
+        publish_at = schedule.next_free_slot(earliest, matches.taken_slots(earliest))
+        session_uri = youtube.start_upload(video_resource(upload.title, upload.description, publish_at), size)
+        matches.start_upload(upload.match_id, publish_at, session_uri)
+
+    video_id = youtube.upload(session_uri, video)
+    matches.set_youtube_video(upload.match_id, video_id)
+    return video_id, publish_at
+
+
+def main() -> None:
+    edits_dir = Path(require_env("EDITS_DIR"))
+    schedule = load_schedule()
+    youtube = YouTube(authorized_session(
+        require_env("YOUTUBE_CLIENT_ID"), require_env("YOUTUBE_CLIENT_SECRET"), require_env("YOUTUBE_REFRESH_TOKEN"),
+    ))
+
+    with exit_on_error(), exit_on_youtube_error(), MatchRepository.from_env() as matches:
+        if not matches.try_lock(JOB_LOCK):
+            print("Another uploader is running.")
+            return
+        upload = matches.next_upload()
+        if upload is None:
+            print("No edited matches with a title and description to upload.")
+            return
+
+        video = edits_dir / f"{upload.ballchasing_id}{VIDEO_SUFFIX}"
+        started = time.monotonic()
+        video_id, publish_at = upload.video_id, upload.publish_at
+        if video_id is None:
+            if not video.is_file():
+                sys.exit(f"Edited video not found: {video}. Check EDITS_HOST_DIR.")
+            try:
+                video_id, publish_at = upload_video(matches, youtube, upload, video, schedule)
+            except YouTubeError as error:
+                if error.reason not in METADATA_ERRORS:
+                    raise
+                failure = f"YouTube refused its title or description: {error}"
+                matches.mark_upload_failed(upload.match_id, failure)
+                sys.exit(f"Match {upload.ballchasing_id} marked as failed. {failure}")
+        youtube.set_thumbnail(video_id, THUMBNAIL)
+        matches.update_status(upload.match_id, MatchStatus.UPLOADED)
+
+    local = publish_at.astimezone(schedule.zone)
+    print(f"Match:    {upload.ballchasing_id}")
+    print(f"Video:    https://youtu.be/{video_id}")
+    print(f"Publish:  {local:%Y-%m-%d %H:%M} {schedule.zone.key} ({publish_at.astimezone(UTC):%Y-%m-%d %H:%M} UTC)")
+    print(f"Title:    {upload.title}")
+    print(f"Took:     {time.monotonic() - started:.0f} s")
+
+
+if __name__ == "__main__":
+    main()

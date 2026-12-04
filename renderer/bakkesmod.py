@@ -18,6 +18,7 @@ from players import ReplayPlayer
 BAKKESMOD_DIR = Path(os.path.expandvars(r"%APPDATA%\bakkesmod\bakkesmod"))
 BAKKESMOD_CONFIG = BAKKESMOD_DIR / "cfg" / "config.cfg"
 STATUS_FILE = BAKKESMOD_DIR / "data" / "autohighlights_status.json"
+BOOST_LOG_FILE = BAKKESMOD_DIR / "data" / "autohighlights_boost.csv"
 PLUGIN_NAME = "autohighlights"
 PLUGIN_VERSION = "1.2.0"
 LOAD_COMMAND = "autohighlights_load"
@@ -40,6 +41,7 @@ STUCK_SECONDS = 10
 STATUS_LOST_SECONDS = 10
 VIEW_LOST_SECONDS = 3
 MAX_PLAYBACK_SECONDS = 30 * 60
+CONSOLE_HINT = "Look for its errors in the BakkesMod console (F6)."
 BUILD_HINT = r"Run renderer\plugin\build.bat, then 'plugin reload autohighlights' in the BakkesMod console (F6)."
 
 
@@ -166,6 +168,16 @@ class RocketLeague:
         )
         if status is None or is_error(status):
             raise ReplayFailed(f"The replay did not resume. Last status: {status or read_status()}")
+
+    def boost_log(self) -> str:
+        """The boost log the plugin wrote from release() on. It is complete once exit_replay() has returned."""
+        try:
+            log = BOOST_LOG_FILE.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            raise SetupError(f"The AutoHighlights plugin wrote no boost log at {BOOST_LOG_FILE}. {CONSOLE_HINT}") from None
+        if len(log.splitlines()) < 2:
+            raise SetupError(f"The AutoHighlights plugin logged no boost in {BOOST_LOG_FILE}. {CONSOLE_HINT}")
+        return log
 
     def wait_for_end(self, check: Callable[[], None]) -> tuple[float, ...]:
         """Block until the replay finishes playing, calling `check` on every poll. Returns the game's frame rate

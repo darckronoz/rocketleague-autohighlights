@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from errors import MetadataFailed
-from framing import CROP, in_view
+from framing import Extent, crop_top
 
 # The renderer saves the timeline next to the render as <ballchasing_id><POV_SUFFIX>.
 POV_SUFFIX = ".pov.csv"
@@ -25,7 +25,10 @@ RENDER_AGAIN = "Set the match back to 'downloaded' to render it again."
 # Rotations are in UnrealRot: 65536 per turn.
 RADIANS_PER_UNREAL_ROTATION = 2 * math.pi / 65536
 
-# Distances are in Unreal units, between the centres of the car and the ball, whose radius is 93.
+# Distances are in Unreal units, between the centres of the car and the ball.
+BALL_RADIUS = 93
+# Around the car's centre, a sphere that holds what the camera shows of it: about half a car's length.
+CAR_RADIUS = 60
 # A hit: the car comes this close to the ball.
 CONTACT_DISTANCE = 220
 # The moment comes at most this long before the hit.
@@ -36,9 +39,9 @@ MAX_BALL_DISTANCE = 900
 MAX_FRONT_DEGREES = 40
 # In the air: off the ground and the walls, and this high. A car on the ground is about 17 high.
 MIN_AIR_HEIGHT = 300
-# On the thumbnail, the ball and the car are at least this far apart, as a fraction of its width, so the car does not
-# hide the ball.
-MIN_SCREEN_GAP = 0.08
+# On the thumbnail, the car covers at most a sliver of the ball: their centres are at least the ball's radius and this
+# share of the car's apart.
+MAX_CAR_OVER_BALL = 0.5
 
 
 @dataclass(frozen=True)
@@ -84,16 +87,20 @@ class Camera:
     # Horizontal, in degrees.
     fov: float
 
-    def project(self, point: Vector, aspect: float) -> tuple[float, float] | None:
-        """Where `point` shows in a frame whose width is `aspect` times its height, as fractions of the frame's width
-        and height from its top-left corner. None if it is behind the camera."""
+    def project(self, centre: Vector, radius: float, aspect: float) -> Extent | None:
+        """The box a sphere shows in, in a frame whose width is `aspect` times its height. None if it is not all in
+        front of the camera."""
         forward, right, up = self.rotation.axes()
-        offset = point - self.location
+        offset = centre - self.location
         depth = offset.dot(forward)
-        if depth <= 0:
+        if depth <= radius:
             return None
         half_width = depth * math.tan(math.radians(self.fov) / 2)
-        return 0.5 + 0.5 * offset.dot(right) / half_width, 0.5 - 0.5 * offset.dot(up) * aspect / half_width
+        x = 0.5 + 0.5 * offset.dot(right) / half_width
+        y = 0.5 - 0.5 * offset.dot(up) * aspect / half_width
+        across = 0.5 * radius / half_width
+        down = across * aspect
+        return Extent(x - across, y - down, x + across, y + down)
 
 
 @dataclass(frozen=True)
@@ -125,6 +132,8 @@ class Moment:
     # From the start of the video.
     seconds: float
     aerial: bool
+    # Where the thumbnail's top is in the frame, as a fraction of its height.
+    crop_top: float
 
 
 def read_pov_timeline(path: Path, video_seconds: float) -> list[Sample]:
@@ -176,15 +185,16 @@ def pick_moment(samples: Sequence[Sample], video_seconds: float, aspect: float) 
     nearest. If they never are in the air, the same on the ground or a wall.
     """
     framed = [
-        sample for sample, hit_at in zip(samples, next_hits(samples))
+        (sample, top) for sample, hit_at in zip(samples, next_hits(samples))
         if 0 <= sample.seconds < video_seconds and hit_at - sample.seconds <= HIT_WINDOW_SECONDS
-        and frames_the_ball(sample, aspect)
+        and (top := framing(sample, aspect)) is not None
     ]
-    aerial = [sample for sample in framed if sample.car.airborne]
-    best = max(aerial or framed, key=lambda sample: (sample.car.location.z, -ball_distance(sample)), default=None)
+    aerial = [(sample, top) for sample, top in framed if sample.car.airborne]
+    best = max(aerial or framed, key=lambda pair: (pair[0].car.location.z, -ball_distance(pair[0])), default=None)
     if best is None:
         raise MetadataFailed("The POV player never hits the ball with it in front of their car and in the thumbnail.")
-    return Moment(best.seconds, best.car.airborne)
+    sample, top = best
+    return Moment(sample.seconds, sample.car.airborne, top)
 
 
 def ball_distance(sample: Sample) -> float:
@@ -201,20 +211,27 @@ def next_hits(samples: Sequence[Sample]) -> list[float]:
     return hits[::-1]
 
 
-def frames_the_ball(sample: Sample, aspect: float) -> bool:
-    """Whether the ball is near and in front of the car, and both show on the thumbnail without one hiding the other."""
+def framing(sample: Sample, aspect: float) -> float | None:
+    """If the ball is near and in front of the car, and the thumbnail can show both whole without the car hiding the
+    ball: where the thumbnail's top goes in the frame. Otherwise None."""
     car, ball, camera = sample.car, sample.ball, sample.camera
     if car is None or ball is None or camera is None:
-        return False
+        return None
     to_ball = ball - car.location
     distance = to_ball.length()
     if not MIN_BALL_DISTANCE <= distance <= MAX_BALL_DISTANCE:
-        return False
+        return None
     if to_ball.dot(car.rotation.axes()[0]) < distance * math.cos(math.radians(MAX_FRONT_DEGREES)):
-        return False
-    car_at, ball_at = camera.project(car.location, aspect), camera.project(ball, aspect)
-    if car_at is None or ball_at is None or not in_view(*car_at) or not in_view(*ball_at):
-        return False
-    # In thumbnail widths: the thumbnail is as many times wider than tall as the frame.
-    gap = math.hypot((ball_at[0] - car_at[0]) / CROP.width, (ball_at[1] - car_at[1]) / CROP.height / aspect)
-    return gap >= MIN_SCREEN_GAP
+        return None
+    car_box, ball_box = camera.project(car.location, CAR_RADIUS, aspect), camera.project(ball, BALL_RADIUS, aspect)
+    if car_box is None or ball_box is None or covers(car_box, ball_box, aspect):
+        return None
+    return crop_top([car_box, ball_box])
+
+
+def covers(car: Extent, ball: Extent, aspect: float) -> bool:
+    """Whether the car's box covers more than a sliver of the ball's. Measured in frame widths."""
+    car_radius, ball_radius = (car.right - car.left) / 2, (ball.right - ball.left) / 2
+    across = (ball.left + ball.right - car.left - car.right) / 2
+    down = (ball.top + ball.bottom - car.top - car.bottom) / 2 / aspect
+    return math.hypot(across, down) < ball_radius + MAX_CAR_OVER_BALL * car_radius

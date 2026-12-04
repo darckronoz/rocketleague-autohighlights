@@ -68,7 +68,7 @@ def create(match: Match, render: Path, badge: Image.Image, used_titles: Collecti
     samples = read_pov_timeline(render.with_name(f"{match.ballchasing_id}{POV_SUFFIX}"), video.seconds)
     moment = pick_moment(samples, video.seconds, video.width / video.height)
     frame, badge_file, partial = work_dir / "frame.png", work_dir / "badge.png", work_dir / "thumbnail.png"
-    extract_frame(render, video, moment.seconds, frame)
+    extract_frame(render, video, moment.seconds, moment.crop_top, frame)
     badge.save(badge_file)
     draw_thumbnail(frame, badge_file, name, partial)
     thumbnail = thumbnails_dir / f"{match.ballchasing_id}{THUMBNAIL_SUFFIX}"

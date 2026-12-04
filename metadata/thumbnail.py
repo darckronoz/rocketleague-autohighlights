@@ -9,7 +9,7 @@ from playwright.sync_api import sync_playwright
 
 from autohighlights_common.media import MediaError, VideoInfo, run
 
-from framing import CROP, THUMBNAIL_HEIGHT, THUMBNAIL_WIDTH
+from framing import CROP_HEIGHT, CROP_LEFT, CROP_WIDTH, THUMBNAIL_HEIGHT, THUMBNAIL_WIDTH
 
 # The page is in the editor's overlays, with the pages it shares its look with. The image keeps the repo's layout.
 PAGE = Path(__file__).resolve().parent.parent / "editor" / "overlays" / "thumbnail.html"
@@ -18,10 +18,11 @@ DESIGN_WIDTH = 1920
 DESIGN_HEIGHT = 1080
 
 
-def extract_frame(render: Path, video: VideoInfo, seconds: float, out: Path) -> None:
-    """Save the frame of `render` at `seconds` as a thumbnail-sized PNG, cropped to the CROP window."""
-    width, height = round(CROP.width * video.width), round(CROP.height * video.height)
-    left, top = round(CROP.left * video.width), round(CROP.top * video.height)
+def extract_frame(render: Path, video: VideoInfo, seconds: float, crop_top: float, out: Path) -> None:
+    """Save the frame of `render` at `seconds` as a thumbnail-sized PNG: the part of it the thumbnail shows, whose
+    top is `crop_top` of the way down."""
+    width, height = round(CROP_WIDTH * video.width), round(CROP_HEIGHT * video.height)
+    left, top = round(CROP_LEFT * video.width), min(round(crop_top * video.height), video.height - height)
     run([
         "ffmpeg", "-nostdin", "-v", "error", "-y", "-ss", f"{seconds:.6f}", "-i", str(render), "-frames:v", "1",
         # The renders are BT.709 (OBS's default), so their colours are read with that matrix.

@@ -7,7 +7,7 @@ On each run it:
 1. Loads the SSL badge, `<ASSETS_HOST_DIR>/ssl.png`, and trims the transparent margin around it.
 2. Takes the oldest `edited` match that has no `video_title` yet, and locks its row until the run ends. Rows locked by another metadata job are skipped.
 3. Reads the POV log the renderer saved next to the render, `<RENDERS_HOST_DIR>/<ballchasing_id>.pov.csv`, and picks the thumbnail's moment from it (see [the moment](#the-moment)).
-4. Cuts that frame out of the rendered video, `<RENDERS_HOST_DIR>/<ballchasing_id>.mp4`. The render has no boost HUD or intro on it. The frame is zoomed 1.5 times on the action, which leaves out the game's scoreboard and boost meter, and scaled to 1280x720.
+4. Cuts that frame out of the rendered video, `<RENDERS_HOST_DIR>/<ballchasing_id>.mp4`. The render has no boost HUD or intro on it. The frame is zoomed 1.5 times on the car and the ball, which leaves out the game's scoreboard and boost meter, and scaled to 1280x720.
 5. Draws the thumbnail with headless Chromium: the frame, with the SSL badge and the POV player's name in a band across the top. The page is the editor's `overlays/thumbnail.html`, so it has the videos' look (see the editor's [overlays](../editor/README.md#overlays)).
 6. Saves it as `<THUMBNAILS_HOST_DIR>/<ballchasing_id>.png`. It is drawn in the work folder `<THUMBNAILS_HOST_DIR>/.partial/<ballchasing_id>/` first, then moved there once complete, and the work folder is deleted.
 7. Writes the title and the description in `video_title` and `video_description` (see [the title and description](#the-title-and-description)), then prints the POV player, the moment, the title and how long it took.
@@ -21,9 +21,11 @@ The POV player is in the air, the ball is in front of their car, and they are ab
 - The car is off the ground and the walls, at least 300 units high. A car on the ground is about 17 high.
 - The ball is 200 to 900 units from the car, centre to centre, at most 40 degrees off where the car's nose points.
 - The car comes within 220 units of the ball in the next 0.5 s: it hits it.
-- Seen through the camera, the car and the ball are in the zoomed frame, below the name's band and clear of its edges. They are at least 8% of its width apart, so the car does not hide the ball.
+- Seen through the camera, the car and the ball both show whole in the zoomed frame, below the name's band, and the car covers at most a sliver of the ball.
 
 If the player never does that in the air, the same rules without the first one pick a hit on the ground or a wall.
+
+The zoomed frame is centred across, which leaves out the boost meter. It slides up or down, between the bottom of the scoreboard and the bottom of the frame, to where there is as much room above the car and the ball as below them.
 
 The thresholds are at the top of `moment.py`. The zoomed frame and the band are in `framing.py`.
 

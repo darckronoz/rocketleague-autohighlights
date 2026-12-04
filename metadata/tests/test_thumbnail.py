@@ -9,13 +9,15 @@ from PIL import Image
 
 from autohighlights_common.media import MediaError, probe
 
-from framing import THUMBNAIL_HEIGHT, THUMBNAIL_WIDTH
+from framing import MAX_CROP_TOP, MIN_CROP_TOP, THUMBNAIL_HEIGHT, THUMBNAIL_WIDTH
 from thumbnail import draw_thumbnail, extract_frame, trimmed_badge
 
-# Red for its first second, then blue. A white box in the top-left corner stands for the HUD the crop leaves out.
+# Red for its first second, then blue. A white box in the top-left corner stands for the HUD the crop leaves out, and
+# a green one at the bottom shows only when the crop goes all the way down.
 SOURCE_GRAPH = (
     "color=c=red:s=640x360:r=30:d=1[a];color=c=blue:s=640x360:r=30:d=1[b];"
-    "[a][b]concat=n=2:v=1:a=0,drawbox=x=0:y=0:w=100:h=30:color=white:t=fill"
+    "[a][b]concat=n=2:v=1:a=0,drawbox=x=0:y=0:w=100:h=30:color=white:t=fill,"
+    "drawbox=x=300:y=330:w=40:h=30:color=lime:t=fill"
 )
 
 
@@ -38,7 +40,7 @@ def colour_at(image: Path, x: int, y: int) -> tuple[int, int, int]:
 def test_cuts_the_frame_at_the_moment_to_the_thumbnail_size(source, tmp_path):
     frame = tmp_path / "frame.png"
 
-    extract_frame(source, probe(source), 1.5, frame)
+    extract_frame(source, probe(source), 1.5, MIN_CROP_TOP, frame)
 
     with Image.open(frame) as picture:
         assert picture.size == (THUMBNAIL_WIDTH, THUMBNAIL_HEIGHT)
@@ -49,15 +51,26 @@ def test_cuts_the_frame_at_the_moment_to_the_thumbnail_size(source, tmp_path):
 def test_leaves_out_what_is_outside_the_crop(source, tmp_path):
     frame = tmp_path / "frame.png"
 
-    extract_frame(source, probe(source), 0.5, frame)
+    extract_frame(source, probe(source), 0.5, MIN_CROP_TOP, frame)
 
     red, green, _ = colour_at(frame, 0, 0)
     assert red > 200 and green < 50
+    red, green, _ = colour_at(frame, THUMBNAIL_WIDTH // 2, THUMBNAIL_HEIGHT - 5)
+    assert red > 200 and green < 50
+
+
+def test_moves_the_crop_down_to_its_top(source, tmp_path):
+    frame = tmp_path / "frame.png"
+
+    extract_frame(source, probe(source), 0.5, MAX_CROP_TOP, frame)
+
+    red, green, _ = colour_at(frame, THUMBNAIL_WIDTH // 2, THUMBNAIL_HEIGHT - 5)
+    assert green > 200 and red < 50
 
 
 def test_reports_a_moment_past_the_end(source, tmp_path):
     with pytest.raises(MediaError):
-        extract_frame(source, probe(source), 10, tmp_path / "frame.png")
+        extract_frame(source, probe(source), 10, MIN_CROP_TOP, tmp_path / "frame.png")
 
 
 def test_trims_the_badge_to_its_edges(tmp_path):
@@ -79,7 +92,7 @@ def test_rejects_a_fully_transparent_badge(tmp_path):
 
 def test_draws_the_thumbnail_over_the_frame(source, tmp_path):
     frame, badge, out = tmp_path / "frame.png", tmp_path / "badge.png", tmp_path / "thumbnail.png"
-    extract_frame(source, probe(source), 1.5, frame)
+    extract_frame(source, probe(source), 1.5, MIN_CROP_TOP, frame)
     Image.new("RGBA", (200, 120), (255, 255, 255, 255)).save(badge)
 
     draw_thumbnail(frame, badge, "SirRex", out)

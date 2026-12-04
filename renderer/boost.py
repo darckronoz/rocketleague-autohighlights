@@ -11,11 +11,12 @@ from players import ReplayPlayer
 BOOST_SUFFIX = ".boost.csv"
 
 
-def video_boost_csv(log: str, players: Sequence[ReplayPlayer], video_offset: float) -> str:
-    """The plugin's boost log with its times moved onto the video, and one column per player in the order of
-    `players`, which is the order the DB stores in replay_players. The header names the players.
+def video_boost_csv(log: str, players: Sequence[ReplayPlayer], stopped_at: float) -> str:
+    """The plugin's boost log timed on the video, with one column per player in the order of `players`, which is the
+    order the DB stores in replay_players. The header names the players.
 
-    The log's time starts when the replay was released, which is `video_offset` seconds into the video.
+    The log is in unix time. Its times are written counted back from `stopped_at`, the unix time OBS was asked to stop
+    recording: the video ends on that moment. Its start is not used, because OBS reports it late, by the encoder's delay.
     """
     header, *samples = csv.reader(io.StringIO(log))
     keys = header[1:]
@@ -27,7 +28,7 @@ def video_boost_csv(log: str, players: Sequence[ReplayPlayer], video_offset: flo
 
     timeline = io.StringIO()
     writer = csv.writer(timeline, lineterminator="\n")
-    writer.writerow(["seconds", *(player.name for player in players)])
+    writer.writerow(["seconds_to_end", *(player.name for player in players)])
     for sample in samples:
-        writer.writerow([f"{float(sample[0]) + video_offset:.4f}", *(sample[column] for column in columns)])
+        writer.writerow([f"{float(sample[0]) - stopped_at:.4f}", *(sample[column] for column in columns)])
     return timeline.getvalue()

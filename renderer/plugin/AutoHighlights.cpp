@@ -17,8 +17,9 @@
 // game_fps is how many frames the game drew per second over the last 0.5 s.
 //
 // From autohighlights_release until autohighlights_exit, it writes bakkesmod/data/autohighlights_boost.csv: a header
-// "seconds,<player key>,..." with the players at the release, then one row per game frame. A row has the wall-clock
-// seconds since the release, then each player's boost from 0 to 100, or -1 while they have no car (demolished).
+// "unix_seconds,<player key>,..." with the players at the release, then one row per game frame. A row has the unix
+// time, then each player's boost from 0 to 100, or -1 while their car is out of play: demolished (a replay hides the
+// car until it respawns), or respawning at a kickoff for a few frames.
 
 #include <bakkesmod/plugin/bakkesmodplugin.h>
 #include <bakkesmod/wrappers/includes.h>
@@ -47,7 +48,7 @@ constexpr const char* kExitCommand = "autohighlights_exit";
 constexpr const char* kTickEvent = "Function Engine.GameViewportClient.Tick";
 constexpr const char* kStatusFileName = "autohighlights_status.json";
 constexpr const char* kBoostLogFileName = "autohighlights_boost.csv";
-constexpr int kNoCar = -1;
+constexpr int kOutOfPlay = -1;
 constexpr const char* kPlayerCameraMode = "PlayerView";
 // The replay viewer names a followed player's focus "Player_<player key>".
 constexpr const char* kPlayerFocusPrefix = "Player_";
@@ -122,13 +123,13 @@ std::string PlayerKey(PriWrapper pri)
     return pri.GetUniqueIdWrapper().GetIdString();
 }
 
-// The player's boost from 0 to 100, as the game shows it, or kNoCar.
+// The player's boost from 0 to 100, as the game shows it, or kOutOfPlay.
 int BoostPercent(PriWrapper pri)
 {
     auto car = pri.GetCar();
-    if (!car) return kNoCar;
+    if (!car || car.GetbHidden()) return kOutOfPlay;
     auto boost = car.GetBoostComponent();
-    if (!boost) return kNoCar;
+    if (!boost) return kOutOfPlay;
     return std::clamp(static_cast<int>(std::lround(boost.GetCurrentBoostAmount() * 100)), 0, 100);
 }
 
@@ -161,7 +162,6 @@ private:
 
     std::ofstream boostLog_;
     std::vector<std::string> boostLogKeys_;
-    std::chrono::steady_clock::time_point boostLogStart_{};
     int loadCount_ = 0;
     bool holdPending_ = false;
     std::string lastEvent_ = "idle";
@@ -471,23 +471,22 @@ void AutoHighlights::StartBoostLog()
         StopBoostLog();
         return;
     }
-    boostLog_ << std::fixed << std::setprecision(4) << "seconds";
+    boostLog_ << std::fixed << std::setprecision(4) << "unix_seconds";
     for (auto pri : PlayerPris()) {
         boostLogKeys_.push_back(PlayerKey(pri));
         boostLog_ << ',' << boostLogKeys_.back();
     }
     boostLog_ << '\n';
-    boostLogStart_ = std::chrono::steady_clock::now();
 }
 
 void AutoHighlights::WriteBoostSample()
 {
     if (!boostLog_.is_open()) return;
     const auto pris = PlayerPris();
-    boostLog_ << std::chrono::duration<double>(std::chrono::steady_clock::now() - boostLogStart_).count();
+    boostLog_ << UnixTimeSeconds();
     for (const auto& key : boostLogKeys_) {
         const auto pri = std::find_if(pris.begin(), pris.end(), [&](PriWrapper p) { return PlayerKey(p) == key; });
-        boostLog_ << ',' << (pri == pris.end() ? kNoCar : BoostPercent(*pri));
+        boostLog_ << ',' << (pri == pris.end() ? kOutOfPlay : BoostPercent(*pri));
     }
     boostLog_ << '\n';
 }

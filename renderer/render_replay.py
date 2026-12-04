@@ -96,8 +96,6 @@ def record(match: Match, replay_path: Path, renders_dir: Path, rocket_league: Ro
     frames_before = obs.frame_stats()
     obs.start()
     with obs.audio_meter() as audio:
-        # The plugin's boost log starts at the release, this far into the video.
-        video_offset = obs.recorded_seconds()
         released_at = time.monotonic()
         rocket_league.release()
 
@@ -111,12 +109,14 @@ def record(match: Match, replay_path: Path, renders_dir: Path, rocket_league: Ro
 
         game_fps = rocket_league.wait_for_end(check)
     seconds = obs.recorded_seconds()
+    # The boost log is timed back from here, where the video ends.
+    stopped_at = time.time()
     recording = obs.stop()
     frames = obs.frame_stats() - frames_before
     # Leaving the replay closes the boost log.
     rocket_league.exit_replay()
     partial_boost = partial_dir / f"{match.ballchasing_id}{BOOST_SUFFIX}"
-    partial_boost.write_text(video_boost_csv(rocket_league.boost_log(), players, video_offset), encoding="utf-8")
+    partial_boost.write_text(video_boost_csv(rocket_league.boost_log(), players, stopped_at), encoding="utf-8")
 
     video = renders_dir / f"{match.ballchasing_id}{VIDEO_SUFFIX}"
     boost = renders_dir / partial_boost.name

@@ -9,7 +9,6 @@ JOBS:
 - [x] Renderer (the main and complex thing) (This one is an automation of rocket league to grab the file from ballchasing as input and output a video ready to be edited). See [renderer/README.md](renderer/README.md).
 - [x] Editor (this one edits the video, for now it should just add an intro and outro, in the future it can be improved to create shorts, add subtitles etc). See [editor/README.md](editor/README.md).
    - [x] Custom HUD over the gameplay that shows every player's boost. See [editor/README.md](editor/README.md).
-   - [ ] Any other match information we decide to add to the HUD.
 - [ ] Uploader ( this one takes the output from the editor and uploads it to youtube)
 - [ ] Cleaner (this one takes the already uploaded videos and cleans all the leftover files on the PC or instance)
 
@@ -18,6 +17,6 @@ This architecture is thinked to work either just local or with multiple jobs run
 IDEAS:
 
 - [x] ~~Record at 240 Fps if the computer allows at 2x game speed, then with ffmepg slow down to normal speed, tweack this to reduce recording times and optimize for 30FPS gameplay or 60.~~ Tested on 2026-12-03 and discarded: recording at 2x and 4x worked, but the game sound slowed back down to normal speed sounds bad, so renders stay at normal speed.
-
+- [ ] What else can we add to the custom HUD?.
 PoC:
 - [x] Completed

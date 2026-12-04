@@ -1,0 +1,128 @@
+"""Give the video of the oldest edited match without a title its thumbnail, YouTube title and description, which lets
+the uploader take it."""
+
+import shutil
+import sys
+import time
+from collections.abc import Collection, Iterator, Sequence
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+
+from PIL import Image
+from playwright.sync_api import Error as BrowserError
+
+from autohighlights_common.jobs import exit_on_error, require_env
+from autohighlights_common.matches import Match, MatchPlayer, MatchRepository, MatchStatus
+from autohighlights_common.media import MediaError, probe
+
+from errors import MetadataFailed
+from moment import POV_SUFFIX, RENDER_AGAIN, Moment, pick_moment, read_pov_timeline
+from phrases import DESCRIPTION, choose_title, clean_name
+from thumbnail import draw_thumbnail, extract_frame, trimmed_badge
+
+VIDEO_SUFFIX = ".mp4"
+THUMBNAIL_SUFFIX = ".png"
+BADGE_NAME = "ssl.png"
+# Work files of a match go in <THUMBNAILS_DIR>/.partial/<ballchasing_id>/.
+PARTIAL_DIR_NAME = ".partial"
+
+
+@dataclass(frozen=True)
+class Metadata:
+    name: str
+    moment: Moment
+    thumbnail: Path
+    title: str
+
+
+@contextmanager
+def exit_on_browser_error() -> Iterator[None]:
+    """Headless Chromium failing is a setup fault, not the match's: nothing is written to the DB."""
+    try:
+        yield
+    except BrowserError as error:
+        sys.exit(f"Headless Chromium could not draw the thumbnail: {error}")
+
+
+def load_badge(path: Path) -> Image.Image:
+    if not path.is_file():
+        sys.exit(f"SSL badge not found: {path}. Put {BADGE_NAME} in ASSETS_HOST_DIR (see metadata/README.md).")
+    try:
+        return trimmed_badge(path)
+    except ValueError as error:
+        sys.exit(f"Invalid SSL badge: {error}")
+
+
+def pov_name(players: Sequence[MatchPlayer]) -> str:
+    name = next((player.name for player in players if player.pov), None)
+    if name is None:
+        raise MetadataFailed(f"It has no POV player in replay_players. {RENDER_AGAIN}")
+    return clean_name(name)
+
+
+def create(match: Match, render: Path, badge: Image.Image, used_titles: Collection[str], work_dir: Path,
+           thumbnails_dir: Path) -> Metadata:
+    name = pov_name(match.players)
+    video = probe(render)
+    samples = read_pov_timeline(render.with_name(f"{match.ballchasing_id}{POV_SUFFIX}"), video.seconds)
+    moment = pick_moment(samples, video.seconds, video.width / video.height)
+    frame, badge_file, partial = work_dir / "frame.png", work_dir / "badge.png", work_dir / "thumbnail.png"
+    extract_frame(render, video, moment.seconds, frame)
+    badge.save(badge_file)
+    draw_thumbnail(frame, badge_file, name, partial)
+    thumbnail = thumbnails_dir / f"{match.ballchasing_id}{THUMBNAIL_SUFFIX}"
+    partial.replace(thumbnail)
+    return Metadata(name, moment, thumbnail, choose_title(name, used_titles))
+
+
+def describe(moment: Moment) -> str:
+    minutes, seconds = divmod(moment.seconds, 60)
+    return f"{int(minutes)}:{seconds:05.2f}, {'in the air' if moment.aerial else 'on the ground'}"
+
+
+def main() -> None:
+    renders_dir = Path(require_env("RENDERS_DIR"))
+    thumbnails_dir = Path(require_env("THUMBNAILS_DIR"))
+    assets_dir = Path(require_env("ASSETS_DIR"))
+
+    with exit_on_error(), exit_on_browser_error():
+        badge = load_badge(assets_dir / BADGE_NAME)
+        with MatchRepository.from_env() as matches, matches.claim_next(MatchStatus.EDITED, without_title=True) as match:
+            if match is None:
+                print("No edited matches without a title.")
+                return
+
+            render = renders_dir / f"{match.ballchasing_id}{VIDEO_SUFFIX}"
+            if not render.is_file():
+                sys.exit(f"Rendered video not found: {render}. Check RENDERS_HOST_DIR, "
+                         f"or set match {match.id} back to 'downloaded' to render it again.")
+            # Cleared first: a killed run leaves its work files, and the match is claimed again on the next run.
+            work_dir = thumbnails_dir / PARTIAL_DIR_NAME / str(match.ballchasing_id)
+            shutil.rmtree(work_dir, ignore_errors=True)
+            work_dir.mkdir(parents=True)
+
+            started = time.monotonic()
+            try:
+                result = create(match, render, badge, matches.video_titles(), work_dir, thumbnails_dir)
+            except (MetadataFailed, MediaError) as error:
+                failure = f"Metadata failed: {error}"
+                matches.mark_failed(match.id, failure)
+            else:
+                failure = None
+                matches.set_metadata(match.id, result.title, DESCRIPTION)
+            finally:
+                shutil.rmtree(work_dir, ignore_errors=True)
+
+        if failure:
+            sys.exit(f"Match {match.ballchasing_id} marked as failed. {failure}")
+        print(f"Match:     {match.ballchasing_id}")
+        print(f"POV:       {result.name}")
+        print(f"Moment:    {describe(result.moment)}")
+        print(f"Thumbnail: {result.thumbnail}")
+        print(f"Title:     {result.title}")
+        print(f"Took:      {time.monotonic() - started:.0f} s")
+
+
+if __name__ == "__main__":
+    main()

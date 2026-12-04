@@ -1,0 +1,91 @@
+# Metadata
+
+One-shot job that gives the video of one `edited` match its YouTube thumbnail, title and description. The uploader only takes matches that have them.
+
+On each run it:
+
+1. Loads the SSL badge, `<ASSETS_HOST_DIR>/ssl.png`, and trims the transparent margin around it.
+2. Takes the oldest `edited` match that has no `video_title` yet, and locks its row until the run ends. Rows locked by another metadata job are skipped.
+3. Reads the POV log the renderer saved next to the render, `<RENDERS_HOST_DIR>/<ballchasing_id>.pov.csv`, and picks the thumbnail's moment from it (see [the moment](#the-moment)).
+4. Cuts that frame out of the rendered video, `<RENDERS_HOST_DIR>/<ballchasing_id>.mp4`. The render has no boost HUD or intro on it. The frame is zoomed 1.5 times on the action, which leaves out the game's scoreboard and boost meter, and scaled to 1280x720.
+5. Draws the thumbnail with headless Chromium: the frame, with the SSL badge and the POV player's name in a band across the top. The page is the editor's `overlays/thumbnail.html`, so it has the videos' look (see the editor's [overlays](../editor/README.md#overlays)).
+6. Saves it as `<THUMBNAILS_HOST_DIR>/<ballchasing_id>.png`. It is drawn in the work folder `<THUMBNAILS_HOST_DIR>/.partial/<ballchasing_id>/` first, then moved there once complete, and the work folder is deleted.
+7. Writes the title and the description in `video_title` and `video_description` (see [the title and description](#the-title-and-description)), then prints the POV player, the moment, the title and how long it took.
+
+If there is no such match, it prints a message and exits without error.
+
+## The moment
+
+The POV player is in the air, the ball is in front of their car, and they are about to hit it. It is the frame the game drew where all of these hold, and the car is the highest:
+
+- The car is off the ground and the walls, at least 300 units high. A car on the ground is about 17 high.
+- The ball is 200 to 900 units from the car, centre to centre, at most 40 degrees off where the car's nose points.
+- The car comes within 220 units of the ball in the next 0.5 s: it hits it.
+- Seen through the camera, the car and the ball are in the zoomed frame, below the name's band and clear of its edges. They are at least 8% of its width apart, so the car does not hide the ball.
+
+If the player never does that in the air, the same rules without the first one pick a hit on the ground or a wall.
+
+The thresholds are at the top of `moment.py`. The zoomed frame and the band are in `framing.py`.
+
+### POV timeline
+
+The renderer's plugin logs the POV player's car, the ball and the camera on every frame the game draws, about 240 times a second. The header is:
+
+```
+seconds_to_end,car_x,car_y,car_z,car_pitch,car_yaw,car_roll,car_on_ground,car_on_wall,ball_x,ball_y,ball_z,camera_x,camera_y,camera_z,camera_pitch,camera_yaw,camera_roll,camera_fov
+```
+
+- Times are counted back from the end of the render, like the boost timeline's.
+- Locations are in Unreal units and rotations in UnrealRot (65536 per turn). `car_on_ground` and `car_on_wall` are 0 or 1. The camera's FOV is horizontal, in degrees.
+- The car's fields are empty while it is out of play, and the ball's while there is no ball in play, as after a goal.
+
+The job projects the car and the ball through the camera to see where they show in the frame.
+
+## The title and description
+
+The title is a phrase from the bank in `phrases.py` with the POV player's in-game name, the name the video's intro shows. For example, "SirRex dominando SSL, no tiene comparación". ` | Rocket League competitivo de alto nivel` is added when the title stays within YouTube's 100 characters. That is always the case for names of up to 22 characters.
+
+A player does not get a phrase they already had until they have had them all. `<` and `>` are dropped from the name, because YouTube does not allow them.
+
+The description is the same for every video:
+
+```
+Rocket League de alto nivel.
+
+Si te gustó la jugada, dale like 👍 y suscríbete 🔔 para ver más partidas de pros y SSL todos los días.
+```
+
+## Failures
+
+- **The match has no POV log, or it is broken**: it was rendered before the renderer saved the POV log. The match is set to `failed`, with the reason in its `error` column, and the job exits with code 1. To give it a thumbnail, set it back to `downloaded` so it is rendered and edited again.
+- **The POV player never hits the ball with it in front of their car and in the frame**, the match has no POV player, or their name is too long for any title: the match is set to `failed`, as above.
+- **ffmpeg cannot read the rendered video**: the match is set to `failed`, with the end of ffmpeg's output in its `error` column.
+- **The rendered video or the SSL badge is missing, headless Chromium fails, or a disk or DB error**: nothing is written to the DB, so the match stays as it is for the next run. The job exits with code 1.
+- **The job is killed mid-run**: the DB rolls the claim back. The next run of that match clears its leftover work folder.
+
+## Setup
+
+1. Fill in the `POSTGRES_*` variables in the `.env` file at the repo root (see `.env.example`). `RENDERS_HOST_DIR` is where the renderer saves its videos and logs. `THUMBNAILS_HOST_DIR` sets where the thumbnails go, and defaults to `data/thumbnails` at the repo root, which is ignored by git.
+2. Put the SSL badge as `ssl.png` in `ASSETS_HOST_DIR`, which defaults to `data/assets` at the repo root. It is a PNG with a transparent background. It is not in git: add a picture you are allowed to use.
+3. Start the DB (see `db/README.md`). The job joins its `autohighlights` network.
+
+## Run
+
+From the `metadata` folder:
+
+```bash
+docker compose --env-file ../.env run --rm --build metadata
+```
+
+The image installs ffmpeg, Playwright's headless Chromium (with the fonts it needs for names in other scripts) and the shared [`common`](../common/README.md) package. It takes the editor's `overlays` folder as an extra build context, at the same place relative to the job as in the repo. It mounts `RENDERS_HOST_DIR` and `ASSETS_HOST_DIR` read-only.
+
+## Tests
+
+The tests check the phrases, pick moments from made-up flights at the ball, cut frames out of short generated videos and draw the page with Playwright's Chromium. They need `ffmpeg` and `ffprobe` on the PATH. From the `metadata` folder:
+
+```bash
+python -m venv .venv
+.venv/bin/pip install -r requirements-dev.txt -e ../common
+.venv/bin/playwright install --with-deps chromium-headless-shell
+.venv/bin/python -m pytest
+```

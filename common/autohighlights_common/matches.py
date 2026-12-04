@@ -4,6 +4,7 @@ import os
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, fields
+from datetime import datetime
 from enum import StrEnum
 from typing import Self
 from uuid import UUID
@@ -75,6 +76,22 @@ class Match:
     pro_players: tuple[ProPlayer, ...]
     # Empty until the match is rendered.
     players: tuple[MatchPlayer, ...] = ()
+
+
+@dataclass(frozen=True)
+class PendingUpload:
+    """An edited match with a title and description, and how far its upload got.
+
+    `publish_at` and `session_uri` are set once an upload session starts. `video_id` is set once YouTube has the video.
+    """
+
+    match_id: int
+    ballchasing_id: UUID
+    title: str
+    description: str
+    publish_at: datetime | None = None
+    session_uri: str | None = None
+    video_id: str | None = None
 
 
 class MatchRepository:
@@ -164,6 +181,62 @@ class MatchRepository:
         self._update(
             match_id,
             "UPDATE matches SET status = %s, error = %s WHERE id = %s",
+            (MatchStatus.FAILED.value, error, match_id),
+        )
+
+    def try_lock(self, name: str) -> bool:
+        """Take the lock called `name` until the connection closes. Returns False if another connection holds it."""
+        return self._connection.execute("SELECT pg_try_advisory_lock(hashtext(%s))", (name,)).fetchone()[0]
+
+    def next_upload(self) -> PendingUpload | None:
+        """The oldest edited match with a title and description. Matches whose upload already started come first."""
+        row = self._connection.execute(
+            """
+            SELECT id, ballchasing_id, video_title, video_description, publish_at, upload_session_uri, youtube_video_id
+            FROM matches
+            WHERE status = %s AND video_title IS NOT NULL AND video_description IS NOT NULL
+            ORDER BY youtube_video_id IS NULL, upload_session_uri IS NULL, created_at, id
+            LIMIT 1
+            """,
+            (MatchStatus.EDITED.value,),
+        ).fetchone()
+        return PendingUpload(*row) if row else None
+
+    def taken_slots(self, since: datetime) -> set[datetime]:
+        """The publish times reserved at or after `since`."""
+        rows = self._connection.execute("SELECT publish_at FROM matches WHERE publish_at >= %s", (since,)).fetchall()
+        return {publish_at for (publish_at,) in rows}
+
+    def start_upload(self, match_id: int, publish_at: datetime, session_uri: str) -> None:
+        self._update(
+            match_id,
+            "UPDATE matches SET publish_at = %s, upload_session_uri = %s WHERE id = %s",
+            (publish_at, session_uri, match_id),
+        )
+
+    def reset_upload(self, match_id: int) -> None:
+        """Forget an upload session that YouTube never finished, and free its slot."""
+        self._update(
+            match_id,
+            "UPDATE matches SET publish_at = NULL, upload_session_uri = NULL WHERE id = %s",
+            (match_id,),
+        )
+
+    def set_youtube_video(self, match_id: int, video_id: str) -> None:
+        self._update(
+            match_id,
+            "UPDATE matches SET youtube_video_id = %s, upload_session_uri = NULL WHERE id = %s",
+            (video_id, match_id),
+        )
+
+    def mark_upload_failed(self, match_id: int, error: str) -> None:
+        """Mark a match that YouTube refused as failed, and free its slot."""
+        self._update(
+            match_id,
+            """
+            UPDATE matches SET status = %s, error = %s, publish_at = NULL, upload_session_uri = NULL
+            WHERE id = %s
+            """,
             (MatchStatus.FAILED.value, error, match_id),
         )
 

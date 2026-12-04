@@ -25,8 +25,9 @@ from PIL import Image
 from playwright.sync_api import Browser, CDPSession, Page, Playwright, sync_playwright
 
 from autohighlights_common.matches import MatchPlayer
+from autohighlights_common.media import VideoInfo
 
-from media import FRAME_NAME, Box, Overlay, VideoInfo
+from media import FRAME_NAME, Box, Overlay
 
 PAGES_DIR = Path(__file__).resolve().parent / "overlays"
 DESIGN_WIDTH = 1920

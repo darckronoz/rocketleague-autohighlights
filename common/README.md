@@ -5,6 +5,7 @@ Python package (`autohighlights_common`) with the code that more than one job ne
 - `matches`: the `matches` table: `MatchStatus`, `ProPlayer` (an entry of the `pro_players` JSONB column), `MatchPlayer` (an entry of `replay_players`), `PendingUpload` (an edited match the uploader takes) and `MatchRepository`.
 - `ballchasing`: an authenticated ballchasing.com API session.
 - `jobs`: `require_env` and `exit_on_error` for the job entry points.
+- `media`: `probe` and `run` for ffprobe and ffmpeg, which must be on the PATH, and `MediaError` when they fail.
 
 Its dependencies are version ranges. Each job pins exact versions in its own `requirements.txt`.
 

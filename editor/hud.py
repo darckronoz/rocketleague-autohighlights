@@ -8,8 +8,9 @@ from fractions import Fraction
 from pathlib import Path
 
 from autohighlights_common.matches import MatchPlayer
+from autohighlights_common.media import VideoInfo
 
-from media import EditFailed, HudStream, VideoInfo
+from media import EditFailed, HudStream
 from overlays import BOOST_VALUES, DEMOLISHED, HudSprites, display_order
 
 # The renderer saves the timeline next to the render as <ballchasing_id><BOOST_SUFFIX>.

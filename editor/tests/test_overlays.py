@@ -8,8 +8,9 @@ from pathlib import Path
 import pytest
 
 from autohighlights_common.matches import MatchPlayer
+from autohighlights_common.media import VideoInfo
 
-from media import FRAME_NAME, VideoInfo
+from media import FRAME_NAME
 from overlays import BOOST_VALUES, DEMOLISHED, OverlayRenderer, display_order, page_query
 
 # Small and at 30 fps, to keep the tests quick. The pages scale to any 16:9 size.

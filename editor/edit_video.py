@@ -49,10 +49,10 @@ def edit(match: Match, source: Path, boost: Path, edits_dir: Path, work_dir: Pat
     if not match.players:
         raise EditFailed("It was rendered before the renderer stored the replay's players, which the intro needs. "
                          "Set it back to 'downloaded' to render it again.")
-    timeline = read_boost_timeline(boost, match.players)
     # The overlay frames and the edited video together take less than the rendered video. The HUD is never stored.
     check_free_space(edits_dir, source.stat().st_size)
     rendered = probe(source)
+    timeline = read_boost_timeline(boost, match.players, rendered.seconds)
     with OverlayRenderer() as overlays:
         intro = overlays.render("intro", intro_query(match.players), rendered, work_dir / "intro")
         outro = overlays.render("outro", [], rendered, work_dir / "outro")

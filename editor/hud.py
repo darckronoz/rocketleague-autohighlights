@@ -1,6 +1,7 @@
 """The boost HUD over the gameplay: the boost timeline the renderer saved, and the HUD's frames built from it."""
 
 import csv
+import math
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from fractions import Fraction
@@ -9,11 +10,14 @@ from pathlib import Path
 from autohighlights_common.matches import MatchPlayer
 
 from media import EditFailed, HudStream, VideoInfo
-from overlays import BOOST_VALUES, HudSprites, display_order
+from overlays import BOOST_VALUES, DEMOLISHED, HudSprites, display_order
 
 # The renderer saves the timeline next to the render as <ballchasing_id><BOOST_SUFFIX>.
 BOOST_SUFFIX = ".boost.csv"
 RENDER_AGAIN = "Set the match back to 'downloaded' to render it again."
+# A demolished car is out of play for 3 s. At a kickoff, every car is out of play for a few frames, which the HUD
+# does not show.
+MIN_DEMOLISHED_SECONDS = 1.0
 
 
 @dataclass(frozen=True)
@@ -25,8 +29,10 @@ class BoostTimeline:
     values: tuple[tuple[int, ...], ...]
 
 
-def read_boost_timeline(path: Path, players: Sequence[MatchPlayer]) -> BoostTimeline:
-    """The timeline the renderer saved at `path`, checked against the match's players."""
+def read_boost_timeline(path: Path, players: Sequence[MatchPlayer], video_seconds: float) -> BoostTimeline:
+    """The timeline the renderer saved at `path` for a render `video_seconds` long, checked against the match's
+    players. Its times are counted back from the end of the render. Moments out of play shorter than
+    MIN_DEMOLISHED_SECONDS keep the boost from before them."""
     try:
         with path.open(newline="", encoding="utf-8") as file:
             rows = list(csv.reader(file))
@@ -45,13 +51,31 @@ def read_boost_timeline(path: Path, players: Sequence[MatchPlayer]) -> BoostTime
     for line, sample in enumerate(samples, start=2):
         try:
             boosts = tuple(int(value) for value in sample[1:])
-            seconds.append(float(sample[0]))
+            seconds.append(video_seconds + float(sample[0]))
         except (ValueError, IndexError):
             boosts = ()
         if len(boosts) != len(players) or not allowed.issuperset(boosts):
             raise EditFailed(f"{path.name} line {line} is not a boost sample: {sample}. {RENDER_AGAIN}")
         values.append(boosts)
-    return BoostTimeline(tuple(seconds), tuple(values))
+    return without_short_gaps(BoostTimeline(tuple(seconds), tuple(values)))
+
+
+def without_short_gaps(timeline: BoostTimeline) -> BoostTimeline:
+    """`timeline` with each player's moments out of play that are shorter than MIN_DEMOLISHED_SECONDS filled with their
+    boost from just before, or just after at the start. Being out of play until the end, a player who left, stays."""
+    columns = [list(column) for column in zip(*timeline.values)]
+    for column in columns:
+        start = None
+        for index in range(len(column) + 1):
+            out = index < len(column) and column[index] == DEMOLISHED
+            if out and start is None:
+                start = index
+            elif not out and start is not None:
+                ended = timeline.seconds[index] if index < len(column) else math.inf
+                if ended - timeline.seconds[start] < MIN_DEMOLISHED_SECONDS:
+                    column[start:index] = [column[start - 1] if start else column[index]] * (index - start)
+                start = None
+    return BoostTimeline(timeline.seconds, tuple(zip(*columns)))
 
 
 def frame_boosts(timeline: BoostTimeline, fps: Fraction, frames: int) -> Iterator[tuple[int, ...]]:

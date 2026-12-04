@@ -1,0 +1,54 @@
+<!doctype html>
+<!--
+  YouTube thumbnail, drawn by the metadata job at 1280x720: the moment it picked, zoomed on the action, with the SSL
+  badge and the POV player's name across the top. Not animated. The car and the ball are kept below the band.
+
+  Query: frame (URL of the frame), badge (URL of the SSL badge, trimmed to its edges), name:
+    thumbnail.html?frame=frame.png&badge=badge.png&name=SirRex
+-->
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<link rel="stylesheet" href="overlay.css">
+<style>
+  #frame { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+  #shade {
+    position: absolute; inset: 0;
+    background:
+      linear-gradient(180deg, rgba(var(--ink), .85) 0%, rgba(var(--ink), .5) 20%, transparent 36%),
+      radial-gradient(ellipse at 50% 60%, transparent 55%, rgba(var(--ink), .55) 100%);
+  }
+  /* The band the metadata job keeps the car and the ball out of: the top BAND_HEIGHT of the thumbnail. */
+  #band { position: absolute; left: 60px; right: 60px; top: 30px; height: 240px; display: flex; align-items: center; gap: 36px; }
+  #badge { flex: none; height: 220px; filter: drop-shadow(0 0 26px var(--ssl-glow)); }
+  #name {
+    flex: none; white-space: nowrap; font-weight: 900; font-style: italic; font-size: 210px; line-height: 1;
+    padding-right: .08em; color: #fff;
+    -webkit-text-stroke: 12px rgb(var(--ink)); paint-order: stroke fill;
+    text-shadow: 0 0 34px var(--ssl-glow), 0 10px 0 rgb(var(--ink));
+  }
+</style>
+</head>
+<body>
+<img id="frame" alt="">
+<div id="shade"></div>
+<div id="band">
+  <img id="badge" alt="">
+  <span id="name"></span>
+</div>
+<script src="overlay.js"></script>
+<script>
+  const query = new URLSearchParams(location.search);
+  const frame = document.getElementById("frame");
+  const badge = document.getElementById("badge");
+  const name = document.getElementById("name");
+  frame.src = query.get("frame");
+  badge.src = query.get("badge");
+  name.textContent = query.get("name");
+  Promise.all([frame.decode(), badge.decode()]).then(() => whenFontsReady(() => {
+    const band = document.getElementById("band");
+    fitWidth(name, band.clientWidth - badge.offsetWidth - parseFloat(getComputedStyle(band).columnGap));
+  }));
+</script>
+</body>
+</html>

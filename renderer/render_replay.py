@@ -16,7 +16,7 @@ import websocket
 from dotenv import load_dotenv
 from obsws_python.error import OBSSDKError
 
-from autohighlights_common.jobs import exit_on_error, require_env
+from autohighlights_common.jobs import exit_on_error, require_env, resolve_host_dir
 from autohighlights_common.matches import Match, MatchFolder, MatchPlayer, MatchRepository, MatchStatus, ProPlayer
 
 import game_window
@@ -51,11 +51,6 @@ class Render:
     seconds: float
     frames: FrameStats
     game_fps: tuple[float, ...]
-
-
-def resolve_dir(env_name: str, default: str) -> Path:
-    """A folder from the environment. Relative paths are relative to the renderer folder, like the other jobs'."""
-    return (RENDERER_DIR / (os.getenv(env_name) or default)).resolve()
 
 
 def check_free_space(folder: Path) -> None:
@@ -161,8 +156,8 @@ def main() -> None:
     os.environ.setdefault("POSTGRES_HOST", "127.0.0.1")
     if not os.getenv("POSTGRES_PORT"):
         os.environ["POSTGRES_PORT"] = require_env("POSTGRES_HOST_PORT")
-    replays_dir = resolve_dir("REPLAYS_HOST_DIR", DEFAULT_REPLAYS_DIR)
-    renders_dir = resolve_dir("RENDERS_HOST_DIR", DEFAULT_RENDERS_DIR)
+    replays_dir = resolve_host_dir("REPLAYS_HOST_DIR", DEFAULT_REPLAYS_DIR, RENDERER_DIR)
+    renders_dir = resolve_host_dir("RENDERS_HOST_DIR", DEFAULT_RENDERS_DIR, RENDERER_DIR)
 
     with exit_on_error(), exit_on_setup_error():
         partial_dir = renders_dir / PARTIAL_DIR_NAME

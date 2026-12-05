@@ -4,7 +4,7 @@ import pytest
 
 from autohighlights_common.matches import MatchFile, MatchFolder
 
-from clean_files import FOLDER_ENV, delete_files, load_folders
+from clean_files import FOLDER_ENV, EmptyFolder, delete_files, empty_folders, load_folders
 
 MATCH = "b39df974-7911-4c08-840f-2b64698264a4"
 OTHER_MATCH = "d5cafd76-1482-4ab3-b7e8-ada728b7aff1"
@@ -38,7 +38,7 @@ def match_files() -> list[MatchFile]:
 def test_delete_files_deletes_the_match_files_and_counts_their_bytes(folders):
     paths = [write(folders[file.folder] / file.name, size) for size, file in enumerate(match_files(), start=10)]
 
-    cleanup = delete_files(match_files(), folders)
+    cleanup = delete_files(match_files(), folders, set())
 
     assert not any(path.exists() for path in paths)
     assert cleanup.deleted == {path: size for size, path in enumerate(paths, start=10)}
@@ -49,7 +49,7 @@ def test_delete_files_deletes_the_match_files_and_counts_their_bytes(folders):
 def test_delete_files_reports_the_files_already_gone(folders):
     replay = write(folders[MatchFolder.REPLAYS] / f"{MATCH}.replay", 5)
 
-    cleanup = delete_files(match_files(), folders)
+    cleanup = delete_files(match_files(), folders, set())
 
     assert cleanup.deleted == {replay: 5}
     assert cleanup.missing == [folders[file.folder] / file.name for file in match_files()[1:]]
@@ -67,17 +67,34 @@ def test_delete_files_leaves_every_other_file(folders):
         write(folders[MatchFolder.THUMBNAILS] / f"{MATCH}.png.bak", 1),
     ]
 
-    delete_files(match_files(), folders)
+    delete_files(match_files(), folders, set())
 
     assert all(path.exists() for path in kept)
+
+
+def test_delete_files_deletes_nothing_when_a_file_is_in_a_folder_that_was_empty(folders):
+    paths = [write(folders[file.folder] / file.name, 1) for file in match_files() if file.folder != MatchFolder.EDITS]
+
+    with pytest.raises(EmptyFolder, match="Check EDITS_HOST_DIR"):
+        delete_files(match_files(), folders, {MatchFolder.EDITS})
+
+    assert all(path.exists() for path in paths)
+
+
+def test_empty_folders_finds_the_folders_with_nothing_in_them(folders):
+    write(folders[MatchFolder.RENDERS] / f"{MATCH}.mp4", 1)
+    (folders[MatchFolder.THUMBNAILS] / ".partial").mkdir()
+
+    assert empty_folders(folders) == {MatchFolder.REPLAYS, MatchFolder.EDITS}
 
 
 @pytest.mark.parametrize("name", ["", ".", "..", f"../{MATCH}.mp4", f"sub/{MATCH}.mp4", f"/{MATCH}.mp4"])
 def test_delete_files_refuses_a_name_that_is_not_a_bare_file_name(folders, name):
     target = write(folders[MatchFolder.RENDERS] / f"{MATCH}.mp4", 1)
+    files = [MatchFile(MatchFolder.RENDERS, target.name), MatchFile(MatchFolder.EDITS, name)]
 
     with pytest.raises(ValueError, match="Not a file name"):
-        delete_files([MatchFile(MatchFolder.EDITS, name)], folders)
+        delete_files(files, folders, set())
 
     assert target.exists()
 

@@ -1,5 +1,20 @@
 
+12/5/2026 all the jobs are done, now to fully automate this I need to create an orquestrator
+- [ ] Orquestrator (This will be the one that the user will need to run once (with OBS and rocket league already open) and it will be in charge of calling every job when needed based on the status of the matches on DB).
+   - [ ] Call the scrapper and get 5 matches with pros that are not yet on the DB. the output is 5 new matches on DB ready to be worked on, it will work on batches of five, the only job that will do more than one match before anything else finishes is the scrapper
+   - [ ] Download, Render, Edit, Create Metadata and thumbnail, Upload and Clean each match.
+   - [ ] Exception and error handling, in case of an error on any job this will need to be able to retry or continue with the next one if needed
+   - [ ] set a custom amount of videos, so I start the orquestrator and put "I want 50 videos for today" (not in text obviously, as a param) and the orchestrator will run until the 50 videos are ready
+   - [ ] Be aware that everything is ready to run, it will need to do a health check to DB and now if the .env values are there and working, everything before allowing the user to start a run, so that it only runs if everything is ready.
+   - [ ] All must be possible to set from the orquestrator, so it will need to first to an initial setup and ask for all the needed things to start working also everything that is customizable on the jobs must be done trought here (UI or some local page)
+      - [ ] customize how many videos a day and at what times.
+      - [ ] see the initial bank of phrases and description and be able to customize it aswell.
+      - [ ] change all the output paths.
 
+IDEAS:
+- [ ] A monitoring page or some monitoring tool, where all the logs or a UI of what the full thing is doing.
+- [ ] be able to see the current amount of in progress matches (this will also be usefull if some of the steps can be done not in line one after the other but async or by batches).
+- [ ] have a render queue (as the renderer is the only thing that needs to run on focus and with OBS and the game open, in the future we could have the orquestrator on mode download only, it will only download a custom amount and leave ready to render, then at a specific time start only rendering and it renders everything, and then run the other steps until the upload), just so that the orquestrator can do other things while the PC is in use and use the not use time of the PC (off hours) to only render.
 
 JOBS:
 

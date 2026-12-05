@@ -21,7 +21,7 @@ On each run it:
    - It also saves the POV log as `<ballchasing_id>.pov.csv`. The metadata job picks the thumbnail's moment from it. See its [POV timeline](../metadata/README.md#pov-timeline).
    - The times of both logs are counted back from the moment the renderer asked OBS to stop, where the video ends. The start of the recording is not used: OBS reports it late, by its encoder's delay (about 0.3 s).
    - A demolished car stays in a replay, hidden until it respawns. The plugin logs it as out of play.
-8. Sets the match to `rendered` and stores the followed pro in `rendered_player`. It also stores every player of the replay in `replay_players`, with the names the game shows and the followed pro marked as the POV. The editor puts them in its intro.
+8. Records the video and its two logs in `match_files`, for the [cleaner](../cleaner/README.md). Sets the match to `rendered` and stores the followed pro in `rendered_player`. It also stores every player of the replay in `replay_players`, with the names the game shows and the followed pro marked as the POV. The editor puts them in its intro.
 
 If there is no `downloaded` match, it prints a message and exits without error.
 

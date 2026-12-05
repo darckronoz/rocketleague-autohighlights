@@ -111,6 +111,15 @@ class PendingUpload:
     video_id: str | None = None
 
 
+@dataclass(frozen=True)
+class ProcessingUpload:
+    """An edited match whose video and thumbnail YouTube has, waiting for YouTube to finish processing the video."""
+
+    match_id: int
+    ballchasing_id: UUID
+    video_id: str
+
+
 class MatchRepository:
     def __init__(self, host: str, dbname: str, user: str, password: str, port: int = DEFAULT_PORT):
         self._settings = {"host": host, "port": port, "dbname": dbname, "user": user, "password": password}
@@ -203,7 +212,7 @@ class MatchRepository:
         )
 
     def add_files(self, match_id: int, folder: MatchFolder, names: Sequence[str]) -> None:
-        """Record files saved for the match in `folder`, so the cleaner deletes them. Files already recorded are kept."""
+        """Record files saved for the match in `folder`, for the cleaner to delete. Files already recorded are kept."""
         self._connection.execute(
             """
             INSERT INTO match_files (match_id, folder, name)
@@ -238,12 +247,13 @@ class MatchRepository:
         return self._connection.execute("SELECT pg_try_advisory_lock(hashtext(%s))", (name,)).fetchone()[0]
 
     def next_upload(self) -> PendingUpload | None:
-        """The oldest edited match with a title and description. Matches whose upload already started come first."""
+        """The oldest edited match with a title and description whose thumbnail is not set yet. Matches whose upload
+        already started come first."""
         row = self._connection.execute(
             """
             SELECT id, ballchasing_id, video_title, video_description, publish_at, upload_session_uri, youtube_video_id
             FROM matches
-            WHERE status = %s AND video_title IS NOT NULL AND video_description IS NOT NULL
+            WHERE status = %s AND video_title IS NOT NULL AND video_description IS NOT NULL AND NOT thumbnail_set
             ORDER BY youtube_video_id IS NULL, upload_session_uri IS NULL, created_at, id
             LIMIT 1
             """,
@@ -278,8 +288,25 @@ class MatchRepository:
             (video_id, match_id),
         )
 
+    def mark_thumbnail_set(self, match_id: int) -> None:
+        """Record that YouTube has the match's video and its thumbnail, so it only waits for YouTube's processing."""
+        self._update(match_id, "UPDATE matches SET thumbnail_set = true WHERE id = %s", (match_id,))
+
+    def processing_uploads(self) -> list[ProcessingUpload]:
+        """The edited matches whose video and thumbnail YouTube has, oldest first."""
+        rows = self._connection.execute(
+            """
+            SELECT id, ballchasing_id, youtube_video_id
+            FROM matches
+            WHERE status = %s AND youtube_video_id IS NOT NULL AND thumbnail_set
+            ORDER BY created_at, id
+            """,
+            (MatchStatus.EDITED.value,),
+        ).fetchall()
+        return [ProcessingUpload(*row) for row in rows]
+
     def mark_upload_failed(self, match_id: int, error: str) -> None:
-        """Mark a match that YouTube refused as failed, and free its slot."""
+        """Mark a match that YouTube refused, or could not process, as failed, and free its slot."""
         self._update(
             match_id,
             """

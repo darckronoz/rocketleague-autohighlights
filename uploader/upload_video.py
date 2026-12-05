@@ -1,5 +1,5 @@
-"""Upload the video of the oldest edited match that has a title and description to YouTube, scheduled for the next free
-publish slot, and mark the match as uploaded."""
+"""Mark uploaded the matches whose video YouTube finished processing. Then upload the video of the oldest edited match
+that has a title and description to YouTube, scheduled for the next free publish slot, and set its thumbnail."""
 
 import sys
 import time
@@ -35,6 +35,8 @@ ERROR_HINTS = {
     "uploadLimitExceeded": "The channel reached its upload limit. Try again later.",
     "uploadRateLimitExceeded": "The channel set too many thumbnails in the last 24 hours. Try again later.",
     "forbidden": "Check that the signed-in account owns the channel and that the channel can use custom thumbnails.",
+    "insufficientPermissions": "The refresh token lacks a scope the uploader needs. Run authorize.py again "
+                               "(see uploader/README.md).",
 }
 
 
@@ -49,7 +51,8 @@ def exit_on_youtube_error() -> Iterator[None]:
         sys.exit(f"YouTube API error: {error}. {ERROR_HINTS.get(error.reason, '')}".rstrip())
     except RefreshError as error:
         sys.exit(f"YouTube sign-in failed: {error}. Check YOUTUBE_CLIENT_ID and YOUTUBE_CLIENT_SECRET. If the refresh "
-                 "token expired or was revoked, run authorize.py again (see uploader/README.md).")
+                 "token expired, was revoked or lacks a scope the uploader needs, run authorize.py again "
+                 "(see uploader/README.md).")
     except (TransportError, requests.RequestException) as error:
         sys.exit(f"Request to YouTube failed: {error}")
 
@@ -93,6 +96,68 @@ def upload_video(matches: MatchRepository, youtube: YouTube, upload: PendingUplo
     return video_id, publish_at
 
 
+def confirm_processing(matches: MatchRepository, youtube: YouTube) -> int:
+    """Mark uploaded each match whose video YouTube finished processing, which leaves its files unneeded, and failed
+    each one whose video YouTube could not process. Returns how many were marked failed."""
+    waiting = matches.processing_uploads()
+    states = youtube.video_states([upload.video_id for upload in waiting])
+    failed = 0
+    for upload in waiting:
+        state = states[upload.video_id]
+        video = f"{upload.ballchasing_id} (https://youtu.be/{upload.video_id})"
+        if state.processed:
+            matches.update_status(upload.match_id, MatchStatus.UPLOADED)
+            print(f"Uploaded: {video}: YouTube finished processing it.")
+        elif state.processing:
+            print(f"Waiting:  {video}: YouTube is still processing it.")
+        else:
+            reason = f" ({state.reason})" if state.reason else ""
+            failure = f"YouTube reports the video as {state.upload_status}{reason}"
+            matches.mark_upload_failed(upload.match_id, failure)
+            failed += 1
+            print(f"Failed:   {video}: {failure}. Marked as failed.")
+    return failed
+
+
+def upload_next(matches: MatchRepository, youtube: YouTube, schedule: Schedule, edits_dir: Path,
+                thumbnails_dir: Path) -> None:
+    """Upload the next match's video and set its thumbnail. YouTube processes it after that."""
+    upload = matches.next_upload()
+    if upload is None:
+        print("No edited matches with a title and description to upload.")
+        return
+
+    video = edits_dir / f"{upload.ballchasing_id}{VIDEO_SUFFIX}"
+    thumbnail = thumbnails_dir / f"{upload.ballchasing_id}{THUMBNAIL_SUFFIX}"
+    # Checked before uploading, so a video never waits on YouTube without its thumbnail.
+    if not thumbnail.is_file():
+        sys.exit(f"Thumbnail not found: {thumbnail}. Check THUMBNAILS_HOST_DIR, or clear match {upload.match_id}'s "
+                 "video_title so the metadata job makes it again.")
+    started = time.monotonic()
+    video_id, publish_at = upload.video_id, upload.publish_at
+    if video_id is None:
+        if not video.is_file():
+            sys.exit(f"Edited video not found: {video}. Check EDITS_HOST_DIR.")
+        try:
+            video_id, publish_at = upload_video(matches, youtube, upload, video, schedule)
+        except YouTubeError as error:
+            if error.reason not in METADATA_ERRORS:
+                raise
+            failure = f"YouTube refused its title or description: {error}"
+            matches.mark_upload_failed(upload.match_id, failure)
+            sys.exit(f"Match {upload.ballchasing_id} marked as failed. {failure}")
+    youtube.set_thumbnail(video_id, thumbnail)
+    matches.mark_thumbnail_set(upload.match_id)
+
+    local = publish_at.astimezone(schedule.zone)
+    print(f"Match:    {upload.ballchasing_id}")
+    print(f"Video:    https://youtu.be/{video_id}")
+    print(f"Publish:  {local:%Y-%m-%d %H:%M} {schedule.zone.key} ({publish_at.astimezone(UTC):%Y-%m-%d %H:%M} UTC)")
+    print(f"Title:    {upload.title}")
+    print(f"Took:     {time.monotonic() - started:.0f} s")
+    print("Status:   YouTube is processing it. A later run marks it uploaded once YouTube finishes.")
+
+
 def main() -> None:
     edits_dir = Path(require_env("EDITS_DIR"))
     thumbnails_dir = Path(require_env("THUMBNAILS_DIR"))
@@ -105,39 +170,11 @@ def main() -> None:
         if not matches.try_lock(JOB_LOCK):
             print("Another uploader is running.")
             return
-        upload = matches.next_upload()
-        if upload is None:
-            print("No edited matches with a title and description to upload.")
-            return
+        failed = confirm_processing(matches, youtube)
+        upload_next(matches, youtube, schedule, edits_dir, thumbnails_dir)
 
-        video = edits_dir / f"{upload.ballchasing_id}{VIDEO_SUFFIX}"
-        thumbnail = thumbnails_dir / f"{upload.ballchasing_id}{THUMBNAIL_SUFFIX}"
-        # Checked before uploading, so a video never waits on YouTube without its thumbnail.
-        if not thumbnail.is_file():
-            sys.exit(f"Thumbnail not found: {thumbnail}. Check THUMBNAILS_HOST_DIR, or clear match {upload.match_id}'s "
-                     "video_title so the metadata job makes it again.")
-        started = time.monotonic()
-        video_id, publish_at = upload.video_id, upload.publish_at
-        if video_id is None:
-            if not video.is_file():
-                sys.exit(f"Edited video not found: {video}. Check EDITS_HOST_DIR.")
-            try:
-                video_id, publish_at = upload_video(matches, youtube, upload, video, schedule)
-            except YouTubeError as error:
-                if error.reason not in METADATA_ERRORS:
-                    raise
-                failure = f"YouTube refused its title or description: {error}"
-                matches.mark_upload_failed(upload.match_id, failure)
-                sys.exit(f"Match {upload.ballchasing_id} marked as failed. {failure}")
-        youtube.set_thumbnail(video_id, thumbnail)
-        matches.update_status(upload.match_id, MatchStatus.UPLOADED)
-
-    local = publish_at.astimezone(schedule.zone)
-    print(f"Match:    {upload.ballchasing_id}")
-    print(f"Video:    https://youtu.be/{video_id}")
-    print(f"Publish:  {local:%Y-%m-%d %H:%M} {schedule.zone.key} ({publish_at.astimezone(UTC):%Y-%m-%d %H:%M} UTC)")
-    print(f"Title:    {upload.title}")
-    print(f"Took:     {time.monotonic() - started:.0f} s")
+    if failed:
+        sys.exit(f"{failed} match(es) marked as failed: YouTube could not process their video.")
 
 
 if __name__ == "__main__":

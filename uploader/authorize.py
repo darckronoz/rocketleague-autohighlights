@@ -4,7 +4,7 @@ from google_auth_oauthlib.flow import InstalledAppFlow
 
 from autohighlights_common.jobs import require_env
 
-from youtube import TOKEN_URI, UPLOAD_SCOPE
+from youtube import SCOPES, TOKEN_URI
 
 AUTH_URI = "https://accounts.google.com/o/oauth2/auth"
 # After sign-in Google sends the browser to http://localhost:<PORT>/, which `docker compose run -p` forwards here.
@@ -20,7 +20,7 @@ def main() -> None:
             "token_uri": TOKEN_URI,
         }
     }
-    flow = InstalledAppFlow.from_client_config(client_config, scopes=[UPLOAD_SCOPE])
+    flow = InstalledAppFlow.from_client_config(client_config, scopes=list(SCOPES))
     # bind_addr: inside a container the redirect arrives on the container's network interface, not on localhost.
     # prompt=consent: Google only issues a new refresh token when the consent screen is shown.
     credentials = flow.run_local_server(

@@ -1,0 +1,119 @@
+"""Delete the files of every uploaded match, which YouTube no longer needs, and mark each match as cleaned."""
+
+import sys
+from collections.abc import Collection, Iterable, Mapping
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from autohighlights_common.jobs import exit_on_error, require_env
+from autohighlights_common.matches import Match, MatchFile, MatchFolder, MatchRepository, MatchStatus
+
+FOLDER_ENV = {
+    MatchFolder.REPLAYS: "REPLAYS_DIR",
+    MatchFolder.RENDERS: "RENDERS_DIR",
+    MatchFolder.EDITS: "EDITS_DIR",
+    MatchFolder.THUMBNAILS: "THUMBNAILS_DIR",
+}
+GB = 1024**3
+
+
+class EmptyFolder(Exception):
+    """A match has files in a folder that was empty when the run started: most likely the wrong folder is mounted."""
+
+
+@dataclass
+class Cleanup:
+    """The files deleted, with their size in bytes, and the files that were already gone."""
+
+    deleted: dict[Path, int] = field(default_factory=dict)
+    missing: list[Path] = field(default_factory=list)
+
+    @property
+    def freed(self) -> int:
+        return sum(self.deleted.values())
+
+
+def load_folders() -> dict[MatchFolder, Path]:
+    """Each data folder, which must exist: deleting from a wrong folder would find nothing and still clean the match."""
+    folders = {folder: Path(require_env(name)) for folder, name in FOLDER_ENV.items()}
+    for folder, path in folders.items():
+        if not path.is_dir():
+            sys.exit(f"{FOLDER_ENV[folder]} is not a folder: {path}")
+    return folders
+
+
+def empty_folders(folders: Mapping[MatchFolder, Path]) -> set[MatchFolder]:
+    """The folders with nothing in them. Docker creates a missing host folder empty when it mounts it."""
+    return {folder for folder, path in folders.items() if next(path.iterdir(), None) is None}
+
+
+def file_path(folders: Mapping[MatchFolder, Path], file: MatchFile) -> Path:
+    """The file's path in its folder. Its name must be a bare file name, so nothing outside the folder is deleted."""
+    if file.name in ("", ".", "..") or Path(file.name).name != file.name:
+        raise ValueError(f"Not a file name: {file.name!r}")
+    return folders[file.folder] / file.name
+
+
+def delete_files(files: Iterable[MatchFile], folders: Mapping[MatchFolder, Path],
+                 empty: Collection[MatchFolder]) -> Cleanup:
+    """Delete the match's files. Nothing is deleted if a name is not a bare file name, or if a file is in a folder that
+    was empty when the run started: that folder cannot hold the file, so it is likely the wrong one."""
+    paths = []
+    for file in files:
+        if file.folder in empty:
+            raise EmptyFolder(
+                f"The {file.folder} folder {folders[file.folder]} was empty when the run started, but {file.name} is "
+                f"recorded in it. Check {file.folder.name}_HOST_DIR. If the match's files were deleted by hand, set "
+                "it to 'cleaned' yourself."
+            )
+        paths.append(file_path(folders, file))
+    cleanup = Cleanup()
+    for path in paths:
+        try:
+            size = path.stat().st_size
+            path.unlink()
+        except FileNotFoundError:
+            cleanup.missing.append(path)
+        else:
+            cleanup.deleted[path] = size
+    return cleanup
+
+
+def report(match: Match, cleanup: Cleanup) -> None:
+    print(f"Match:    {match.ballchasing_id}")
+    for path, size in cleanup.deleted.items():
+        print(f"Deleted:  {path} ({size:,} bytes)")
+    for path in cleanup.missing:
+        print(f"Missing:  {path}")
+    print(f"Freed:    {cleanup.freed / GB:.2f} GB")
+
+
+def main() -> None:
+    folders = load_folders()
+    # Taken before deleting anything: this run's deletions can empty a folder.
+    empty = empty_folders(folders)
+    cleaned = freed = 0
+
+    with exit_on_error(), MatchRepository.from_env() as matches:
+        while True:
+            # Each match commits on its own. If deleting fails, it stays uploaded and the next run tries again.
+            with matches.claim_next(MatchStatus.UPLOADED) as match:
+                if match is None:
+                    break
+                try:
+                    cleanup = delete_files(matches.files(match.id), folders, empty)
+                except EmptyFolder as error:
+                    sys.exit(f"Match {match.ballchasing_id} not cleaned: {error}")
+                matches.update_status(match.id, MatchStatus.CLEANED)
+            report(match, cleanup)
+            cleaned += 1
+            freed += cleanup.freed
+
+    if cleaned:
+        print(f"Cleaned:  {cleaned} {'match' if cleaned == 1 else 'matches'}, {freed / GB:.2f} GB freed")
+    else:
+        print("No uploaded matches to clean.")
+
+
+if __name__ == "__main__":
+    main()

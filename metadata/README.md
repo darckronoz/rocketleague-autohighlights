@@ -10,7 +10,7 @@ On each run it:
 4. Cuts that frame out of the rendered video, `<RENDERS_HOST_DIR>/<ballchasing_id>.mp4`. The render has no boost HUD or intro on it. The frame is zoomed 1.5 times on the car and the ball, which leaves out the game's scoreboard and boost meter, and scaled to 1280x720.
 5. Draws the thumbnail with headless Chromium: the frame, with the SSL badge and the POV player's name in a band across the top. The page is the editor's `overlays/thumbnail.html`, so it has the videos' look (see the editor's [overlays](../editor/README.md#overlays)).
 6. Saves it as `<THUMBNAILS_HOST_DIR>/<ballchasing_id>.png`. It is drawn in the work folder `<THUMBNAILS_HOST_DIR>/.partial/<ballchasing_id>/` first, then moved there once complete, and the work folder is deleted.
-7. Writes the title and the description in `video_title` and `video_description` (see [the title and description](#the-title-and-description)), then prints the POV player, the moment, the title and how long it took.
+7. Records the thumbnail in `match_files`, for the [cleaner](../cleaner/README.md), and writes the title and the description in `video_title` and `video_description` (see [the title and description](#the-title-and-description)), then prints the POV player, the moment, the title and how long it took.
 
 If there is no such match, it prints a message and exits without error.
 

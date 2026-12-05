@@ -13,7 +13,7 @@ from PIL import Image
 from playwright.sync_api import Error as BrowserError
 
 from autohighlights_common.jobs import exit_on_error, require_env
-from autohighlights_common.matches import Match, MatchPlayer, MatchRepository, MatchStatus
+from autohighlights_common.matches import Match, MatchFolder, MatchPlayer, MatchRepository, MatchStatus
 from autohighlights_common.media import MediaError, probe
 
 from errors import MetadataFailed
@@ -110,6 +110,7 @@ def main() -> None:
                 matches.mark_failed(match.id, failure)
             else:
                 failure = None
+                matches.add_files(match.id, MatchFolder.THUMBNAILS, [result.thumbnail.name])
                 matches.set_metadata(match.id, result.title, DESCRIPTION)
             finally:
                 shutil.rmtree(work_dir, ignore_errors=True)

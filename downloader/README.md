@@ -6,7 +6,7 @@ On each run it:
 
 1. Takes the oldest match with status `ready` and locks its row until the run ends. Rows locked by another downloader are skipped, so several downloaders can run at the same time.
 2. Downloads `download_url` with the ballchasing API token into `<ballchasing_id>.replay.part`, then renames it to `<ballchasing_id>.replay`. A `.replay` file is always complete.
-3. Sets the match to `downloaded`, then exits.
+3. Records the replay in `match_files`, for the [cleaner](../cleaner/README.md), and sets the match to `downloaded`, then exits.
 
 If there is no `ready` match, it prints a message and exits without error.
 

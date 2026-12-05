@@ -1,4 +1,4 @@
-"""Upload videos and thumbnails with the YouTube Data API.
+"""Upload videos and thumbnails with the YouTube Data API, and check how YouTube's processing of each video went.
 
 Videos go up with the resumable upload protocol, which lets a later run continue an upload where it stopped:
 https://developers.google.com/youtube/v3/guides/using_resumable_upload_protocol
@@ -6,6 +6,7 @@ https://developers.google.com/youtube/v3/guides/using_resumable_upload_protocol
 
 import random
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from http import HTTPStatus
@@ -16,8 +17,11 @@ import requests
 from google.auth.transport.requests import AuthorizedSession
 from google.oauth2.credentials import Credentials
 
-# Enough for videos.insert and thumbnails.set, and nothing else on the channel.
+# videos.insert and thumbnails.set need the upload scope, and videos.list the read-only one. Nothing else on the
+# channel can be changed.
 UPLOAD_SCOPE = "https://www.googleapis.com/auth/youtube.upload"
+READONLY_SCOPE = "https://www.googleapis.com/auth/youtube.readonly"
+SCOPES = (UPLOAD_SCOPE, READONLY_SCOPE)
 TOKEN_URI = "https://oauth2.googleapis.com/token"
 API_URL = "https://www.googleapis.com"
 
@@ -39,6 +43,12 @@ RETRIABLE_ERRORS = (requests.ConnectionError, requests.Timeout, requests.excepti
 # YouTube's "308 Resume Incomplete": the session has part of the video.
 RESUME_INCOMPLETE = HTTPStatus.PERMANENT_REDIRECT
 GB = 1024**3
+# videos.list takes at most this many IDs per request.
+MAX_LISTED_VIDEOS = 50
+# The video's status.uploadStatus while YouTube processes it, once it is processed, and when YouTube no longer has it.
+PROCESSING = "uploaded"
+PROCESSED = "processed"
+DELETED = "deleted"
 
 
 class YouTubeError(Exception):
@@ -76,6 +86,23 @@ class UploadStatus:
     retry_after: int = 0
 
 
+@dataclass(frozen=True)
+class VideoState:
+    """A video's status.uploadStatus on YouTube: `uploaded` while YouTube processes it, then `processed`, or `failed`,
+    `rejected` or `deleted`. `reason` is YouTube's failureReason or rejectionReason, when it gives one."""
+
+    upload_status: str
+    reason: str | None = None
+
+    @property
+    def processing(self) -> bool:
+        return self.upload_status == PROCESSING
+
+    @property
+    def processed(self) -> bool:
+        return self.upload_status == PROCESSED
+
+
 def authorized_session(client_id: str, client_secret: str, refresh_token: str) -> AuthorizedSession:
     """A session that signs its requests as the channel owner, getting a new access token when needed."""
     credentials = Credentials(
@@ -84,7 +111,7 @@ def authorized_session(client_id: str, client_secret: str, refresh_token: str) -
         token_uri=TOKEN_URI,
         client_id=client_id,
         client_secret=client_secret,
-        scopes=[UPLOAD_SCOPE],
+        scopes=list(SCOPES),
     )
     return AuthorizedSession(credentials)
 
@@ -179,6 +206,23 @@ class YouTube:
         )
         if not response.ok:
             raise YouTubeError.from_response(response)
+
+    def video_states(self, video_ids: Sequence[str]) -> dict[str, VideoState]:
+        """The state of each video. YouTube leaves out the videos it no longer has, which come back as deleted."""
+        states = {}
+        for start in range(0, len(video_ids), MAX_LISTED_VIDEOS):
+            response = self._session.get(
+                f"{self._api_url}/youtube/v3/videos",
+                params={"part": "status", "id": ",".join(video_ids[start:start + MAX_LISTED_VIDEOS])},
+                timeout=TIMEOUT_SECONDS,
+            )
+            if not response.ok:
+                raise YouTubeError.from_response(response)
+            for item in response.json().get("items", []):
+                status = item["status"]
+                reason = status.get("failureReason") or status.get("rejectionReason")
+                states[item["id"]] = VideoState(status["uploadStatus"], reason)
+        return {video_id: states.get(video_id, VideoState(DELETED)) for video_id in video_ids}
 
     def _send(self, session_uri: str, video: Path, offset: int, size: int) -> UploadStatus:
         with video.open("rb") as file:

@@ -17,7 +17,7 @@ from dotenv import load_dotenv
 from obsws_python.error import OBSSDKError
 
 from autohighlights_common.jobs import exit_on_error, require_env
-from autohighlights_common.matches import Match, MatchPlayer, MatchRepository, MatchStatus, ProPlayer
+from autohighlights_common.matches import Match, MatchFolder, MatchPlayer, MatchRepository, MatchStatus, ProPlayer
 
 import game_window
 from bakkesmod import RocketLeague
@@ -192,6 +192,8 @@ def main() -> None:
                 if attempts >= MAX_RENDER_ATTEMPTS:
                     matches.mark_failed(match.id, f"Render failed after {attempts} attempts: {error}")
             else:
+                renders = [result.video.name, result.boost.name, result.pov.name]
+                matches.add_files(match.id, MatchFolder.RENDERS, renders)
                 matches.mark_rendered(match.id, result.pro, result.players)
 
         if failure:

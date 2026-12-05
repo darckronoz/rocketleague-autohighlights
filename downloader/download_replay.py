@@ -8,7 +8,7 @@ import requests
 
 from autohighlights_common.ballchasing import TIMEOUT_SECONDS, create_session
 from autohighlights_common.jobs import exit_on_error, require_env
-from autohighlights_common.matches import MatchRepository, MatchStatus
+from autohighlights_common.matches import MatchFolder, MatchRepository, MatchStatus
 
 DOWNLOAD_CHUNK_BYTES = 64 * 1024
 # The replay is gone from ballchasing. Any other HTTP error (such as an invalid token or rate
@@ -51,6 +51,7 @@ def main() -> None:
                 matches.mark_failed(match.id, failure)
             else:
                 failure = None
+                matches.add_files(match.id, MatchFolder.REPLAYS, [replay_path.name])
                 matches.update_status(match.id, MatchStatus.DOWNLOADED)
 
         if failure:

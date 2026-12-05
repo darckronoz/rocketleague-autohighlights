@@ -12,7 +12,7 @@ from pathlib import Path
 from playwright.sync_api import Error as BrowserError
 
 from autohighlights_common.jobs import exit_on_error, require_env
-from autohighlights_common.matches import Match, MatchRepository, MatchStatus
+from autohighlights_common.matches import Match, MatchFolder, MatchRepository, MatchStatus
 from autohighlights_common.media import MediaError, VideoInfo, probe
 
 from hud import BOOST_SUFFIX, hud_stream, read_boost_timeline
@@ -94,6 +94,7 @@ def main() -> None:
                 matches.mark_failed(match.id, failure)
             else:
                 failure = None
+                matches.add_files(match.id, MatchFolder.EDITS, [result.video.name])
                 matches.update_status(match.id, MatchStatus.EDITED)
             finally:
                 shutil.rmtree(work_dir, ignore_errors=True)

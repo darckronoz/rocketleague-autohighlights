@@ -16,7 +16,7 @@ On each run it:
    - The last frame is held for 5 s, dimmed, with the outro drawn over it. The game sound fades out over the last 0.5 s of gameplay, so the end card is silent.
    - Video: H.264 (libx264, CRF 20, preset medium) at the render's size and frame rate. At 2560x1440 60 fps that is 50 to 80 Mbps depending on the arena, about 0.4 to 0.6 GB per minute. Audio: 192 kbps AAC.
 6. Saves it as `<EDITS_HOST_DIR>/<ballchasing_id>.mp4`. It is written in the work folder first and moved there once complete. Then it deletes the work folder.
-7. Sets the match to `edited`, then prints the POV, the length before and after, and how long it took.
+7. Records the edited video in `match_files`, for the [cleaner](../cleaner/README.md), and sets the match to `edited`, then prints the POV, the length before and after, and how long it took.
 
 The rendered video and its boost timeline stay in `RENDERS_HOST_DIR`.
 

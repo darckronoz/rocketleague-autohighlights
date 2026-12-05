@@ -1,0 +1,55 @@
+# Cleaner
+
+One-shot job that deletes the files of every `uploaded` match and marks each one `cleaned`, the last status a match reaches. The [uploader](../uploader/README.md) only sets a match to `uploaded` once YouTube has processed its video and has its thumbnail, so none of its files are needed anymore.
+
+On each run it:
+
+1. Notes which of the four data folders are empty, before it deletes anything.
+2. Takes the oldest `uploaded` match and locks its row. Rows locked by another cleaner are skipped.
+3. Reads the match's files from `match_files`. Each job records the files it saves there, as a data folder and a file name:
+
+   | Folder | Files | Recorded by |
+   |---|---|---|
+   | `REPLAYS_HOST_DIR` | `<ballchasing_id>.replay` | [downloader](../downloader/README.md) |
+   | `RENDERS_HOST_DIR` | `<ballchasing_id>.mp4`, `.boost.csv` and `.pov.csv` | [renderer](../renderer/README.md) |
+   | `EDITS_HOST_DIR` | `<ballchasing_id>.mp4` | [editor](../editor/README.md) |
+   | `THUMBNAILS_HOST_DIR` | `<ballchasing_id>.png` | [metadata job](../metadata/README.md) |
+
+4. Deletes them, and prints each deleted file with its size. A file that is already gone is printed as `Missing:`, and the match is still cleaned.
+5. Sets the match to `cleaned` and prints how much space it freed. Each match is committed on its own.
+6. Goes back to step 2 until no `uploaded` match is left, then prints the total.
+
+If there is no `uploaded` match, it prints a message and exits without error.
+
+It deletes nothing else. It leaves alone the files of matches in any other status, `failed` included, the `.partial` work folders, which their jobs clear themselves, and anything in the folders that `match_files` does not list.
+
+## Failures
+
+- **A match has files in a folder that was empty when the run started**: the job stops with code 1 before deleting any of that match's files, and the match stays `uploaded`. This usually means a `*_HOST_DIR` is wrong: Docker creates a missing host folder empty when it mounts it, and cleaning against it would mark the match cleaned while its files stay on disk. Fix the setting and run it again. If you deleted the match's files by hand, set it to `cleaned` yourself.
+- **A file can't be deleted, or a disk or DB error**: the job stops with code 1. The match being cleaned stays `uploaded`, and the next run cleans it again. The files this run already deleted are then printed as `Missing:`.
+- **The job is killed mid-run**: matches already cleaned stay `cleaned`. The one in progress stays `uploaded`, and the next run finishes it.
+
+## Setup
+
+1. Fill in the `POSTGRES_*` variables in the `.env` file at the repo root (see `.env.example`). `REPLAYS_HOST_DIR`, `RENDERS_HOST_DIR`, `EDITS_HOST_DIR` and `THUMBNAILS_HOST_DIR` must be the folders the other jobs use. They default to `data/replays`, `data/renders`, `data/edits` and `data/thumbnails` at the repo root.
+2. Start the DB (see `db/README.md`). The cleaner joins its `autohighlights` network.
+
+## Run
+
+From the `cleaner` folder:
+
+```bash
+docker compose --env-file ../.env run --rm --build cleaner
+```
+
+The image installs the shared [`common`](../common/README.md) package. It mounts the four data folders read-write.
+
+## Tests
+
+The tests delete files in temporary folders. From the `cleaner` folder:
+
+```bash
+python -m venv .venv
+.venv/bin/pip install -r requirements-dev.txt -e ../common
+.venv/bin/python -m pytest
+```

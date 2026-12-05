@@ -13,7 +13,7 @@ import pytest
 import requests
 
 import youtube
-from youtube import UploadIncomplete, UploadSessionExpired, YouTube, YouTubeError, video_resource
+from youtube import UploadIncomplete, UploadSessionExpired, VideoState, YouTube, YouTubeError, video_resource
 
 SESSION_PATH = "/upload/session"
 VIDEO_ID = "dQw4w9WgXcQ"
@@ -30,7 +30,7 @@ class Request:
 
 @dataclass
 class FakeYouTube:
-    """The upload side of the YouTube Data API, as the resumable upload protocol describes it."""
+    """The upload side of the YouTube Data API, as the resumable upload protocol describes it, and videos.list."""
 
     url: str = ""
     requests: list[Request] = field(default_factory=list)
@@ -42,6 +42,8 @@ class FakeYouTube:
     # Bytes of the next video upload to keep before failing it with a 503 or by dropping the connection.
     keep: int | None = None
     drop_connection: bool = False
+    # The status part of each video on the channel, by ID, as videos.list returns it.
+    videos: dict[str, dict] = field(default_factory=dict)
 
     def handle(self, handler: BaseHTTPRequestHandler) -> None:
         url = urlsplit(handler.path)
@@ -54,6 +56,10 @@ class FakeYouTube:
             self._reply(handler, 200, {}, {"Location": self.url + SESSION_PATH})
         elif url.path == "/upload/youtube/v3/thumbnails/set":
             self._reply(handler, 200, {"kind": "youtube#thumbnailSetResponse"})
+        elif url.path == "/youtube/v3/videos":
+            ids = request.query["id"][0].split(",")
+            items = [{"id": video_id, "status": self.videos[video_id]} for video_id in ids if video_id in self.videos]
+            self._reply(handler, 200, {"kind": "youtube#videoListResponse", "items": items})
         elif self.expired:
             self._reply(handler, 404, {"error": {"code": 404, "message": "Not Found", "errors": []}})
         elif request.headers["Content-Range"].startswith("bytes */"):
@@ -106,6 +112,7 @@ def fake() -> Iterator[FakeYouTube]:
             fake.handle(self)
 
         do_PUT = do_POST
+        do_GET = do_POST
 
         def log_message(self, *args):
             pass
@@ -281,3 +288,53 @@ def test_set_thumbnail_raises_the_api_error_reason(fake, client, tmp_path):
         client.set_thumbnail(VIDEO_ID, image)
 
     assert (raised.value.status, raised.value.reason) == (403, "forbidden")
+
+
+def test_video_states_reads_how_processing_went(fake, client):
+    fake.videos = {
+        "processed": {"uploadStatus": "processed", "privacyStatus": "private"},
+        "processing": {"uploadStatus": "uploaded", "privacyStatus": "private"},
+        "failed": {"uploadStatus": "failed", "failureReason": "codec"},
+        "rejected": {"uploadStatus": "rejected", "rejectionReason": "duplicate"},
+    }
+
+    states = client.video_states(["processed", "processing", "failed", "rejected", "gone"])
+
+    assert states == {
+        "processed": VideoState("processed"),
+        "processing": VideoState("uploaded"),
+        "failed": VideoState("failed", "codec"),
+        "rejected": VideoState("rejected", "duplicate"),
+        "gone": VideoState("deleted"),
+    }
+    assert states["processed"].processed and not states["processed"].processing
+    assert states["processing"].processing and not states["processing"].processed
+    [request] = fake.requests
+    assert (request.method, request.path) == ("GET", "/youtube/v3/videos")
+    assert request.query == {"part": ["status"], "id": ["processed,processing,failed,rejected,gone"]}
+
+
+def test_video_states_asks_for_at_most_50_videos_per_request(fake, client):
+    video_ids = [f"video{number}" for number in range(51)]
+    fake.videos = {video_id: {"uploadStatus": "processed"} for video_id in video_ids}
+
+    states = client.video_states(video_ids)
+
+    assert set(states) == set(video_ids)
+    assert all(state.processed for state in states.values())
+    assert [len(request.query["id"][0].split(",")) for request in fake.requests] == [50, 1]
+
+
+def test_video_states_of_no_videos_asks_nothing(fake, client):
+    assert client.video_states([]) == {}
+    assert fake.requests == []
+
+
+def test_video_states_raises_the_api_error_reason(fake, client):
+    error = {"code": 403, "message": "No", "errors": [{"reason": "insufficientPermissions"}]}
+    fake.failures.append((403, {"error": error}))
+
+    with pytest.raises(YouTubeError) as raised:
+        client.video_states([VIDEO_ID])
+
+    assert (raised.value.status, raised.value.reason) == (403, "insufficientPermissions")

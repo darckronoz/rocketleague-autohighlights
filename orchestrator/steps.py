@@ -1,0 +1,49 @@
+"""The pipeline's steps: commands run from a job's folder, with their output streamed into the run's log."""
+
+import logging
+import subprocess
+from dataclasses import dataclass
+from pathlib import Path
+
+REPO_DIR = Path(__file__).resolve().parent.parent
+
+
+@dataclass(frozen=True)
+class Step:
+    """A command run from `folder`. `name` prefixes its output in the log."""
+
+    name: str
+    description: str
+    folder: Path
+    command: tuple[str, ...]
+
+
+def compose_step(name: str, description: str, job_folder: str, *args: str) -> Step:
+    """A `docker compose` command run from the job's folder with the repo's .env, as the jobs' READMEs run them, so
+    the `*_HOST_DIR` paths resolve the same way."""
+    return Step(name, description, REPO_DIR / job_folder, ("docker", "compose", "--env-file", "../.env", *args))
+
+
+def job_step(job: str, description: str) -> Step:
+    """One run of a Docker job, whose folder and compose service are both named `job`. Its image is rebuilt first, so
+    it runs the current code. A failed build still prints its error."""
+    # The job's output is a pipe, so without PYTHONUNBUFFERED its prints would only arrive when it ends.
+    return compose_step(job, description, job,
+                        "run", "--rm", "--build", "--quiet-build", "-T", "-e", "PYTHONUNBUFFERED=1", job)
+
+
+def run_step(step: Step, log: logging.Logger) -> int:
+    """Run the step, log each line it prints, stderr included, as `[name] line`, and return its exit code."""
+    log.info("%s.", step.description)
+    with subprocess.Popen(
+        step.command,
+        cwd=step.folder,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        encoding="utf-8",
+        errors="replace",
+    ) as process:
+        for line in process.stdout:
+            log.info("[%s] %s", step.name, line.rstrip())
+    return process.returncode

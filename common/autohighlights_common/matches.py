@@ -27,6 +27,23 @@ class MatchStatus(StrEnum):
     FAILED = "failed"
 
 
+class MatchFolder(StrEnum):
+    """A data folder the jobs save a match's files in. Each job knows where the folder is on its own machine."""
+
+    REPLAYS = "replays"
+    RENDERS = "renders"
+    EDITS = "edits"
+    THUMBNAILS = "thumbnails"
+
+
+@dataclass(frozen=True)
+class MatchFile:
+    """A file a job saved for a match, as stored in the `match_files` table: its folder and its name in it."""
+
+    folder: MatchFolder
+    name: str
+
+
 class JsonbEntry:
     """A dataclass stored as an object of a JSONB array. Keys missing from the stored object take the field default."""
 
@@ -184,6 +201,24 @@ class MatchRepository:
             "UPDATE matches SET status = %s, error = %s WHERE id = %s",
             (MatchStatus.FAILED.value, error, match_id),
         )
+
+    def add_files(self, match_id: int, folder: MatchFolder, names: Sequence[str]) -> None:
+        """Record files saved for the match in `folder`, so the cleaner deletes them. Files already recorded are kept."""
+        self._connection.execute(
+            """
+            INSERT INTO match_files (match_id, folder, name)
+            SELECT %s, %s, unnest(%s::text[])
+            ON CONFLICT DO NOTHING
+            """,
+            (match_id, folder.value, list(names)),
+        )
+
+    def files(self, match_id: int) -> list[MatchFile]:
+        rows = self._connection.execute(
+            "SELECT folder, name FROM match_files WHERE match_id = %s ORDER BY folder, name",
+            (match_id,),
+        ).fetchall()
+        return [MatchFile(MatchFolder(folder), name) for folder, name in rows]
 
     def video_titles(self) -> set[str]:
         """The titles given to the matches' videos so far."""

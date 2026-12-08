@@ -1,15 +1,17 @@
-"""Run the pipeline: start the DB and apply its migrations, clean the files of the uploaded and failed matches, ask
-about the matches waiting for the user, scrape new replays, take a batch of matches through each job, from download to
-upload, then clean again.
+"""Run the pipeline until the videos asked for are on YouTube: start the DB and apply its migrations, clean the files
+of the uploaded and failed matches, and ask about the matches waiting for the user. Then, batch after batch, finish the
+matches in progress, scrape new replays to fill the batch, take it through each job, from download to upload, and clean
+again.
 
 Runs with Windows Python on the PC that runs the jobs, so it can also start the renderer, which drives the game and OBS.
 """
 
+import argparse
 import logging
 import os
 import sys
 import time
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from datetime import date, timedelta
 from pathlib import Path
@@ -22,24 +24,28 @@ from autohighlights_common.matches import MatchRepository, MatchStatus
 
 from popups import ANSWER_TIMEOUT, Answer, Buttons
 from stages import (
+    FailureLimit,
     Run,
     Stage,
     StageResult,
+    UPLOADS,
     check_processing,
+    counted,
     describe_wait,
     log_summary,
     matches_count,
+    recount_unprocessed,
     run_or_stop,
     run_stage,
     waiting_in,
-    waiting_upload,
     with_db,
 )
-from steps import REPO_DIR, RunStopped, compose_step, job_step, renderer_step, run_steps
+from steps import REPO_DIR, RunStopped, Step, compose_step, job_step, renderer_step, run_steps
 
 ORCHESTRATOR_DIR = Path(__file__).resolve().parent
 ENV_FILE = REPO_DIR / ".env"
 DEFAULT_LOGS_DIR = "../data/logs"
+DEFAULT_VIDEO_COUNT = "5"
 DEFAULT_BATCH_SIZE = "5"
 LOG_FORMAT = "%(asctime)s %(message)s"
 LOG_DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
@@ -48,16 +54,17 @@ INTERRUPTED_EXIT_CODE = 130
 RUN_LOCK = "orchestrator"
 # The most matches waiting for the user that the question at the start of a run lists, so it fits on the screen.
 WAITING_LISTED = 10
+# The renderer failing this many matches points to the game, OBS or the renderer rather than to the matches.
+RENDER_FAILURES = FailureLimit(in_a_row=2, in_run=3)
 
 START = (
     compose_step("db", "Starting the DB", "db", "up", "--detach", "--wait", "db"),
     compose_step("migrate", "Applying the DB migrations", "db", "run", "--rm", "-T", "migrate"),
 )
-SCRAPE = job_step("scraper", "Scraping new replays")
-UPLOAD = Stage(job_step("uploader", "Uploading"), "Uploaded", waiting_upload)
+UPLOAD = Stage(job_step("uploader", "Uploading"), "Uploaded", UPLOADS)
 STAGES = (
     Stage(job_step("downloader", "Downloading"), "Downloaded", waiting_in(MatchStatus.READY)),
-    Stage(renderer_step("Rendering"), "Rendered", waiting_in(MatchStatus.DOWNLOADED)),
+    Stage(renderer_step("Rendering"), "Rendered", waiting_in(MatchStatus.DOWNLOADED), RENDER_FAILURES),
     Stage(job_step("editor", "Editing"), "Edited", waiting_in(MatchStatus.RENDERED)),
     Stage(job_step("metadata", "Making the thumbnail and title for"), "Thumbnail and title made",
           waiting_in(MatchStatus.EDITED, without_title=True)),
@@ -65,6 +72,19 @@ STAGES = (
 )
 PROCESSING_CHECK = job_step("uploader", "Checking which uploaded videos YouTube finished processing")
 CLEAN = job_step("cleaner", "Cleaning the files of the uploaded and failed matches")
+
+
+def scrape_step(count: int) -> Step:
+    """One run of the scraper that registers up to `count` new replays."""
+    return job_step("scraper", f"Scraping {counted(count, 'new replay')}", SCRAPE_COUNT=str(count))
+
+
+def video_count(argument: str | None) -> int:
+    """How many videos the run is to put on YouTube: the --videos argument if given, else VIDEO_COUNT, else 5. Raises
+    ValueError if it is not a whole number of 1 or more."""
+    if argument is not None:
+        return parse_count("--videos", argument)
+    return parse_count("VIDEO_COUNT", os.getenv("VIDEO_COUNT") or DEFAULT_VIDEO_COUNT)
 
 
 def log_file(folder: Path, day: date) -> Path:
@@ -92,10 +112,12 @@ def open_log(folder: Path, day: date) -> Iterator[logging.Logger]:
 
 
 def clean_up(run: Run) -> None:
-    """Mark uploaded the videos YouTube finished processing, unless uploads are paused, then delete the files of every
-    uploaded or failed match. Raises RunStopped if either step fails."""
+    """Mark uploaded the videos YouTube finished processing, unless uploads are paused, and stop counting those it
+    could not process. Then delete the files of every uploaded or failed match. Raises RunStopped if a step fails."""
     if not run.uploads_paused:
         check_processing(PROCESSING_CHECK, run)
+    if uploads := upload_result(run):
+        recount_unprocessed(uploads, run)
     run_or_stop(CLEAN, run)
 
 
@@ -127,43 +149,97 @@ def ask_about_waiting(run: Run) -> None:
         run.notices.append(f"{waiting_count} still waiting for you. The next run asks you again.")
 
 
-def scrape(run: Run) -> bool:
-    """Scrape new replays. If none is new, the user is told at the end of the run. Returns whether any match waits
-    for a stage, new or left by earlier runs."""
-    before = with_db(run.open_matches, lambda matches: matches.count())
-    result = run_or_stop(SCRAPE, run)
-    if with_db(run.open_matches, lambda matches: matches.count()) > before:
-        return True
-    run.notices.append(f"The scraper added no matches{result.reason()}")
-    if with_db(run.open_matches, lambda matches: any(stage.next_match(matches) is not None for stage in STAGES)):
-        return True
-    run.log.info("Nothing waits for any stage.")
-    return False
+def in_progress(matches: MatchRepository, stages: Sequence[Stage] = STAGES) -> int:
+    """How many matches wait for one of `stages`. For all of them, the default, these are the matches in progress.
+    A match waiting for the user, a failed one and one whose video YouTube has wait for no stage."""
+    return sum(stage.queue.count(matches) for stage in stages)
 
 
-def run_batch(batch_size: int, run: Run) -> None:
-    """Clean up what earlier runs left, ask about the matches waiting for the user, scrape new replays, take up to
-    `batch_size` matches through each stage, then clean up again. Each stage's result is added to the run's results
-    as it starts. If the scraper added no matches and none waits for a stage, the run ends right after it. Raises
-    RunStopped if the run can't go on."""
-    clean_up(run)
-    ask_about_waiting(run)
-    if not scrape(run):
-        return
-    for stage in STAGES:
-        result = StageResult(stage)
-        run.results.append(result)
+def upload_result(run: Run) -> StageResult | None:
+    """What the upload stage did so far in the run, once it started."""
+    return next((result for result in run.results if result.stage is UPLOAD), None)
+
+
+def videos_made(run: Run) -> int:
+    """How many videos the run put on YouTube, with their thumbnail, that YouTube didn't fail to process."""
+    uploads = upload_result(run)
+    return uploads.done if uploads else 0
+
+
+def fill_batch(size: int, run: Run) -> bool:
+    """Scrape the new replays it takes to have `size` matches in progress, unless the scraper ran out of new replays
+    earlier in the run. Returns whether any match waits for a stage."""
+    waiting = with_db(run.open_matches, in_progress)
+    wanted = size - waiting
+    if wanted <= 0 or run.no_more_replays:
+        return waiting > 0
+    result = run_or_stop(scrape_step(wanted), run)
+    added = with_db(run.open_matches, in_progress) - waiting
+    if added < wanted:
+        run.no_more_replays = f"no more new replays to scrape{result.reason()}"
+        run.log.warning("The scraper added %d of %s, so the run asks it for no more%s", added,
+                        counted(wanted, "new replay"), result.reason())
+    return waiting + added > 0
+
+
+def run_batch(size: int, run: Run) -> None:
+    """Take a batch of `size` matches through the stages. Each stage takes only what the batch still needs from it:
+    the matches already past it count, so the batch finishes the matches closest to YouTube. Each stage's result is
+    added to the run's results as it starts."""
+    for index, stage in enumerate(STAGES):
+        result = run.result(stage)
         if stage is UPLOAD and run.uploads_paused:
             run.log.info("Skipping the uploads: they are paused for this run.")
             continue
-        run_stage(stage, batch_size, result, run)
+        ahead = with_db(run.open_matches, lambda matches: in_progress(matches, STAGES[index + 1:]))
+        run_stage(stage, size - ahead, result, run)
+
+
+def why_no_more_batches(run: Run) -> str | None:
+    """Why the run starts no more batches, if a batch paused uploads or set a match aside for the user."""
+    if run.uploads_paused:
+        return "uploads are paused."
+    if any(result.waiting for result in run.results):
+        return "a match waits for you."
+    return None
+
+
+def run_batches(videos: int, batch_size: int, run: Run) -> None:
+    """Clean up what earlier runs left and ask about the matches waiting for the user. Then take batches of up to
+    `batch_size` matches through the stages, cleaning up after each, until `videos` videos are on YouTube. The matches
+    in progress count toward them and go first, and a later batch makes up for each match that failed.
+
+    The run makes fewer videos, and tells the user why at the end, if the scraper runs out of new replays, or once a
+    batch sets a match aside for the user or pauses uploads. Raises RunStopped if the run can't go on, and after the
+    clean-up of a batch in which the renderer failed too many matches."""
+    run.log.info("Putting %s on YouTube, in batches of up to %d.", counted(videos, "video"), batch_size)
     clean_up(run)
+    ask_about_waiting(run)
+    batch, short_because = 0, None
+    while short_because is None and (made := videos_made(run)) < videos:
+        batch += 1
+        run.log.info("Batch %d: %d of %s on YouTube so far.", batch, made, counted(videos, "video"))
+        size = min(batch_size, videos - made)
+        if not fill_batch(size, run):
+            run.log.info("Nothing waits for any stage.")
+            short_because = run.no_more_replays
+            break
+        run_batch(size, run)
+        clean_up(run)
+        if run.halted:
+            raise RunStopped(run.halted)
+        short_because = why_no_more_batches(run)
+    made = videos_made(run)
+    run.log.info("Videos on YouTube: %d of %d.", made, videos)
+    if made < videos:
+        run.notices.append(f"The run put {made} of {counted(videos, 'video')} on YouTube: {short_because}")
 
 
-def run_pipeline(run: Run) -> bool:
-    """Start the DB, then run a batch unless another run is in progress. Returns whether the run got through it all.
-    The run lock is released when it returns."""
+def run_pipeline(run: Run, videos_argument: str | None) -> bool:
+    """Start the DB, then run the batches unless another run is in progress. `videos_argument` is the --videos
+    argument, if given. Returns whether the run got through it all. The run lock is released when it returns."""
     try:
+        videos = video_count(videos_argument)
         batch_size = parse_count("BATCH_SIZE", os.getenv("BATCH_SIZE") or DEFAULT_BATCH_SIZE)
     except ValueError as error:
         return run_stopped(run, str(error))
@@ -173,7 +249,7 @@ def run_pipeline(run: Run) -> bool:
             if not matches.try_lock(RUN_LOCK):
                 run.log.info("Another orchestrator run is in progress, so this one leaves the jobs to it.")
                 return True
-            run_batch(batch_size, run)
+            run_batches(videos, batch_size, run)
     except RunStopped as error:
         return run_stopped(run, str(error))
     except psycopg.Error as error:
@@ -198,7 +274,18 @@ def tell_notices(run: Run, log_path: Path) -> None:
         run.log.warning("Could not show what needs you in a pop-up: %s", error)
 
 
+def parse_arguments() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Run the pipeline until the videos asked for are on YouTube.")
+    parser.add_argument(
+        "--videos", metavar="N",
+        help="how many videos to put on YouTube, counting the matches already in progress (default: VIDEO_COUNT in "
+             f".env, or {DEFAULT_VIDEO_COUNT})",
+    )
+    return parser.parse_args()
+
+
 def main() -> None:
+    arguments = parse_arguments()
     load_dotenv(ENV_FILE)
     # Player names are not all in the console's code page, such as when Task Scheduler redirects the output.
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -216,7 +303,7 @@ def main() -> None:
             run = Run(log)
             log.info("Run started.")
             try:
-                succeeded = run_pipeline(run)
+                succeeded = run_pipeline(run, arguments.videos)
             except KeyboardInterrupt:
                 log_summary(run)
                 log.error("Run interrupted.")

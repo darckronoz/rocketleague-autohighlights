@@ -15,11 +15,15 @@ from psycopg.types.json import Jsonb
 from autohighlights_common.jobs import require_env
 
 DEFAULT_PORT = 5432
-# The match a job takes next: the oldest in a status, optionally only one without a video title yet.
-NEXT_MATCH_QUERY = """
+# The matches waiting in a status, optionally only those without a video title yet.
+WAITING_IN = "status = %s AND (video_title IS NULL OR NOT %s)"
+# The edited matches with a title and description whose video or thumbnail YouTube doesn't have yet.
+WAITING_UPLOAD = "status = %s AND video_title IS NOT NULL AND video_description IS NOT NULL AND NOT thumbnail_set"
+# The match a job takes next: the oldest waiting in a status.
+NEXT_MATCH_QUERY = f"""
     SELECT id, ballchasing_id, download_url, pro_players, replay_players
     FROM matches
-    WHERE status = %s AND (video_title IS NULL OR NOT %s)
+    WHERE {WAITING_IN}
     ORDER BY created_at, id
     LIMIT 1
 """
@@ -198,10 +202,6 @@ class MatchRepository:
         ).fetchone()
         return row is not None
 
-    def count(self) -> int:
-        """How many matches are tracked, in any status."""
-        return self._connection.execute("SELECT count(*) FROM matches").fetchone()[0]
-
     @contextmanager
     def claim_next(self, status: MatchStatus, without_title: bool = False) -> Iterator[Match | None]:
         """Lock the oldest match in `status` for the duration of the block, or yield None if there is none. With
@@ -223,6 +223,12 @@ class MatchRepository:
         """The match `claim_next` would take, without locking it."""
         row = self._connection.execute(NEXT_MATCH_QUERY, (status.value, without_title)).fetchone()
         return _to_match(row) if row else None
+
+    def count_waiting(self, status: MatchStatus, without_title: bool = False) -> int:
+        """How many matches `claim_next` could take, locked or not."""
+        return self._connection.execute(
+            f"SELECT count(*) FROM matches WHERE {WAITING_IN}", (status.value, without_title),
+        ).fetchone()[0]
 
     def progress(self, match_id: int) -> MatchProgress:
         row = self._connection.execute(
@@ -314,16 +320,22 @@ class MatchRepository:
         """The oldest edited match with a title and description whose thumbnail is not set yet. Matches whose upload
         already started come first."""
         row = self._connection.execute(
-            """
+            f"""
             SELECT id, ballchasing_id, video_title, video_description, publish_at, upload_session_uri, youtube_video_id
             FROM matches
-            WHERE status = %s AND video_title IS NOT NULL AND video_description IS NOT NULL AND NOT thumbnail_set
+            WHERE {WAITING_UPLOAD}
             ORDER BY youtube_video_id IS NULL, upload_session_uri IS NULL, created_at, id
             LIMIT 1
             """,
             (MatchStatus.EDITED.value,),
         ).fetchone()
         return PendingUpload(*row) if row else None
+
+    def count_uploads(self) -> int:
+        """How many matches wait for the uploader, as `next_upload` takes them."""
+        return self._connection.execute(
+            f"SELECT count(*) FROM matches WHERE {WAITING_UPLOAD}", (MatchStatus.EDITED.value,),
+        ).fetchone()[0]
 
     def taken_slots(self, since: datetime) -> set[datetime]:
         """The publish times reserved at or after `since`."""

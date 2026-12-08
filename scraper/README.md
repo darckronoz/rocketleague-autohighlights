@@ -25,7 +25,7 @@ The exit code says what kind of error it was (see [common's exit codes](../commo
 
 ## Setup
 
-1. Fill in `BALLCHASING_API_TOKEN` and the `POSTGRES_*` variables in the `.env` file at the repo root (see `.env.example`). `SCRAPE_COUNT` sets how many new replays a run registers. It defaults to 5.
+1. Fill in `BALLCHASING_API_TOKEN` and the `POSTGRES_*` variables in the `.env` file at the repo root (see `.env.example`). `SCRAPE_COUNT` sets how many new replays a run registers. It defaults to 5. The orchestrator sets it for each of its runs.
 2. Start the DB (see `db/README.md`). The scraper joins its `autohighlights` network.
 
 ## Run
@@ -38,7 +38,7 @@ docker compose --env-file ../.env run --rm --build scraper
 
 The image installs the shared [`common`](../common/README.md) package.
 
-The [orchestrator](../orchestrator/README.md) runs it the same way, after making sure the DB is up and cleaning up what earlier runs left.
+The [orchestrator](../orchestrator/README.md) runs it the same way, after making sure the DB is up and cleaning up what earlier runs left. It sets `SCRAPE_COUNT` for each run to the new replays its batch needs, over the value in `.env`.
 
 ## Tests
 

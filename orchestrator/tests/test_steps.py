@@ -58,6 +58,14 @@ def test_job_step_runs_the_job_service_once_on_a_fresh_build_with_unbuffered_out
     )
 
 
+def test_job_step_sets_the_variables_given_for_this_run():
+    step = job_step("scraper", "Scraping 3 new replays", SCRAPE_COUNT="3")
+
+    assert step.command[4:] == (
+        "run", "--rm", "--build", "--quiet-build", "-T", "-e", "PYTHONUNBUFFERED=1", "-e", "SCRAPE_COUNT=3", "scraper",
+    )
+
+
 def test_renderer_step_runs_the_renderer_with_its_windows_python_unbuffered_in_utf8():
     step = renderer_step("Rendering")
 

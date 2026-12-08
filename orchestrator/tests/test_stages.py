@@ -6,8 +6,17 @@ from autohighlights_common.matches import MatchStatus
 
 from fakes import STAGE_OF, FakeJobs, FakeMatches, FakeUser, exits, fake_run, match, succeeds, takes_next
 from popups import Answer, Buttons
-from run_pipeline import PROCESSING_CHECK, SCRAPE
-from stages import MatchNote, Run, StageResult, check_processing, log_summary, run_job, run_stage
+from run_pipeline import PROCESSING_CHECK, scrape_step
+from stages import (
+    MatchNote,
+    Run,
+    StageResult,
+    check_processing,
+    log_summary,
+    recount_unprocessed,
+    run_job,
+    run_stage,
+)
 from steps import RunStopped, StepResult
 
 DOWNLOAD = STAGE_OF["downloader"]
@@ -37,6 +46,45 @@ def test_run_stage_takes_one_match_per_run_until_the_batch_is_done(log, caplog):
         f"Rendering match 2 of 2: {second.ballchasing_id}.",
         f"Rendered: {second.ballchasing_id}.",
     ]
+
+
+def test_run_stage_takes_up_to_its_limit_on_each_call_and_adds_to_what_the_stage_did_before(log, caplog):
+    matches = FakeMatches(*(match(MatchStatus.DOWNLOADED) for _ in range(4)))
+    jobs = FakeJobs(matches)
+    run = fake_run(log, jobs)
+    result = StageResult(RENDER)
+
+    run_stage(RENDER, 1, result, run)
+    run_stage(RENDER, 2, result, run)
+
+    first, second, third, fourth = matches.rows.values()
+    assert jobs.calls == ["renderer"] * 3
+    assert matches.statuses() == [MatchStatus.RENDERED] * 3 + [MatchStatus.DOWNLOADED]
+    assert result.done_ids == [1, 2, 3]
+    assert [message for message in caplog.messages if message.startswith("Rendering")] == [
+        f"Rendering match 1 of 1: {first.ballchasing_id}.",
+        f"Rendering match 1 of 2: {second.ballchasing_id}.",
+        f"Rendering match 2 of 2: {third.ballchasing_id}.",
+    ]
+
+
+@pytest.mark.parametrize("limit", [0, -2])
+def test_run_stage_runs_nothing_without_a_positive_limit(log, limit):
+    jobs = FakeJobs(FakeMatches(match(MatchStatus.READY)))
+
+    assert stage_result(DOWNLOAD, limit, jobs, log).done == 0
+    assert jobs.calls == []
+
+
+def test_run_result_adds_each_stage_once_in_the_order_they_start(log):
+    run = fake_run(log, FakeJobs(FakeMatches()))
+
+    render = run.result(RENDER)
+    download = run.result(DOWNLOAD)
+
+    assert run.result(RENDER) is render
+    assert run.results == [render, download]
+    assert (render.stage, download.stage) == (RENDER, DOWNLOAD)
 
 
 def test_run_stage_ends_when_no_match_is_left(log):
@@ -85,6 +133,76 @@ def test_run_stage_renders_the_same_match_again_after_a_failed_attempt_without_c
     assert matches.statuses() == [MatchStatus.RENDERED, MatchStatus.DOWNLOADED]
     assert result.done == 1
     assert f"Trying {first.ballchasing_id} again: its render attempt 1 failed." in caplog.messages
+
+
+CORRUPTED = "Render rejected: Rocket League reports the replay file as corrupted."
+RENDER_REJECTED = takes_next("renderer", exit_code=1, status=MatchStatus.FAILED, error=CORRUPTED)
+SEE_ERRORS = "Something other than the matches may be at fault: see each one's error in the summary."
+
+
+def test_run_stage_ends_the_render_stage_once_the_renderer_failed_2_matches_in_a_row(log, caplog):
+    matches = FakeMatches(*(match(MatchStatus.DOWNLOADED) for _ in range(3)))
+    jobs = FakeJobs(matches, renderer=[RENDER_REJECTED, RENDER_REJECTED])
+    run = fake_run(log, jobs)
+    result = StageResult(RENDER)
+
+    run_stage(RENDER, 5, result, run)
+
+    halted = f"the renderer failed 2 matches in a row. {SEE_ERRORS}"
+    assert jobs.calls == ["renderer", "renderer"]
+    assert matches.statuses() == [MatchStatus.FAILED, MatchStatus.FAILED, MatchStatus.DOWNLOADED]
+    assert run.halted == halted
+    assert caplog.messages[-1] == f"The renderer stage ends here, and the run stops once the batch is done: {halted}"
+
+
+def test_run_stage_ends_the_render_stage_once_the_renderer_failed_3_matches_in_the_run(log):
+    matches = FakeMatches(*(match(MatchStatus.DOWNLOADED) for _ in range(6)))
+    renders = [RENDER_REJECTED, succeeds("renderer"), RENDER_REJECTED, succeeds("renderer"), RENDER_REJECTED]
+    run = fake_run(log, FakeJobs(matches, renderer=renders))
+
+    run_stage(RENDER, 10, StageResult(RENDER), run)
+
+    assert matches.statuses()[-1] == MatchStatus.DOWNLOADED
+    assert run.halted == f"the renderer failed 3 matches in this run. {SEE_ERRORS}"
+
+
+def test_run_stage_counts_the_failures_in_a_row_across_its_calls_and_a_match_done_starts_them_over(log):
+    matches = FakeMatches(*(match(MatchStatus.DOWNLOADED) for _ in range(4)))
+    renders = [RENDER_REJECTED, succeeds("renderer"), RENDER_REJECTED, RENDER_REJECTED]
+    run = fake_run(log, FakeJobs(matches, renderer=renders))
+    result = StageResult(RENDER)
+
+    run_stage(RENDER, 2, result, run)
+    assert (result.failed_in_a_row, run.halted) == (0, None)
+
+    run_stage(RENDER, 1, result, run)
+    assert (result.failed_in_a_row, run.halted) == (1, None)
+
+    run_stage(RENDER, 1, result, run)
+    assert run.halted == f"the renderer failed 2 matches in a row. {SEE_ERRORS}"
+
+
+def test_run_stage_does_not_count_the_render_attempts_the_renderer_tries_again(log):
+    matches = FakeMatches(*(match(MatchStatus.DOWNLOADED) for _ in range(3)))
+    attempts = [takes_next("renderer", exit_code=1, render_attempts=attempt) for attempt in (1, 2)]
+    jobs = FakeJobs(matches, renderer=[*attempts, RENDER_REJECTED, RENDER_REJECTED])
+    run = fake_run(log, jobs)
+
+    run_stage(RENDER, 5, StageResult(RENDER), run)
+
+    assert jobs.calls == ["renderer"] * 4
+    assert run.halted == f"the renderer failed 2 matches in a row. {SEE_ERRORS}"
+
+
+def test_run_stage_goes_on_failing_matches_in_a_stage_without_a_failure_limit(log):
+    matches = FakeMatches(*(match(MatchStatus.READY) for _ in range(4)))
+    gone = takes_next("downloader", exit_code=1, status=MatchStatus.FAILED, error="The replay is gone.")
+    run = fake_run(log, FakeJobs(matches, downloader=[gone] * 4))
+
+    run_stage(DOWNLOAD, 5, StageResult(DOWNLOAD), run)
+
+    assert matches.statuses() == [MatchStatus.FAILED] * 4
+    assert run.halted is None
 
 
 @pytest.mark.parametrize("exit_code", [1, 0])
@@ -271,7 +389,7 @@ def test_run_job_runs_a_job_again_after_a_temporary_failure(log):
     jobs = FakeJobs(FakeMatches(), scraper=[exits(JobExit.TEMPORARY), exits(0, "Registered: 5 new replays.")])
     waits = []
 
-    result = run_job(SCRAPE, fake_run(log, jobs, waits))
+    result = run_job(scrape_step(5), fake_run(log, jobs, waits))
 
     assert result == StepResult(0, "Registered: 5 new replays.")
     assert jobs.calls == ["scraper", "scraper"]
@@ -281,7 +399,7 @@ def test_run_job_runs_a_job_again_after_a_temporary_failure(log):
 def test_run_job_returns_any_other_failure_without_trying_again(log):
     jobs = FakeJobs(FakeMatches(), scraper=[exits(JobExit.SETUP, "Check the token.")])
 
-    assert run_job(SCRAPE, fake_run(log, jobs)) == StepResult(78, "Check the token.")
+    assert run_job(scrape_step(5), fake_run(log, jobs)) == StepResult(78, "Check the token.")
     assert jobs.calls == ["scraper"]
 
 
@@ -356,6 +474,35 @@ def test_check_processing_goes_on_when_the_uploader_failed_a_video_that_youtube_
     assert matches.statuses() == [MatchStatus.FAILED]
 
 
+REJECTED = "YouTube reports the video as rejected (duplicate)"
+
+
+def test_recount_unprocessed_moves_each_video_youtube_could_not_process_to_the_failed_matches(log, caplog):
+    matches = FakeMatches(
+        match(MatchStatus.EDITED, titled=True, thumbnail_set=True),
+        match(MatchStatus.FAILED, titled=True, thumbnail_set=True, error=REJECTED),
+        match(MatchStatus.UPLOADED, titled=True, thumbnail_set=True),
+    )
+    uploads = StageResult(UPLOAD, [1, 2, 3])
+
+    recount_unprocessed(uploads, fake_run(log, FakeJobs(matches)))
+
+    rejected = matches.rows[2].ballchasing_id
+    assert uploads.done_ids == [1, 3]
+    assert uploads.failed == [MatchNote(rejected, "uploader", REJECTED)]
+    assert caplog.messages == [f"Failed: {rejected}: {REJECTED}. Another video takes its place."]
+
+
+def test_recount_unprocessed_changes_nothing_when_youtube_failed_no_video(log, caplog):
+    matches = FakeMatches(match(MatchStatus.UPLOADED, titled=True, thumbnail_set=True))
+    uploads = StageResult(UPLOAD, [1])
+
+    recount_unprocessed(uploads, fake_run(log, FakeJobs(matches)))
+
+    assert (uploads.done_ids, uploads.failed) == ([1], [])
+    assert caplog.messages == []
+
+
 THUMBNAIL_REFUSED = "YouTube refused the thumbnail 3 times, so the video goes public with one YouTube picks."
 
 
@@ -383,7 +530,7 @@ def summary(log, *results: StageResult, uploads_paused: str | None = None) -> No
 
 def test_log_summary_lists_each_stage_then_each_failed_match(log, caplog):
     failed = match(MatchStatus.FAILED)
-    download, render = StageResult(DOWNLOAD, done=2), StageResult(RENDER, done=1)
+    download, render = StageResult(DOWNLOAD, [1, 2]), StageResult(RENDER, [1])
     render.failed.append(MatchNote(failed.ballchasing_id, "renderer", "Render rejected: no pro in the replay."))
 
     summary(log, download, render)
@@ -398,7 +545,7 @@ def test_log_summary_lists_each_stage_then_each_failed_match(log, caplog):
 
 def test_log_summary_lists_the_matches_waiting_for_the_user_the_warnings_and_why_uploads_were_paused(log, caplog):
     waiting, warned = match(MatchStatus.WAITING_FOR_USER), match(MatchStatus.EDITED)
-    render, upload = StageResult(RENDER, done=1), StageResult(UPLOAD, done=1)
+    render, upload = StageResult(RENDER, [1]), StageResult(UPLOAD, [2])
     render.waiting.append(MatchNote(waiting.ballchasing_id, "renderer", LOST_FOCUS))
     upload.warned.append(MatchNote(warned.ballchasing_id, "uploader", THUMBNAIL_REFUSED))
 

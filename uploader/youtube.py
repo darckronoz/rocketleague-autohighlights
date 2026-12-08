@@ -14,7 +14,8 @@ from pathlib import Path
 from typing import BinaryIO, Self
 
 import requests
-from google.auth.transport.requests import AuthorizedSession
+from google.auth.exceptions import RefreshError
+from google.auth.transport.requests import AuthorizedSession, Request
 from google.oauth2.credentials import Credentials
 
 # videos.insert and thumbnails.set need the upload scope, and videos.list the read-only one. Nothing else on the
@@ -114,6 +115,20 @@ def authorized_session(client_id: str, client_secret: str, refresh_token: str) -
         scopes=list(SCOPES),
     )
     return AuthorizedSession(credentials)
+
+
+def check_sign_in(session: AuthorizedSession) -> None:
+    """Get a new access token with the session's refresh token, which uses no API quota, and make sure the sign-in
+    grants every scope the uploader needs. Raises RefreshError if Google refuses the sign-in or a scope is missing,
+    and TransportError if Google can't be reached."""
+    credentials = session.credentials
+    credentials.refresh(Request())
+    # Google lists the scopes it granted with the new token, if it lists any. google-auth only logs a warning when one
+    # is missing.
+    granted = credentials.granted_scopes or SCOPES
+    missing = [scope for scope in SCOPES if scope not in granted]
+    if missing:
+        raise RefreshError(f"The sign-in lacks the scope {', '.join(missing)}")
 
 
 def video_resource(title: str, description: str, publish_at: datetime) -> dict:

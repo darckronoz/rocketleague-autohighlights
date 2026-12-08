@@ -12,7 +12,14 @@ from typing import NoReturn
 import requests
 from google.auth.exceptions import RefreshError, TransportError
 
-from autohighlights_common.jobs import JobExit, exit_job, exit_on_error, is_temporary_http_status, require_env
+from autohighlights_common.jobs import (
+    JobExit,
+    exit_job,
+    exit_on_error,
+    is_temporary_http_status,
+    parse_job_arguments,
+    require_env,
+)
 from autohighlights_common.matches import MatchRepository, MatchStatus, PendingUpload
 
 from schedule import Schedule
@@ -22,6 +29,7 @@ from youtube import (
     YouTube,
     YouTubeError,
     authorized_session,
+    check_sign_in,
     video_resource,
 )
 
@@ -214,12 +222,20 @@ def upload_next(matches: MatchRepository, youtube: YouTube, schedule: Schedule, 
 
 
 def main() -> None:
+    check = parse_job_arguments(__doc__).check
     edits_dir = Path(require_env("EDITS_DIR"))
     thumbnails_dir = Path(require_env("THUMBNAILS_DIR"))
     schedule = load_schedule()
-    youtube = YouTube(authorized_session(
+    session = authorized_session(
         require_env("YOUTUBE_CLIENT_ID"), require_env("YOUTUBE_CLIENT_SECRET"), require_env("YOUTUBE_REFRESH_TOKEN"),
-    ))
+    )
+    if check:
+        with exit_on_error(), exit_on_youtube_error():
+            MatchRepository.check_connection()
+            check_sign_in(session)
+        print("Ready:    the DB and the YouTube sign-in accept the settings, and the upload schedule is valid.")
+        return
+    youtube = YouTube(session)
 
     with exit_on_error(), exit_on_youtube_error(), MatchRepository.from_env() as matches:
         if not matches.try_lock(JOB_LOCK):

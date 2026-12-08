@@ -81,6 +81,16 @@ The image installs `google-auth`, `google-auth-oauthlib` (for `authorize.py`) an
 
 The [orchestrator](../orchestrator/README.md) runs it the same way, once per match of its batch. It also runs it at the start and at the end of each run when videos wait on YouTube's processing and none waits to be uploaded, so it marks `uploaded` the ones YouTube has finished and the cleaner can delete their files.
 
+## Check
+
+To check the setup without uploading anything, from the `uploader` folder:
+
+```bash
+docker compose --env-file ../.env run --rm --build uploader python upload_video.py --check
+```
+
+It reads the upload schedule (`UPLOAD_TIMEZONE`, `UPLOAD_SLOTS`, `UPLOAD_MIN_LEAD_MINUTES`), connects to the DB, and signs in to YouTube: it gets a new access token with `YOUTUBE_REFRESH_TOKEN`, which uses none of the API quota, and makes sure the sign-in grants both `youtube.upload` and `youtube.readonly`. Then it prints `Ready:`. A problem ends it with the message and the [exit code](../common/README.md#exit-codes) a run would give, such as `YouTube sign-in failed` (see [Failures](#failures)). The orchestrator runs this check before each run.
+
 ## Tests
 
 The tests check the publish slots and run the YouTube client against a fake YouTube server that follows the resumable upload protocol and answers `videos.list`. They need no Google account. From the `uploader` folder:

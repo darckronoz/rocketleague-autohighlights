@@ -3,11 +3,12 @@ from datetime import date
 
 import pytest
 
+from autohighlights_common.jobs import JobExit
 from autohighlights_common.matches import MatchStatus
 
 from fakes import FakeJobs, FakeMatches, FakeUser, exits, fake_run, match, scrapes
 from popups import Answer, Buttons
-from run_pipeline import STAGES, WAITING_LISTED, ask_about_waiting, log_file, open_log, run_batch
+from run_pipeline import STAGES, UPLOAD, WAITING_LISTED, ask_about_waiting, log_file, open_log, run_batch
 from steps import RunStopped, StepResult
 
 DAY = date(2026, 12, 5)
@@ -238,3 +239,31 @@ def test_run_batch_ends_after_the_scraper_when_it_added_nothing_and_nothing_wait
     assert run.results == []
     assert run.notices == [f"The scraper added no matches: {NO_NEW_REPLAYS}"]
     assert caplog.messages[-1] == "Nothing waits for any stage."
+
+
+QUOTA = "YouTube API error: 403 quotaExceeded: Quota exceeded."
+
+
+def test_run_batch_skips_the_uploads_but_still_cleans_when_youtube_takes_no_more_from_the_start(log, caplog):
+    matches = FakeMatches(match(MatchStatus.EDITED, titled=True, thumbnail_set=True), match(MatchStatus.RENDERED))
+    jobs = FakeJobs(matches, uploader=[exits(JobExit.YOUTUBE_LIMIT, QUOTA)])
+    run = fake_run(log, jobs)
+
+    run_batch(5, run)
+
+    assert jobs.calls == ["uploader", "cleaner", "scraper", "editor", "metadata", "cleaner"]
+    assert matches.rows[2].status == MatchStatus.EDITED and matches.rows[2].titled
+    assert run.uploads_paused == QUOTA
+    assert run.results[-1].stage is UPLOAD and run.results[-1].done == 0
+    assert "Skipping the uploads: they are paused for this run." in caplog.messages
+
+
+def test_run_batch_skips_the_last_youtube_check_but_still_cleans_when_youtube_takes_no_more_uploads(log):
+    matches = FakeMatches(match(MatchStatus.EDITED, titled=True))
+    jobs = FakeJobs(matches, uploader=[exits(JobExit.YOUTUBE_LIMIT, QUOTA)])
+    run = fake_run(log, jobs)
+
+    run_batch(5, run)
+
+    assert jobs.calls == ["cleaner", "scraper", "uploader", "cleaner"]
+    assert run.uploads_paused == QUOTA

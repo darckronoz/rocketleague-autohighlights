@@ -75,6 +75,15 @@ class Run:
     results: list[StageResult] = field(default_factory=list)
     # What the user needs to know once the run ends, for the pop-up at the end.
     notices: list[str] = field(default_factory=list)
+    # Why YouTube takes no more uploads for now, once it says so. Then the run uploads nothing more.
+    uploads_paused: str | None = None
+
+    def pause_uploads(self, result: StepResult) -> None:
+        """Stop uploading for the rest of the run, as YouTube refused more for now as `result` says."""
+        self.uploads_paused = result.last_line or "YouTube refused more uploads for now."
+        self.log.warning("Uploads paused for this run: %s The videos stay edited, and the next run uploads them.",
+                         self.uploads_paused)
+        self.notices.append(f"Uploads paused: {self.uploads_paused} The next run uploads the videos left.")
 
 
 def waiting_in(status: MatchStatus, without_title: bool = False) -> NextMatch:
@@ -147,8 +156,9 @@ def run_stage(stage: Stage, batch_size: int, result: StageResult, run: Run) -> N
 
     A run that leaves its match as it was and exits with JobExit.TEMPORARY is tried again after a wait, until the
     retries are used up. One that exits with JobExit.NEEDS_USER asks the user what to do: try again, or set the match
-    aside until they can fix it, which ends the stage. Any other such run raises RunStopped: then the fault is the
-    setup's, not the match's, and the next match would fail too.
+    aside until they can fix it, which ends the stage. One that exits with JobExit.YOUTUBE_LIMIT pauses uploads for
+    the run, which ends the stage. Any other such run raises RunStopped: then the fault is the setup's, not the
+    match's, and the next match would fail too.
 
     Updates `result` as it goes, so a run that stops still reports what the stage did.
     """
@@ -172,6 +182,9 @@ def run_stage(stage: Stage, batch_size: int, result: StageResult, run: Run) -> N
             retry = 0
             if not _user_fixed(stage, match_id, after, outcome, result, run):
                 break
+        elif outcome.exit_code == JobExit.YOUTUBE_LIMIT:
+            run.pause_uploads(outcome)
+            break
         else:
             raise RunStopped(f"{stage.step.name} exited with code {outcome.exit_code} and match "
                              f"{after.ballchasing_id} is still {after.status}{outcome.reason()}")
@@ -232,9 +245,9 @@ def check_processing(uploader: Step, run: Run) -> None:
     """If videos wait on YouTube's processing and none waits to be uploaded, run the uploader once more. It marks
     uploaded the videos YouTube finished processing, so the cleaner deletes their files, and has nothing to upload.
 
-    A temporary failure is tried again after a wait. Raises RunStopped if it fails otherwise and none of those videos
-    changed. It also fails when YouTube could not process a video, which it marks failed: that is the video's fault,
-    and the run goes on.
+    A temporary failure is tried again after a wait, and a YouTube limit pauses uploads for the run. Raises
+    RunStopped if it fails otherwise and none of those videos changed. It also fails when YouTube could not process a
+    video, which it marks failed: that is the video's fault, and the run goes on.
     """
     def processing(matches: MatchRepository) -> int:
         return 0 if matches.next_upload() else len(matches.processing_uploads())
@@ -243,7 +256,9 @@ def check_processing(uploader: Step, run: Run) -> None:
     if not before:
         return
     result = run_job(uploader, run)
-    if result.exit_code != 0 and with_db(run.open_matches, processing) == before:
+    if result.exit_code == JobExit.YOUTUBE_LIMIT:
+        run.pause_uploads(result)
+    elif result.exit_code != 0 and with_db(run.open_matches, processing) == before:
         raise stopped(uploader, result)
 
 

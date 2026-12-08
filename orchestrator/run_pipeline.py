@@ -53,13 +53,14 @@ START = (
     compose_step("migrate", "Applying the DB migrations", "db", "run", "--rm", "-T", "migrate"),
 )
 SCRAPE = job_step("scraper", "Scraping new replays")
+UPLOAD = Stage(job_step("uploader", "Uploading"), "Uploaded", waiting_upload)
 STAGES = (
     Stage(job_step("downloader", "Downloading"), "Downloaded", waiting_in(MatchStatus.READY)),
     Stage(renderer_step("Rendering"), "Rendered", waiting_in(MatchStatus.DOWNLOADED)),
     Stage(job_step("editor", "Editing"), "Edited", waiting_in(MatchStatus.RENDERED)),
     Stage(job_step("metadata", "Making the thumbnail and title for"), "Thumbnail and title made",
           waiting_in(MatchStatus.EDITED, without_title=True)),
-    Stage(job_step("uploader", "Uploading"), "Uploaded", waiting_upload),
+    UPLOAD,
 )
 PROCESSING_CHECK = job_step("uploader", "Checking which uploaded videos YouTube finished processing")
 CLEAN = job_step("cleaner", "Cleaning the files of the uploaded matches")
@@ -90,9 +91,10 @@ def open_log(folder: Path, day: date) -> Iterator[logging.Logger]:
 
 
 def clean_up(run: Run) -> None:
-    """Mark uploaded the videos YouTube finished processing, then delete the files of every uploaded or failed match.
-    Raises RunStopped if either step fails."""
-    check_processing(PROCESSING_CHECK, run)
+    """Mark uploaded the videos YouTube finished processing, unless uploads are paused, then delete the files of every
+    uploaded or failed match. Raises RunStopped if either step fails."""
+    if not run.uploads_paused:
+        check_processing(PROCESSING_CHECK, run)
     run_or_stop(CLEAN, run)
 
 
@@ -150,6 +152,9 @@ def run_batch(batch_size: int, run: Run) -> None:
     for stage in STAGES:
         result = StageResult(stage)
         run.results.append(result)
+        if stage is UPLOAD and run.uploads_paused:
+            run.log.info("Skipping the uploads: they are paused for this run.")
+            continue
         run_stage(stage, batch_size, result, run)
     clean_up(run)
 

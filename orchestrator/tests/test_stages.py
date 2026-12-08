@@ -247,6 +247,26 @@ def test_run_stage_stops_the_run_when_the_user_cancels(log):
     assert matches.statuses() == [MatchStatus.DOWNLOADED]
 
 
+QUOTA = "YouTube API error: 403 quotaExceeded: Quota exceeded. The project's daily API quota resets at midnight."
+
+
+def test_run_stage_pauses_uploads_and_ends_when_youtube_takes_no_more(log, caplog):
+    matches = FakeMatches(match(MatchStatus.EDITED, titled=True), match(MatchStatus.EDITED, titled=True))
+    jobs = FakeJobs(matches, uploader=[succeeds("uploader"), exits(JobExit.YOUTUBE_LIMIT, QUOTA)])
+    run = fake_run(log, jobs)
+    result = StageResult(UPLOAD)
+
+    run_stage(UPLOAD, 5, result, run)
+
+    assert jobs.calls == ["uploader", "uploader"]
+    assert [row.thumbnail_set for row in matches.rows.values()] == [True, False]
+    assert result.done == 1
+    assert run.uploads_paused == QUOTA
+    assert run.notices == [f"Uploads paused: {QUOTA} The next run uploads the videos left."]
+    assert f"Uploads paused for this run: {QUOTA} The videos stay edited, and the next run uploads them." in (
+        caplog.messages)
+
+
 def test_run_job_runs_a_job_again_after_a_temporary_failure(log):
     jobs = FakeJobs(FakeMatches(), scraper=[exits(JobExit.TEMPORARY), exits(0, "Registered: 5 new replays.")])
     waits = []
@@ -313,6 +333,15 @@ def test_check_processing_tries_again_after_a_temporary_failure(log):
 
     assert jobs.calls == ["uploader", "uploader"]
     assert waits == [30]
+
+
+def test_check_processing_pauses_uploads_when_youtube_takes_no_more(log):
+    matches = FakeMatches(match(MatchStatus.EDITED, titled=True, thumbnail_set=True))
+    run = fake_run(log, FakeJobs(matches, uploader=[exits(JobExit.YOUTUBE_LIMIT, QUOTA)]))
+
+    check_processing(PROCESSING_CHECK, run)
+
+    assert run.uploads_paused == QUOTA
 
 
 def test_check_processing_goes_on_when_the_uploader_failed_a_video_that_youtube_could_not_process(log):

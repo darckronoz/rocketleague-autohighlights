@@ -37,9 +37,16 @@ An upload costs 1 unit of the project's upload quota (100 a day), setting the th
 ## Failures
 
 - **YouTube refuses the title or description** (`invalidTitle`, `invalidDescription`): the match is set to `failed`, with the reason in its `error` column, and its slot is freed. The job exits with code 1. The DB already rejects titles over 100 characters, descriptions over 5000 bytes and `<` or `>` in either.
-- **Any other YouTube error** (quota or channel upload limit reached, no permission, thumbnail refused), **a sign-in, network or disk error, or the video or its thumbnail is missing**: nothing is written to the DB, and the job exits with code 1 with the reason. The next run takes the same match and continues where this one stopped:
+- **YouTube refuses the thumbnail image** (`invalidImage`): it tries twice more, 5 s apart. If YouTube still refuses it, the video goes public at its slot with a thumbnail YouTube picks. The reason goes in the match's `warning` column, and the job carries on as if the thumbnail were set.
+- **YouTube no longer has the video when the thumbnail is set** (`videoNotFound`): the match is set to `failed` and its slot is freed. The job exits with code 1.
+- **Any other error**: nothing about it is written to the DB. The next run takes the same match and continues where this one stopped:
   - before the video is complete, it resumes the saved upload session;
   - once YouTube has the video, it only sets the thumbnail.
+
+  The exit code says what kind of error it was (see [common's exit codes](../common/README.md#exit-codes)):
+  - **75** (temporary): the network, a timeout, HTTP 429 or 5xx, a rate limit (`rateLimitExceeded`), an upload that did not finish after its retries, an expired upload session. The [orchestrator](../orchestrator/README.md) runs it again after a wait.
+  - **76** (YouTube limit): `quotaExceeded`, `uploadLimitExceeded` or `uploadRateLimitExceeded`. Nothing more goes up until the limit resets: the orchestrator stops uploading for the rest of its run.
+  - **78** (setup): the sign-in failed, no permission (`forbidden`, `insufficientPermissions`) or any other YouTube error; the video or its thumbnail is missing; a missing or invalid setting; a disk or DB error.
 - **YouTube can't process the video** (it reports it `failed` or `rejected`, or it was deleted from the channel): the match is set to `failed` with YouTube's reason, such as `rejected (duplicate)`, in `error`, and its slot is freed. The cleaner leaves a failed match's files alone, so you can check them. To upload it again, set it back to `edited` with `youtube_video_id` cleared and `thumbnail_set` false.
 - **The job is killed mid-upload**: the next run asks YouTube how much of the video arrived and sends the rest. If the session expired or its publish time has passed, it starts a new upload with a new slot. YouTube only creates a video when an upload completes, so the unfinished one leaves nothing behind.
 - **`YouTube sign-in failed`** or **`insufficientPermissions`**: the refresh token expired, was revoked or lacks the `youtube.readonly` scope (tokens made before the processing check only have `youtube.upload`). Run `authorize.py` again (see Setup). Tokens expire after 7 days while the consent screen is in **Testing**, and after 6 months without use.

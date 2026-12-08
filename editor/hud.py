@@ -40,6 +40,8 @@ def read_boost_timeline(path: Path, players: Sequence[MatchPlayer], video_second
     except FileNotFoundError:
         raise EditFailed(f"{path.name} not found: the match was rendered before the renderer saved boost, which the HUD "
                          f"needs. {RENDER_AGAIN}") from None
+    except (UnicodeDecodeError, csv.Error) as error:
+        raise EditFailed(f"{path.name} is not a UTF-8 CSV file: {error}. {RENDER_AGAIN}") from None
     if len(rows) < 2:
         raise EditFailed(f"{path.name} has no boost samples. {RENDER_AGAIN}")
     header, *samples = rows

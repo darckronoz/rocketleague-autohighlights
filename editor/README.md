@@ -34,9 +34,11 @@ The renderer saves every player's boost, about 240 times a second, in `<ballchas
 ## Failures
 
 - **The match has no `replay_players`**: it was rendered before the renderer stored them. The match is set to `failed`, and the job exits with code 1. To edit it, set it back to `downloaded` so it is rendered again.
-- **The boost timeline is missing, or is not for the match's players**: it was rendered before the renderer saved boost. The match is set to `failed`, as above.
-- **ffmpeg cannot read or write the video**: the match is set to `failed`, with the end of ffmpeg's output in its `error` column, and the job exits with code 1. That match is not tried again.
-- **The rendered video is missing, there is less free space than the rendered video takes, headless Chromium fails, or a disk or DB error**: nothing is written to the DB, so the match stays `rendered` for the next run. The job exits with code 1.
+- **The boost timeline is missing, is not a UTF-8 CSV file, or is not for the match's players**: it was rendered before the renderer saved boost, or the file is broken. The match is set to `failed`, as above.
+- **ffmpeg or ffprobe cannot read or write the video**: the match is set to `failed`, with the end of ffmpeg's output in its `error` column, and the job exits with code 1. That match is not tried again.
+- **Anything else**: nothing is written to the DB, so the match stays `rendered`. The exit code says what kind of error it was (see [common's exit codes](../common/README.md#exit-codes)):
+  - **75** (temporary): headless Chromium fails, or ffmpeg was stopped by a signal, such as when memory runs out. The [orchestrator](../orchestrator/README.md) tries again after a wait.
+  - **78** (setup): the rendered video is missing; there is less free space than the rendered video takes; the disk fills up while ffmpeg writes; a missing setting; a disk or DB error.
 - **The job is killed mid-edit**: the DB rolls the claim back, so the match stays `rendered`. The next run of that match clears its leftover work folder.
 
 ## Setup

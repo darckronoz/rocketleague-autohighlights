@@ -11,9 +11,9 @@ from pathlib import Path
 
 from playwright.sync_api import Error as BrowserError
 
-from autohighlights_common.jobs import exit_on_error, require_env
+from autohighlights_common.jobs import JobExit, exit_job, exit_on_error, require_env
 from autohighlights_common.matches import Match, MatchFolder, MatchRepository, MatchStatus
-from autohighlights_common.media import MediaError, VideoInfo, probe
+from autohighlights_common.media import MediaError, VideoInfo, exit_unless_match_fault, probe
 
 from hud import BOOST_SUFFIX, hud_stream, read_boost_timeline
 from media import EditFailed, add_overlays
@@ -33,17 +33,19 @@ class Edit:
 
 @contextmanager
 def exit_on_browser_error() -> Iterator[None]:
-    """Headless Chromium failing is a setup fault, not the match's: nothing is written to the DB."""
+    """Headless Chromium failing is not the match's fault: nothing is written to the DB, and it may work if tried
+    again."""
     try:
         yield
     except BrowserError as error:
-        sys.exit(f"Headless Chromium could not draw the overlays: {error}")
+        exit_job(JobExit.TEMPORARY, f"Headless Chromium could not draw the overlays: {error}")
 
 
 def check_free_space(folder: Path, needed: int) -> None:
     free = shutil.disk_usage(folder).free
     if free < needed:
-        sys.exit(f"Only {free / 1024**3:.1f} GB free in {folder}. Editing this match needs {needed / 1024**3:.1f} GB.")
+        exit_job(JobExit.SETUP, f"Only {free / 1024**3:.1f} GB free in {folder}. "
+                                f"Editing this match needs {needed / 1024**3:.1f} GB.")
 
 
 def edit(match: Match, source: Path, boost: Path, edits_dir: Path, work_dir: Path) -> Edit:
@@ -79,8 +81,8 @@ def main() -> None:
             source = renders_dir / f"{match.ballchasing_id}{VIDEO_SUFFIX}"
             boost = renders_dir / f"{match.ballchasing_id}{BOOST_SUFFIX}"
             if not source.is_file():
-                sys.exit(f"Rendered video not found: {source}. Check RENDERS_HOST_DIR, "
-                         f"or set match {match.id} back to 'downloaded' to render it again.")
+                exit_job(JobExit.SETUP, f"Rendered video not found: {source}. Check RENDERS_HOST_DIR, "
+                                        f"or set match {match.id} back to 'downloaded' to render it again.")
             # Cleared first: a killed run leaves its work files, and the match is claimed again on the next run.
             work_dir = edits_dir / PARTIAL_DIR_NAME / str(match.ballchasing_id)
             shutil.rmtree(work_dir, ignore_errors=True)
@@ -90,6 +92,8 @@ def main() -> None:
             try:
                 result = edit(match, source, boost, edits_dir, work_dir)
             except (EditFailed, MediaError) as error:
+                if isinstance(error, MediaError):
+                    exit_unless_match_fault(error)
                 failure = f"Edit failed: {error}"
                 matches.mark_failed(match.id, failure)
             else:

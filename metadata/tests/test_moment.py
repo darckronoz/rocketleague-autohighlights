@@ -200,10 +200,21 @@ def test_a_missing_timeline_asks_to_render_again(tmp_path):
     ([",".join(COLUMNS), "-1.0,1,2,,4,5,6,1,0,7,8,9,10,11,12,13,14,15,110"], "line 2"),
     ([",".join(COLUMNS), "-1.0,1,2"], "line 2"),
     ([",".join(COLUMNS), "soon,1,2,3,4,5,6,1,0,7,8,9,10,11,12,13,14,15,110"], "line 2"),
+    ([",".join(COLUMNS), "-1.0,1,2,3,4,5,6,1,0,7,8,9,10,11,12,13,14,15,0"], "line 2"),
+    ([",".join(COLUMNS), "-1.0,1,2,3,4,5,6,1,0,7,8,9,10,11,12,13,14,15,180"], "line 2"),
+    ([",".join(COLUMNS), "-1.0,1,2,3,4,5,6,1,0,7,8,9,10,11,12,13,14,15,nan"], "line 2"),
 ])
 def test_a_broken_timeline_asks_to_render_again(tmp_path, lines, problem):
     path = tmp_path / "match.pov.csv"
     path.write_text("\n".join(lines), encoding="utf-8")
 
     with pytest.raises(MetadataFailed, match=f"{problem}.*downloaded"):
+        read_pov_timeline(path, VIDEO_SECONDS)
+
+
+def test_a_timeline_that_is_not_utf_8_asks_to_render_again(tmp_path):
+    path = tmp_path / "match.pov.csv"
+    path.write_bytes(",".join(COLUMNS).encode() + b"\n-1.0,\xff\xfe\n")
+
+    with pytest.raises(MetadataFailed, match="is not a UTF-8 CSV file.*downloaded"):
         read_pov_timeline(path, VIDEO_SECONDS)

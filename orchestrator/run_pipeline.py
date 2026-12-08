@@ -1,5 +1,6 @@
-"""Run the pipeline: start the DB and apply its migrations, clean the files of the uploaded matches, scrape new replays,
-take a batch of matches through each job, from download to upload, then clean again.
+"""Run the pipeline: start the DB and apply its migrations, clean the files of the uploaded and failed matches, ask
+about the matches waiting for the user, scrape new replays, take a batch of matches through each job, from download to
+upload, then clean again.
 
 Runs with Windows Python on the PC that runs the jobs, so it can also start the renderer, which drives the game and OBS.
 """
@@ -63,7 +64,7 @@ STAGES = (
     UPLOAD,
 )
 PROCESSING_CHECK = job_step("uploader", "Checking which uploaded videos YouTube finished processing")
-CLEAN = job_step("cleaner", "Cleaning the files of the uploaded matches")
+CLEAN = job_step("cleaner", "Cleaning the files of the uploaded and failed matches")
 
 
 def log_file(folder: Path, day: date) -> Path:

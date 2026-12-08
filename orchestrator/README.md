@@ -93,7 +93,7 @@ Everything a run prints, its own lines and each job's output, goes to the consol
 2026-12-08 09:00:03 Checking which uploaded videos YouTube finished processing.
 2026-12-08 09:00:09 [uploader] Uploaded: 6f0e2d4a-8b1c-4e7f-a3d5-9c2b7e1f4a60 (https://youtu.be/Xk3pQ9vR2aT): YouTube finished processing it.
 ...
-2026-12-08 09:00:10 Cleaning the files of the uploaded matches.
+2026-12-08 09:00:10 Cleaning the files of the uploaded and failed matches.
 ...
 2026-12-08 09:00:14 [cleaner] Cleaned:  5 uploaded matches, 31.20 GB freed
 2026-12-08 09:00:14 Scraping new replays.
@@ -107,7 +107,7 @@ Everything a run prints, its own lines and each job's output, goes to the consol
 2026-12-08 11:20:30 Checking which uploaded videos YouTube finished processing.
 2026-12-08 11:20:36 [uploader] Waiting:  31a25a88-5ff3-40dd-bb59-504764eed4e3 (https://youtu.be/Lm7tV2cW8qE): YouTube is still processing it.
 ...
-2026-12-08 11:20:40 Cleaning the files of the uploaded matches.
+2026-12-08 11:20:40 Cleaning the files of the uploaded and failed matches.
 2026-12-08 11:20:44 [cleaner] No uploaded or failed matches to clean.
 2026-12-08 11:20:44 Summary:
 2026-12-08 11:20:44   Downloaded: 5.

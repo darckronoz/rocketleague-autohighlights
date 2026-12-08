@@ -81,6 +81,8 @@ docker compose --env-file ../.env run --rm --build metadata
 
 The image installs ffmpeg, Playwright's headless Chromium (with the fonts it needs for names in other scripts) and the shared [`common`](../common/README.md) package. It takes the editor's `overlays` folder as an extra build context, at the same place relative to the job as in the repo. It mounts `RENDERS_HOST_DIR` and `ASSETS_HOST_DIR` read-only.
 
+The [orchestrator](../orchestrator/README.md) runs it the same way, once per match of its batch.
+
 ## Tests
 
 The tests check the phrases, pick moments from made-up flights at the ball, cut frames out of short generated videos and draw the page with Playwright's Chromium. They need `ffmpeg` and `ffprobe` on the PATH. From the `metadata` folder:

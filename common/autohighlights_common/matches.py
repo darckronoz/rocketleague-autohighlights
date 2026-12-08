@@ -15,6 +15,14 @@ from psycopg.types.json import Jsonb
 from autohighlights_common.jobs import require_env
 
 DEFAULT_PORT = 5432
+# The match a job takes next: the oldest in a status, optionally only one without a video title yet.
+NEXT_MATCH_QUERY = """
+    SELECT id, ballchasing_id, download_url, pro_players, replay_players
+    FROM matches
+    WHERE status = %s AND (video_title IS NULL OR NOT %s)
+    ORDER BY created_at, id
+    LIMIT 1
+"""
 
 
 class MatchStatus(StrEnum):
@@ -96,6 +104,19 @@ class Match:
 
 
 @dataclass(frozen=True)
+class MatchProgress:
+    """What the jobs have written about a match: each job's run changes at least one of these, unless it failed
+    without touching the match."""
+
+    ballchasing_id: UUID
+    status: MatchStatus
+    render_attempts: int
+    titled: bool
+    thumbnail_set: bool
+    error: str | None
+
+
+@dataclass(frozen=True)
 class PendingUpload:
     """An edited match with a title and description, and how far its upload got.
 
@@ -167,17 +188,28 @@ class MatchRepository:
         """
         with self._connection.transaction():
             row = self._connection.execute(
-                """
-                SELECT id, ballchasing_id, download_url, pro_players, replay_players
-                FROM matches
-                WHERE status = %s AND (video_title IS NULL OR NOT %s)
-                ORDER BY created_at, id
-                LIMIT 1
-                FOR UPDATE SKIP LOCKED
-                """,
-                (status.value, without_title),
+                NEXT_MATCH_QUERY + "FOR UPDATE SKIP LOCKED", (status.value, without_title),
             ).fetchone()
             yield _to_match(row) if row else None
+
+    def next_match(self, status: MatchStatus, without_title: bool = False) -> Match | None:
+        """The match `claim_next` would take, without locking it."""
+        row = self._connection.execute(NEXT_MATCH_QUERY, (status.value, without_title)).fetchone()
+        return _to_match(row) if row else None
+
+    def progress(self, match_id: int) -> MatchProgress:
+        row = self._connection.execute(
+            """
+            SELECT ballchasing_id, status, render_attempts, video_title IS NOT NULL, thumbnail_set, error
+            FROM matches
+            WHERE id = %s
+            """,
+            (match_id,),
+        ).fetchone()
+        if row is None:
+            raise LookupError(f"Match {match_id} does not exist.")
+        ballchasing_id, status, render_attempts, titled, thumbnail_set, error = row
+        return MatchProgress(ballchasing_id, MatchStatus(status), render_attempts, titled, thumbnail_set, error)
 
     def update_status(self, match_id: int, status: MatchStatus) -> None:
         self._update(match_id, "UPDATE matches SET status = %s WHERE id = %s", (status.value, match_id))

@@ -4,7 +4,7 @@ import sys
 from collections.abc import Iterable
 
 from autohighlights_common.ballchasing import create_session
-from autohighlights_common.jobs import exit_on_error, require_env
+from autohighlights_common.jobs import exit_on_error, parse_count, require_env
 from autohighlights_common.matches import MatchRepository
 
 from ballchasing import (
@@ -20,14 +20,10 @@ REPLAY_PAGE_URL = "https://ballchasing.com/replay"
 
 def scrape_count() -> int:
     """How many new replays a run registers, from SCRAPE_COUNT."""
-    value = require_env("SCRAPE_COUNT")
     try:
-        count = int(value)
-    except ValueError:
-        count = 0
-    if count < 1:
-        sys.exit(f"Invalid SCRAPE_COUNT: {value!r}. Use a whole number of 1 or more.")
-    return count
+        return parse_count("SCRAPE_COUNT", require_env("SCRAPE_COUNT"))
+    except ValueError as error:
+        sys.exit(str(error))
 
 
 def register_new_replays(replays: Iterable[dict], matches: MatchRepository, count: int) -> int:

@@ -3,7 +3,6 @@
 Runs with Windows Python: it drives Rocket League (BakkesMod rcon) and OBS, which only listen on the Windows localhost.
 """
 
-import os
 import shutil
 import sys
 import time
@@ -16,7 +15,7 @@ import websocket
 from dotenv import load_dotenv
 from obsws_python.error import OBSSDKError
 
-from autohighlights_common.jobs import exit_on_error, require_env, resolve_host_dir
+from autohighlights_common.jobs import exit_on_error, resolve_host_dir, use_published_db
 from autohighlights_common.matches import Match, MatchFolder, MatchPlayer, MatchRepository, MatchStatus, ProPlayer
 
 import game_window
@@ -152,10 +151,7 @@ def cleanup(obs: ObsRecorder, rocket_league: RocketLeague, partial_dir: Path) ->
 
 def main() -> None:
     load_dotenv(ENV_FILE)
-    # The renderer runs on the host, so it reaches the DB on its published port.
-    os.environ.setdefault("POSTGRES_HOST", "127.0.0.1")
-    if not os.getenv("POSTGRES_PORT"):
-        os.environ["POSTGRES_PORT"] = require_env("POSTGRES_HOST_PORT")
+    use_published_db()
     replays_dir = resolve_host_dir("REPLAYS_HOST_DIR", DEFAULT_REPLAYS_DIR, RENDERER_DIR)
     renders_dir = resolve_host_dir("RENDERS_HOST_DIR", DEFAULT_RENDERS_DIR, RENDERER_DIR)
 

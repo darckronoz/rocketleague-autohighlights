@@ -1,22 +1,13 @@
-import logging
 import sys
 from pathlib import Path
 
 import pytest
 
-from steps import REPO_DIR, Step, compose_step, job_step, run_step
-
-LOGGER = "test-steps"
+from steps import REPO_DIR, RunStopped, Step, compose_step, job_step, renderer_step, run_step, run_steps
 
 
-def python_step(code: str, folder: Path) -> Step:
-    return Step("job", "Running the job", folder, (sys.executable, "-c", code))
-
-
-@pytest.fixture
-def log(caplog) -> logging.Logger:
-    caplog.set_level(logging.INFO, logger=LOGGER)
-    return logging.getLogger(LOGGER)
+def python_step(code: str, folder: Path, name: str = "job") -> Step:
+    return Step(name, f"Running {name}", folder, (sys.executable, "-c", code))
 
 
 def test_run_step_logs_each_line_with_the_step_name_stderr_included(log, caplog, tmp_path):
@@ -24,7 +15,7 @@ def test_run_step_logs_each_line_with_the_step_name_stderr_included(log, caplog,
 
     run_step(python_step(code, tmp_path), log)
 
-    assert caplog.messages == ["Running the job.", "[job] first", "[job] second"]
+    assert caplog.messages == ["Running job.", "[job] first", "[job] second"]
 
 
 def test_run_step_returns_the_exit_code(log, tmp_path):
@@ -62,3 +53,40 @@ def test_job_step_runs_the_job_service_once_on_a_fresh_build_with_unbuffered_out
     assert step.command[4:] == (
         "run", "--rm", "--build", "--quiet-build", "-T", "-e", "PYTHONUNBUFFERED=1", "scraper",
     )
+
+
+def test_renderer_step_runs_the_renderer_with_its_windows_python_unbuffered_in_utf8():
+    step = renderer_step("Rendering")
+
+    assert step.folder == REPO_DIR / "renderer"
+    assert step.command == (
+        str(REPO_DIR / "renderer" / ".venv-win" / "Scripts" / "python.exe"), "-X", "utf8", "-u", "render_replay.py",
+    )
+
+
+def test_run_steps_runs_every_step_in_order(log, caplog, tmp_path):
+    steps = [python_step("print(1)", tmp_path, "first"), python_step("print(2)", tmp_path, "second")]
+
+    run_steps(steps, log)
+
+    assert caplog.messages == ["Running first.", "[first] 1", "Running second.", "[second] 2"]
+
+
+def test_run_steps_stops_at_the_first_failing_step(log, tmp_path):
+    skipped = tmp_path / "skipped"
+    steps = [
+        python_step("pass", tmp_path, "first"),
+        python_step("import sys; sys.exit(2)", tmp_path, "second"),
+        python_step(f"open({str(skipped)!r}, 'w').close()", tmp_path, "third"),
+    ]
+
+    with pytest.raises(RunStopped, match=r"^second exited with code 2\.$"):
+        run_steps(steps, log)
+    assert not skipped.exists()
+
+
+def test_run_steps_stops_when_a_command_cannot_start(log, tmp_path):
+    steps = [Step("missing", "Running missing", tmp_path, ("autohighlights-no-such-command",))]
+
+    with pytest.raises(RunStopped, match=r"^could not run autohighlights-no-such-command: "):
+        run_steps(steps, log)

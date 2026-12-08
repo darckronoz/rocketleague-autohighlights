@@ -30,3 +30,5 @@ docker compose --env-file ../.env run --rm --build downloader
 ```
 
 The image installs the shared [`common`](../common/README.md) package.
+
+The [orchestrator](../orchestrator/README.md) runs it the same way, once per match of its batch.

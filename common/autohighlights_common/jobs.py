@@ -1,8 +1,9 @@
 """Runtime helpers shared by the job entry points."""
 
+import argparse
 import os
 import sys
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from enum import IntEnum
 from http import HTTPStatus
@@ -11,6 +12,9 @@ from typing import NoReturn
 
 import psycopg
 import requests
+
+# Added to a ballchasing error that says the API token is missing or wrong.
+TOKEN_HINT = "Check BALLCHASING_API_TOKEN in the .env file at the repo root."
 
 
 class JobExit(IntEnum):
@@ -46,6 +50,17 @@ def require_env(name: str) -> str:
     return value
 
 
+def parse_job_arguments(description: str, args: Sequence[str] | None = None) -> argparse.Namespace:
+    """The job's command line, `args` or else the program's. `--check` asks the job to check the settings and
+    services it needs, then exit without taking a match."""
+    parser = argparse.ArgumentParser(description=description)
+    parser.add_argument(
+        "--check", action="store_true",
+        help="check the settings and services this job needs, then exit without taking a match",
+    )
+    return parser.parse_args(args)
+
+
 def parse_count(name: str, value: str) -> int:
     """The setting `name` as a whole number of 1 or more. Raises ValueError with the reason otherwise."""
     try:
@@ -79,7 +94,8 @@ def exit_on_error() -> Iterator[None]:
     except requests.HTTPError as error:
         status = error.response.status_code
         code = JobExit.TEMPORARY if is_temporary_http_status(status) else JobExit.SETUP
-        exit_job(code, f"ballchasing API error: {status} {error.response.text}")
+        hint = f" {TOKEN_HINT}" if status == HTTPStatus.UNAUTHORIZED else ""
+        exit_job(code, f"ballchasing API error: {status} {error.response.text}{hint}")
     except requests.RequestException as error:
         exit_job(JobExit.TEMPORARY, f"Request to ballchasing failed: {error}")
     except psycopg.Error as error:

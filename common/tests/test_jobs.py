@@ -2,7 +2,15 @@ import psycopg
 import pytest
 import requests
 
-from autohighlights_common.jobs import JobExit, exit_job, exit_on_error, is_temporary_http_status, require_env
+from autohighlights_common.jobs import (
+    TOKEN_HINT,
+    JobExit,
+    exit_job,
+    exit_on_error,
+    is_temporary_http_status,
+    parse_job_arguments,
+    require_env,
+)
 
 
 def http_error(status: int, body: bytes = b"") -> requests.HTTPError:
@@ -36,6 +44,19 @@ def test_require_env_exits_with_setup_when_the_setting_is_blank(monkeypatch, cap
     assert capsys.readouterr().err.strip() == "SOME_SETTING is not set. Add it to the .env file at the repo root."
 
 
+def test_parse_job_arguments_reads_the_check_flag():
+    assert parse_job_arguments("A job.", ["--check"]).check is True
+    assert parse_job_arguments("A job.", []).check is False
+
+
+def test_parse_job_arguments_exits_with_usage_on_an_unknown_argument(capsys):
+    with pytest.raises(SystemExit) as exited:
+        parse_job_arguments("A job.", ["--videos"])
+
+    assert exited.value.code == 2
+    assert "unrecognized arguments: --videos" in capsys.readouterr().err
+
+
 @pytest.mark.parametrize(("status", "temporary"), [(429, True), (500, True), (503, True), (400, False), (401, False),
                                                    (403, False), (404, False)])
 def test_is_temporary_http_status(status, temporary):
@@ -43,9 +64,16 @@ def test_is_temporary_http_status(status, temporary):
 
 
 @pytest.mark.parametrize(("status", "code"), [(503, JobExit.TEMPORARY), (429, JobExit.TEMPORARY),
-                                              (401, JobExit.SETUP)])
+                                              (403, JobExit.SETUP)])
 def test_exit_on_error_sorts_http_errors_by_status(status, code, capsys):
     assert exit_code_and_message(http_error(status, b"busy"), capsys) == (code, f"ballchasing API error: {status} busy")
+
+
+def test_exit_on_error_points_at_the_token_when_ballchasing_refuses_it(capsys):
+    code, message = exit_code_and_message(http_error(401, b'{"error":"missing API key"}'), capsys)
+
+    assert code == JobExit.SETUP
+    assert message == f'ballchasing API error: 401 {{"error":"missing API key"}} {TOKEN_HINT}'
 
 
 @pytest.mark.parametrize("error", [requests.ConnectionError("refused"), requests.Timeout("timed out")])

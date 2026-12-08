@@ -32,6 +32,15 @@ def job_step(job: str, description: str) -> Step:
                         "run", "--rm", "--build", "--quiet-build", "-T", "-e", "PYTHONUNBUFFERED=1", job)
 
 
+def renderer_step(description: str) -> Step:
+    """One run of the renderer, with the Windows Python of its own virtual environment, as its README runs it."""
+    folder = REPO_DIR / "renderer"
+    python = folder / ".venv-win" / "Scripts" / "python.exe"
+    # Its output is a pipe: -u sends each line as it is printed, and -X utf8 prints player names in any script instead
+    # of failing on those that the console's code page lacks.
+    return Step("renderer", description, folder, (str(python), "-X", "utf8", "-u", "render_replay.py"))
+
+
 def run_step(step: Step, log: logging.Logger) -> int:
     """Run the step, log each line it prints, stderr included, as `[name] line`, and return its exit code."""
     log.info("%s.", step.description)

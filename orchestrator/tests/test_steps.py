@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from steps import REPO_DIR, Step, compose_step, job_step, run_step
+from steps import REPO_DIR, Step, compose_step, job_step, renderer_step, run_step
 
 LOGGER = "test-steps"
 
@@ -61,4 +61,13 @@ def test_job_step_runs_the_job_service_once_on_a_fresh_build_with_unbuffered_out
     assert step.folder == REPO_DIR / "scraper"
     assert step.command[4:] == (
         "run", "--rm", "--build", "--quiet-build", "-T", "-e", "PYTHONUNBUFFERED=1", "scraper",
+    )
+
+
+def test_renderer_step_runs_the_renderer_with_its_windows_python_unbuffered_in_utf8():
+    step = renderer_step("Rendering")
+
+    assert step.folder == REPO_DIR / "renderer"
+    assert step.command == (
+        str(REPO_DIR / "renderer" / ".venv-win" / "Scripts" / "python.exe"), "-X", "utf8", "-u", "render_replay.py",
     )

@@ -51,7 +51,7 @@ def check_free_space(folder: Path, needed: int) -> None:
 def edit(match: Match, source: Path, boost: Path, edits_dir: Path, work_dir: Path) -> Edit:
     if not match.players:
         raise EditFailed("It was rendered before the renderer stored the replay's players, which the intro needs. "
-                         "Set it back to 'downloaded' to render it again.")
+                         "Set it back to 'ready' to download and render it again.")
     # The overlay frames and the edited video together take less than the rendered video. The HUD is never stored.
     check_free_space(edits_dir, source.stat().st_size)
     rendered = probe(source)

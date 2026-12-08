@@ -19,7 +19,7 @@ The uploader writes:
 - `youtube_video_id`: set as soon as YouTube has the video, so it is never uploaded twice.
 - `thumbnail_set`: set once YouTube also has the thumbnail. The match stays `edited` while YouTube processes the video, and the uploader sets it to `uploaded` once YouTube reports the video processed. From then on its files are not needed.
 
-The `match_files` table lists the files the jobs saved for each match, one row per file: `match_id`, `folder` (`replays`, `renders`, `edits` or `thumbnails`) and `name`, the file's name in that folder. Each job finds the folder on its own machine, so the same row works for the renderer on Windows and for the jobs in Docker. The [cleaner](../cleaner/README.md) deletes the files of each `uploaded` match and sets it to `cleaned`. The rows stay, as a record of what each job saved.
+The `match_files` table lists the files the jobs saved for each match, one row per file: `match_id`, `folder` (`replays`, `renders`, `edits` or `thumbnails`) and `name`, the file's name in that folder. Each job finds the folder on its own machine, so the same row works for the renderer on Windows and for the jobs in Docker. The [cleaner](../cleaner/README.md) deletes the files of each `uploaded` match and sets it to `cleaned`. Their rows stay, as a record of what each job saved. It also deletes the files of each `failed` match, which keeps its status and `error`, and deletes those rows, so it isn't cleaned again.
 
 - `db`: Postgres 19. Data lives in the `autohighlights-db_pgdata` volume, so it survives `down`/`up`. It is published on `127.0.0.1:${POSTGRES_HOST_PORT}`.
 - `migrate`: [dbmate](https://github.com/amacneil/dbmate). It applies the pending SQL files in `migrations/` once the DB is healthy, then exits.

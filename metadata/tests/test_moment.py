@@ -190,7 +190,7 @@ def test_reads_samples_timed_from_the_start_of_the_video(tmp_path):
 
 
 def test_a_missing_timeline_asks_to_render_again(tmp_path):
-    with pytest.raises(MetadataFailed, match="rendered before the renderer saved the POV log.*downloaded"):
+    with pytest.raises(MetadataFailed, match="rendered before the renderer saved the POV log.*ready"):
         read_pov_timeline(tmp_path / "match.pov.csv", VIDEO_SECONDS)
 
 
@@ -208,7 +208,7 @@ def test_a_broken_timeline_asks_to_render_again(tmp_path, lines, problem):
     path = tmp_path / "match.pov.csv"
     path.write_text("\n".join(lines), encoding="utf-8")
 
-    with pytest.raises(MetadataFailed, match=f"{problem}.*downloaded"):
+    with pytest.raises(MetadataFailed, match=f"{problem}.*ready"):
         read_pov_timeline(path, VIDEO_SECONDS)
 
 
@@ -216,5 +216,5 @@ def test_a_timeline_that_is_not_utf_8_asks_to_render_again(tmp_path):
     path = tmp_path / "match.pov.csv"
     path.write_bytes(",".join(COLUMNS).encode() + b"\n-1.0,\xff\xfe\n")
 
-    with pytest.raises(MetadataFailed, match="is not a UTF-8 CSV file.*downloaded"):
+    with pytest.raises(MetadataFailed, match="is not a UTF-8 CSV file.*ready"):
         read_pov_timeline(path, VIDEO_SECONDS)

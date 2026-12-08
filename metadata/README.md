@@ -59,7 +59,7 @@ Si te gustó la jugada, dale like 👍 y suscríbete 🔔 para ver más partidas
 
 ## Failures
 
-- **The match has no POV log, or it is broken** (not a UTF-8 CSV file, or a row that is not a POV sample, such as a camera FOV outside 0 to 180): it was rendered before the renderer saved the POV log, or the file is broken. The match is set to `failed`, with the reason in its `error` column, and the job exits with code 1. To give it a thumbnail, set it back to `downloaded` so it is rendered and edited again.
+- **The match has no POV log, or it is broken** (not a UTF-8 CSV file, or a row that is not a POV sample, such as a camera FOV outside 0 to 180): it was rendered before the renderer saved the POV log, or the file is broken. The match is set to `failed`, with the reason in its `error` column, and the job exits with code 1. To give it a thumbnail, set it back to `ready` so it goes through the jobs again: the [cleaner](../cleaner/README.md) deletes the files of a failed match.
 - **The POV player never hits the ball with it in front of their car and in the frame**, the match has no POV player, or their name is too long for any title: the match is set to `failed`, as above. The title is chosen first, so a name too long for any title leaves no thumbnail behind.
 - **ffmpeg or ffprobe cannot read the rendered video**: the match is set to `failed`, with the end of ffmpeg's output in its `error` column.
 - **Anything else**: nothing is written to the DB, so the match stays as it is. The exit code says what kind of error it was (see [common's exit codes](../common/README.md#exit-codes)):

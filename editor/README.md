@@ -33,7 +33,7 @@ The renderer saves every player's boost, about 240 times a second, in `<ballchas
 
 ## Failures
 
-- **The match has no `replay_players`**: it was rendered before the renderer stored them. The match is set to `failed`, and the job exits with code 1. To edit it, set it back to `downloaded` so it is rendered again.
+- **The match has no `replay_players`**: it was rendered before the renderer stored them. The match is set to `failed`, and the job exits with code 1. To edit it, set it back to `ready` so it is downloaded and rendered again: the [cleaner](../cleaner/README.md) deletes the files of a failed match.
 - **The boost timeline is missing, is not a UTF-8 CSV file, or is not for the match's players**: it was rendered before the renderer saved boost, or the file is broken. The match is set to `failed`, as above.
 - **ffmpeg or ffprobe cannot read or write the video**: the match is set to `failed`, with the end of ffmpeg's output in its `error` column, and the job exits with code 1. That match is not tried again.
 - **Anything else**: nothing is written to the DB, so the match stays `rendered`. The exit code says what kind of error it was (see [common's exit codes](../common/README.md#exit-codes)):

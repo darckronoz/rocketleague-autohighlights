@@ -21,7 +21,7 @@ COLUMNS = [
 CAR_COLUMNS = slice(1, 9)
 BALL_COLUMNS = slice(9, 12)
 CAMERA_COLUMNS = slice(12, 19)
-RENDER_AGAIN = "Set the match back to 'downloaded' to render it again."
+RENDER_AGAIN = "Set the match back to 'ready' to download and render it again."
 # Rotations are in UnrealRot: 65536 per turn.
 RADIANS_PER_UNREAL_ROTATION = 2 * math.pi / 65536
 

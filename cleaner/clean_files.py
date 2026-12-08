@@ -1,4 +1,5 @@
-"""Delete the files of every uploaded match, which YouTube no longer needs, and mark each match as cleaned."""
+"""Delete the files of every uploaded match, which YouTube no longer needs, and mark each match as cleaned. Then
+delete the files of every failed match, which keeps its status and error."""
 
 from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, field
@@ -62,8 +63,7 @@ def delete_files(files: Iterable[MatchFile], folders: Mapping[MatchFolder, Path]
         if file.folder in empty:
             raise EmptyFolder(
                 f"The {file.folder} folder {folders[file.folder]} was empty when the run started, but {file.name} is "
-                f"recorded in it. Check {file.folder.name}_HOST_DIR. If the match's files were deleted by hand, set "
-                "it to 'cleaned' yourself."
+                f"recorded in it. Check {file.folder.name}_HOST_DIR."
             )
         paths.append(file_path(folders, file))
     cleanup = Cleanup()
@@ -78,8 +78,44 @@ def delete_files(files: Iterable[MatchFile], folders: Mapping[MatchFolder, Path]
     return cleanup
 
 
-def report(match: Match, cleanup: Cleanup) -> None:
-    print(f"Match:    {match.ballchasing_id}")
+def clean_matches(matches: MatchRepository, folders: Mapping[MatchFolder, Path], empty: Collection[MatchFolder],
+                  failed: bool) -> list[Cleanup]:
+    """Delete the files of each uploaded match, or with `failed` of each failed match that still has files recorded,
+    one match at a time. An uploaded match is then set to cleaned. A failed match stays failed, with its error, and
+    its rows in match_files go, so it isn't taken again."""
+    cleanups = []
+    while True:
+        claim = matches.claim_next_failed_with_files() if failed else matches.claim_next(MatchStatus.UPLOADED)
+        # Each match commits on its own. If deleting fails, it stays as it was and the next run tries again.
+        with claim as match:
+            if match is None:
+                return cleanups
+            try:
+                cleanup = delete_files(matches.files(match.id), folders, empty)
+            except EmptyFolder as error:
+                done_by_hand = "delete its rows in match_files" if failed else "set it to 'cleaned'"
+                exit_job(JobExit.SETUP, f"Match {match.ballchasing_id} not cleaned: {error} If you deleted its files "
+                                        f"by hand, {done_by_hand} yourself.")
+            if failed:
+                matches.forget_files(match.id)
+            else:
+                matches.update_status(match.id, MatchStatus.CLEANED)
+        report(match, cleanup, failed)
+        cleanups.append(cleanup)
+
+
+def total(uploaded: Collection[Cleanup], failed: Collection[Cleanup]) -> str:
+    """The run's last line: how many matches of each kind it cleaned, and the space it freed."""
+    if not uploaded and not failed:
+        return "No uploaded or failed matches to clean."
+    kinds = [f"{len(cleanups)} {kind}" for kind, cleanups in (("uploaded", uploaded), ("failed", failed)) if cleanups]
+    count = len(uploaded) + len(failed)
+    freed = sum(cleanup.freed for cleanup in [*uploaded, *failed])
+    return f"Cleaned:  {' and '.join(kinds)} {'match' if count == 1 else 'matches'}, {freed / GB:.2f} GB freed"
+
+
+def report(match: Match, cleanup: Cleanup, failed: bool) -> None:
+    print(f"Match:    {match.ballchasing_id}{' (failed)' if failed else ''}")
     for path, size in cleanup.deleted.items():
         print(f"Deleted:  {path} ({size:,} bytes)")
     for path in cleanup.missing:
@@ -89,29 +125,14 @@ def report(match: Match, cleanup: Cleanup) -> None:
 
 def main() -> None:
     folders = load_folders()
-    cleaned = freed = 0
 
     with exit_on_error(), MatchRepository.from_env() as matches:
         # Taken before deleting anything: this run's deletions can empty a folder.
         empty = empty_folders(folders)
-        while True:
-            # Each match commits on its own. If deleting fails, it stays uploaded and the next run tries again.
-            with matches.claim_next(MatchStatus.UPLOADED) as match:
-                if match is None:
-                    break
-                try:
-                    cleanup = delete_files(matches.files(match.id), folders, empty)
-                except EmptyFolder as error:
-                    exit_job(JobExit.SETUP, f"Match {match.ballchasing_id} not cleaned: {error}")
-                matches.update_status(match.id, MatchStatus.CLEANED)
-            report(match, cleanup)
-            cleaned += 1
-            freed += cleanup.freed
+        uploaded = clean_matches(matches, folders, empty, failed=False)
+        failed = clean_matches(matches, folders, empty, failed=True)
 
-    if cleaned:
-        print(f"Cleaned:  {cleaned} {'match' if cleaned == 1 else 'matches'}, {freed / GB:.2f} GB freed")
-    else:
-        print("No uploaded matches to clean.")
+    print(total(uploaded, failed))
 
 
 if __name__ == "__main__":

@@ -15,7 +15,7 @@ from overlays import BOOST_VALUES, DEMOLISHED, HudSprites, display_order
 
 # The renderer saves the timeline next to the render as <ballchasing_id><BOOST_SUFFIX>.
 BOOST_SUFFIX = ".boost.csv"
-RENDER_AGAIN = "Set the match back to 'downloaded' to render it again."
+RENDER_AGAIN = "Set the match back to 'ready' to download and render it again."
 # A demolished car is out of play for 3 s. At a kickoff, every car is out of play for a few frames, which the HUD
 # does not show.
 MIN_DEMOLISHED_SECONDS = 1.0

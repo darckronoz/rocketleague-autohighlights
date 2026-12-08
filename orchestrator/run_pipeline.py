@@ -20,16 +20,17 @@ from autohighlights_common.jobs import parse_count, resolve_host_dir, use_publis
 from autohighlights_common.matches import MatchRepository, MatchStatus
 
 from stages import (
-    OpenMatches,
+    Run,
     Stage,
     StageResult,
     check_processing,
     log_summary,
+    run_or_stop,
     run_stage,
     waiting_in,
     waiting_upload,
 )
-from steps import REPO_DIR, RunStep, RunStopped, compose_step, job_step, renderer_step, run_step, run_steps
+from steps import REPO_DIR, RunStopped, compose_step, job_step, renderer_step, run_steps
 
 ORCHESTRATOR_DIR = Path(__file__).resolve().parent
 ENV_FILE = REPO_DIR / ".env"
@@ -82,47 +83,45 @@ def open_log(folder: Path, day: date) -> Iterator[logging.Logger]:
             handler.close()
 
 
-def clean_up(log: logging.Logger, open_matches: OpenMatches = MatchRepository.from_env,
-             run: RunStep = run_step) -> None:
-    """Mark uploaded the videos YouTube finished processing, then delete the files of every uploaded match. Raises
-    RunStopped if either step fails."""
-    check_processing(PROCESSING_CHECK, log, open_matches, run)
-    run_steps((CLEAN,), log, run)
+def clean_up(run: Run) -> None:
+    """Mark uploaded the videos YouTube finished processing, then delete the files of every uploaded or failed match.
+    Raises RunStopped if either step fails."""
+    check_processing(PROCESSING_CHECK, run)
+    run_or_stop(CLEAN, run)
 
 
-def run_batch(batch_size: int, log: logging.Logger, results: list[StageResult],
-              open_matches: OpenMatches = MatchRepository.from_env, run: RunStep = run_step) -> None:
+def run_batch(batch_size: int, run: Run) -> None:
     """Clean up what earlier runs left, scrape new replays, take up to `batch_size` matches through each stage, then
-    clean up again. Each stage's result is added to `results` as it starts. Raises RunStopped if the run can't go
-    on."""
-    clean_up(log, open_matches, run)
-    run_steps((SCRAPE,), log, run)
+    clean up again. Each stage's result is added to the run's results as it starts. Raises RunStopped if the run
+    can't go on."""
+    clean_up(run)
+    run_or_stop(SCRAPE, run)
     for stage in STAGES:
         result = StageResult(stage)
-        results.append(result)
-        run_stage(stage, batch_size, result, log, open_matches, run)
-    clean_up(log, open_matches, run)
+        run.results.append(result)
+        run_stage(stage, batch_size, result, run)
+    clean_up(run)
 
 
-def run_pipeline(log: logging.Logger, results: list[StageResult]) -> bool:
+def run_pipeline(run: Run) -> bool:
     """Start the DB, then run a batch unless another run is in progress. Returns whether the run got through it all."""
     try:
         batch_size = parse_count("BATCH_SIZE", os.getenv("BATCH_SIZE") or DEFAULT_BATCH_SIZE)
     except ValueError as error:
-        log.error("Run stopped: %s", error)
+        run.log.error("Run stopped: %s", error)
         return False
     try:
-        run_steps(START, log)
+        run_steps(START, run.log, run.execute)
         with MatchRepository.from_env() as matches:
             if not matches.try_lock(RUN_LOCK):
-                log.info("Another orchestrator run is in progress, so this one leaves the jobs to it.")
+                run.log.info("Another orchestrator run is in progress, so this one leaves the jobs to it.")
                 return True
-            run_batch(batch_size, log, results)
+            run_batch(batch_size, run)
     except RunStopped as error:
-        log.error("Run stopped: %s", error)
+        run.log.error("Run stopped: %s", error)
         return False
     except psycopg.Error as error:
-        log.error("Run stopped: DB error: %s", error)
+        run.log.error("Run stopped: DB error: %s", error)
         return False
     return True
 
@@ -138,18 +137,18 @@ def main() -> None:
         sys.exit(1)
     logs_dir = resolve_host_dir("LOGS_HOST_DIR", DEFAULT_LOGS_DIR, ORCHESTRATOR_DIR)
     started = time.monotonic()
-    results: list[StageResult] = []
 
     try:
         with open_log(logs_dir, date.today()) as log:
+            run = Run(log)
             log.info("Run started.")
             try:
-                succeeded = run_pipeline(log, results)
+                succeeded = run_pipeline(run)
             except KeyboardInterrupt:
-                log_summary(results, log)
+                log_summary(run.results, log)
                 log.error("Run interrupted.")
                 sys.exit(INTERRUPTED_EXIT_CODE)
-            log_summary(results, log)
+            log_summary(run.results, log)
             if succeeded:
                 log.info("Run finished in %s.", timedelta(seconds=round(time.monotonic() - started)))
     except OSError as error:

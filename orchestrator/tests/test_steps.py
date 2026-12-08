@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from steps import REPO_DIR, RunStopped, Step, compose_step, job_step, renderer_step, run_step, run_steps
+from steps import REPO_DIR, RunStopped, Step, StepResult, compose_step, job_step, renderer_step, run_step, run_steps
 
 
 def python_step(code: str, folder: Path, name: str = "job") -> Step:
@@ -18,9 +18,12 @@ def test_run_step_logs_each_line_with_the_step_name_stderr_included(log, caplog,
     assert caplog.messages == ["Running job.", "[job] first", "[job] second"]
 
 
-def test_run_step_returns_the_exit_code(log, tmp_path):
-    assert run_step(python_step("import sys; sys.exit(3)", tmp_path), log) == 3
-    assert run_step(python_step("pass", tmp_path), log) == 0
+def test_run_step_returns_the_exit_code_and_the_last_line_printed(log, tmp_path):
+    code = ("import sys; print('working', flush=True); print('Check the token.  ', file=sys.stderr); "
+            "print(file=sys.stderr); sys.exit(78)")
+
+    assert run_step(python_step(code, tmp_path), log) == StepResult(78, "Check the token.")
+    assert run_step(python_step("pass", tmp_path), log) == StepResult(0, "")
 
 
 def test_run_step_replaces_bytes_that_are_not_utf8(log, caplog, tmp_path):
@@ -80,9 +83,16 @@ def test_run_steps_stops_at_the_first_failing_step(log, tmp_path):
         python_step(f"open({str(skipped)!r}, 'w').close()", tmp_path, "third"),
     ]
 
-    with pytest.raises(RunStopped, match=r"^second exited with code 2\.$"):
+    with pytest.raises(RunStopped, match=r"^second exited with code 2\. It printed nothing\.$"):
         run_steps(steps, log)
     assert not skipped.exists()
+
+
+def test_run_steps_stops_with_the_last_line_the_failing_step_printed(log, tmp_path):
+    steps = [python_step("import sys; sys.exit('Docker is not running.')", tmp_path, "db")]
+
+    with pytest.raises(RunStopped, match=r"^db exited with code 1: Docker is not running\.$"):
+        run_steps(steps, log)
 
 
 def test_run_steps_stops_when_a_command_cannot_start(log, tmp_path):

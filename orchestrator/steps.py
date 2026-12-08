@@ -14,6 +14,18 @@ class RunStopped(Exception):
 
 
 @dataclass(frozen=True)
+class StepResult:
+    """How a step ended: its exit code, and the last line it printed, which says why when it failed."""
+
+    exit_code: int
+    last_line: str = ""
+
+    def reason(self) -> str:
+        """What it printed last, ready to end a sentence about it."""
+        return f": {self.last_line}" if self.last_line else ". It printed nothing."
+
+
+@dataclass(frozen=True)
 class Step:
     """A command run from `folder`. `name` prefixes its output in the log."""
 
@@ -23,8 +35,8 @@ class Step:
     command: tuple[str, ...]
 
 
-# Runs a step and returns its exit code: run_step, or a fake in the tests.
-RunStep = Callable[[Step, logging.Logger], int]
+# Runs a step and returns how it ended: run_step, or a fake in the tests.
+RunStep = Callable[[Step, logging.Logger], StepResult]
 
 
 def compose_step(name: str, description: str, job_folder: str, *args: str) -> Step:
@@ -50,9 +62,10 @@ def renderer_step(description: str) -> Step:
     return Step("renderer", description, folder, (str(python), "-X", "utf8", "-u", "render_replay.py"))
 
 
-def run_step(step: Step, log: logging.Logger) -> int:
-    """Run the step, log each line it prints, stderr included, as `[name] line`, and return its exit code."""
+def run_step(step: Step, log: logging.Logger) -> StepResult:
+    """Run the step, log each line it prints, stderr included, as `[name] line`, and return how it ended."""
     log.info("%s.", step.description)
+    last_line = ""
     with subprocess.Popen(
         step.command,
         cwd=step.folder,
@@ -64,11 +77,17 @@ def run_step(step: Step, log: logging.Logger) -> int:
     ) as process:
         for line in process.stdout:
             log.info("[%s] %s", step.name, line.rstrip())
-    return process.returncode
+            last_line = line.strip() or last_line
+    return StepResult(process.returncode, last_line)
 
 
-def start_step(step: Step, log: logging.Logger, run: RunStep = run_step) -> int:
-    """Run the step with `run` and return its exit code. Raises RunStopped if its command can't start."""
+def stopped(step: Step, result: StepResult) -> RunStopped:
+    """The run stopping because `step` failed as `result` says."""
+    return RunStopped(f"{step.name} exited with code {result.exit_code}{result.reason()}")
+
+
+def start_step(step: Step, log: logging.Logger, run: RunStep = run_step) -> StepResult:
+    """Run the step with `run` and return how it ended. Raises RunStopped if its command can't start."""
     try:
         return run(step, log)
     except OSError as error:
@@ -78,6 +97,6 @@ def start_step(step: Step, log: logging.Logger, run: RunStep = run_step) -> int:
 def run_steps(steps: Iterable[Step], log: logging.Logger, run: RunStep = run_step) -> None:
     """Run the steps in order. Raises RunStopped at the first one that fails, and the steps after it don't run."""
     for step in steps:
-        exit_code = start_step(step, log, run)
-        if exit_code != 0:
-            raise RunStopped(f"{step.name} exited with code {exit_code}.")
+        result = start_step(step, log, run)
+        if result.exit_code != 0:
+            raise stopped(step, result)

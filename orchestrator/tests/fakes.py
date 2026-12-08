@@ -9,10 +9,11 @@ from uuid import uuid4
 from autohighlights_common.matches import MatchProgress, MatchStatus
 
 from run_pipeline import STAGES
-from steps import Step
+from stages import Run
+from steps import Step, StepResult
 
-# A fake job run: it changes the matches as the real job would, and returns its exit code.
-Job = Callable[["FakeMatches"], int]
+# A fake job run: it changes the matches as the real job would, and returns how it ended.
+Job = Callable[["FakeMatches"], StepResult]
 
 
 def match(status: MatchStatus, **fields) -> MatchProgress:
@@ -73,14 +74,15 @@ SUCCESS = {
 }
 
 
-def takes_next(job: str, exit_code: int = 0, **fields) -> Job:
-    """A run of the stage's job that writes `fields` on the match it takes, if one waits, and exits with `exit_code`."""
+def takes_next(job: str, exit_code: int = 0, last_line: str = "", **fields) -> Job:
+    """A run of the stage's job that writes `fields` on the match it takes, if one waits, and exits with `exit_code`
+    after printing `last_line`."""
 
-    def run(matches: FakeMatches) -> int:
+    def run(matches: FakeMatches) -> StepResult:
         match_id = STAGE_OF[job].next_match(matches)
         if match_id is not None and fields:
             matches.change(match_id, **fields)
-        return exit_code
+        return StepResult(exit_code, last_line)
 
     return run
 
@@ -89,9 +91,9 @@ def succeeds(job: str) -> Job:
     return takes_next(job, **SUCCESS.get(job, {}))
 
 
-def exits(exit_code: int) -> Job:
+def exits(exit_code: int, last_line: str = "") -> Job:
     """A run that changes nothing."""
-    return lambda matches: exit_code
+    return lambda matches: StepResult(exit_code, last_line)
 
 
 class FakeJobs:
@@ -102,9 +104,14 @@ class FakeJobs:
         self.queued = queued
         self.calls: list[str] = []
 
-    def __call__(self, step: Step, log: logging.Logger) -> int:
+    def __call__(self, step: Step, log: logging.Logger) -> StepResult:
         log.info("%s.", step.description)
         self.calls.append(step.name)
         queued = self.queued.get(step.name)
         job = queued.pop(0) if queued else succeeds(step.name) if step.name in STAGE_OF else exits(0)
         return job(self.matches)
+
+
+def fake_run(log: logging.Logger, jobs: FakeJobs, waits: list[float] | None = None) -> Run:
+    """A run of the fake jobs on their matches table. It adds each wait to `waits` instead of sleeping."""
+    return Run(log, jobs.matches, jobs, (waits if waits is not None else []).append)

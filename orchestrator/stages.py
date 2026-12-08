@@ -1,22 +1,29 @@
 """The pipeline's stages: each runs one job, which handles one match per run, until a batch of matches got through it.
 
 The orchestrator can't tell a job which match to take: each job takes the oldest match waiting for it. The orchestrator
-reads that match from the DB before the run and again after it, and the change tells it how the run went.
+reads that match from the DB before the run and again after it, and the change tells it how the run went. A run that
+leaves its match as it was says with its exit code (a JobExit) what kind of failure it hit, which tells the
+orchestrator what to do.
 """
 
 import logging
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
+from datetime import timedelta
 from uuid import UUID
 
 import psycopg
 
+from autohighlights_common.jobs import JobExit
 from autohighlights_common.matches import MatchProgress, MatchRepository, MatchStatus
 
-from steps import RunStep, RunStopped, Step, run_step, start_step
+from steps import RunStep, RunStopped, Step, StepResult, run_step, start_step, stopped
 
 OpenMatches = Callable[[], MatchRepository]
 NextMatch = Callable[[MatchRepository], int | None]
+# The wait before each retry of a job that failed with a temporary error. Once they are used up, the run stops.
+RETRY_WAITS = (timedelta(seconds=30), timedelta(minutes=1), timedelta(minutes=2))
 
 
 @dataclass(frozen=True)
@@ -49,6 +56,18 @@ class StageResult:
         return self.done + len(self.failed)
 
 
+@dataclass
+class Run:
+    """One run of the pipeline: what it runs the jobs, reads the DB and waits with, which the tests replace with
+    fakes, and what each stage got through so far."""
+
+    log: logging.Logger
+    open_matches: OpenMatches = MatchRepository.from_env
+    execute: RunStep = run_step
+    sleep: Callable[[float], None] = time.sleep
+    results: list[StageResult] = field(default_factory=list)
+
+
 def waiting_in(status: MatchStatus, without_title: bool = False) -> NextMatch:
     """The match a job that claims the oldest match in `status` takes next. See `MatchRepository.claim_next`."""
 
@@ -74,36 +93,70 @@ def read_db[T](open_matches: OpenMatches, query: Callable[[MatchRepository], T])
         raise RunStopped(f"DB error: {error}") from error
 
 
-def run_stage(stage: Stage, batch_size: int, result: StageResult, log: logging.Logger,
-              open_matches: OpenMatches = MatchRepository.from_env, run: RunStep = run_step) -> None:
+def describe_wait(wait: timedelta) -> str:
+    seconds = round(wait.total_seconds())
+    return f"{seconds // 60} min" if seconds >= 60 and seconds % 60 == 0 else f"{seconds} s"
+
+
+def wait_to_retry(retry: int, step: Step, result: StepResult, run: Run) -> None:
+    """Wait before running `step` again for the `retry`th time, after it failed with a temporary error as `result`
+    says. Raises RunStopped once the retries are used up."""
+    if retry > len(RETRY_WAITS):
+        raise RunStopped(f"{step.name} failed with a temporary error {retry} times in a row{result.reason()}")
+    wait = RETRY_WAITS[retry - 1]
+    run.log.warning("Trying the %s again in %s (retry %d of %d): it failed with a temporary error%s", step.name,
+                    describe_wait(wait), retry, len(RETRY_WAITS), result.reason())
+    run.sleep(wait.total_seconds())
+
+
+def run_job(step: Step, run: Run) -> StepResult:
+    """Run a job that doesn't take one match, such as the scraper, and run it again after a wait each time it fails
+    with a temporary error. Returns how its last run ended. Raises RunStopped once the retries are used up."""
+    retry = 0
+    while (result := start_step(step, run.log, run.execute)).exit_code == JobExit.TEMPORARY:
+        retry += 1
+        wait_to_retry(retry, step, result, run)
+    return result
+
+
+def run_or_stop(step: Step, run: Run) -> StepResult:
+    """`run_job`, then raise RunStopped if the job failed."""
+    result = run_job(step, run)
+    if result.exit_code != 0:
+        raise stopped(step, result)
+    return result
+
+
+def run_stage(stage: Stage, batch_size: int, result: StageResult, run: Run) -> None:
     """Run the stage's job, one match at a time, until `batch_size` matches got through it, done or failed, or none
     waits for it. A failed match counts, and the stage goes on with the next one. A failed render attempt doesn't
     count: the renderer takes the same match again, and fails it on its last attempt.
 
-    Updates `result` as it goes, so a run that stops still reports what the stage did. Raises RunStopped if a run
-    leaves its match as it was: then the fault is the setup's, not the match's, and the next match would fail too.
+    A run that leaves its match as it was and exits with JobExit.TEMPORARY is tried again after a wait, until the
+    retries are used up. Any other such run raises RunStopped: then the fault is the setup's, not the match's, and the
+    next match would fail too.
+
+    Updates `result` as it goes, so a run that stops still reports what the stage did.
     """
+    retry = 0
     while result.handled < batch_size:
-        waiting = read_db(open_matches, lambda matches: _next_with_progress(stage, matches))
+        waiting = read_db(run.open_matches, lambda matches: _next_with_progress(stage, matches))
         if waiting is None:
             break
         match_id, before = waiting
         description = f"{stage.step.description} match {result.handled + 1} of {batch_size}: {before.ballchasing_id}"
-        exit_code = start_step(replace(stage.step, description=description), log, run)
-        after = read_db(open_matches, lambda matches: matches.progress(match_id))
+        outcome = start_step(replace(stage.step, description=description), run.log, run.execute)
+        after = read_db(run.open_matches, lambda matches: matches.progress(match_id))
 
-        if after == before:
-            raise RunStopped(f"{stage.step.name} exited with code {exit_code} and match {after.ballchasing_id} is "
-                             f"still {after.status}. Its output above says why.")
-        if after.status == MatchStatus.FAILED:
-            failed = FailedMatch(after.ballchasing_id, stage.step.name, after.error or "No reason was stored.")
-            result.failed.append(failed)
-            log.warning("Failed: %s: %s", failed.ballchasing_id, failed.error)
-        elif after.render_attempts > before.render_attempts:
-            log.warning("Trying %s again: its render attempt %d failed.", after.ballchasing_id, after.render_attempts)
+        if after != before:
+            retry = 0
+            _count(stage, before, after, result, run.log)
+        elif outcome.exit_code == JobExit.TEMPORARY:
+            retry += 1
+            wait_to_retry(retry, stage.step, outcome, run)
         else:
-            result.done += 1
-            log.info("%s: %s.", stage.done, after.ballchasing_id)
+            raise RunStopped(f"{stage.step.name} exited with code {outcome.exit_code} and match "
+                             f"{after.ballchasing_id} is still {after.status}{outcome.reason()}")
 
 
 def _next_with_progress(stage: Stage, matches: MatchRepository) -> tuple[int, MatchProgress] | None:
@@ -111,23 +164,37 @@ def _next_with_progress(stage: Stage, matches: MatchRepository) -> tuple[int, Ma
     return None if match_id is None else (match_id, matches.progress(match_id))
 
 
-def check_processing(uploader: Step, log: logging.Logger, open_matches: OpenMatches = MatchRepository.from_env,
-                     run: RunStep = run_step) -> None:
+def _count(stage: Stage, before: MatchProgress, after: MatchProgress, result: StageResult,
+           log: logging.Logger) -> None:
+    """Count what the job did to the match, which changed."""
+    if after.status == MatchStatus.FAILED:
+        failed = FailedMatch(after.ballchasing_id, stage.step.name, after.error or "No reason was stored.")
+        result.failed.append(failed)
+        log.warning("Failed: %s: %s", failed.ballchasing_id, failed.error)
+    elif after.render_attempts > before.render_attempts:
+        log.warning("Trying %s again: its render attempt %d failed.", after.ballchasing_id, after.render_attempts)
+    else:
+        result.done += 1
+        log.info("%s: %s.", stage.done, after.ballchasing_id)
+
+
+def check_processing(uploader: Step, run: Run) -> None:
     """If videos wait on YouTube's processing and none waits to be uploaded, run the uploader once more. It marks
     uploaded the videos YouTube finished processing, so the cleaner deletes their files, and has nothing to upload.
 
-    Raises RunStopped if it fails and none of those videos changed. It also fails when YouTube could not process a
-    video, which it marks failed: that is the video's fault, and the run goes on.
+    A temporary failure is tried again after a wait. Raises RunStopped if it fails otherwise and none of those videos
+    changed. It also fails when YouTube could not process a video, which it marks failed: that is the video's fault,
+    and the run goes on.
     """
     def processing(matches: MatchRepository) -> int:
         return 0 if matches.next_upload() else len(matches.processing_uploads())
 
-    before = read_db(open_matches, processing)
+    before = read_db(run.open_matches, processing)
     if not before:
         return
-    exit_code = start_step(uploader, log, run)
-    if exit_code != 0 and read_db(open_matches, processing) == before:
-        raise RunStopped(f"{uploader.name} exited with code {exit_code}. Its output above says why.")
+    result = run_job(uploader, run)
+    if result.exit_code != 0 and read_db(run.open_matches, processing) == before:
+        raise stopped(uploader, result)
 
 
 def log_summary(results: list[StageResult], log: logging.Logger) -> None:

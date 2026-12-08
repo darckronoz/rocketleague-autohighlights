@@ -180,6 +180,13 @@ class MatchRepository:
             password=require_env("POSTGRES_PASSWORD"),
         )
 
+    @classmethod
+    def check_connection(cls) -> None:
+        """Connect to the DB with the settings from the environment, as a job does, then disconnect. Raises
+        psycopg.Error if it can't."""
+        with cls.from_env():
+            pass
+
     def __enter__(self) -> Self:
         self._connection = psycopg.connect(**self._settings, autocommit=True)
         return self

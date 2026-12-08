@@ -56,7 +56,8 @@ def register_new_replays(replays: Iterable[dict], matches: MatchRepository, coun
 def check_ready(session: requests.Session) -> None:
     """Connect to the DB and make sure ballchasing accepts the token, without registering any replay. SCRAPE_COUNT is
     left out: the orchestrator sets it for each run."""
-    with exit_on_error(), MatchRepository.from_env():
+    with exit_on_error():
+        MatchRepository.check_connection()
         ping(session)
     print("Ready:    the DB and ballchasing accept the settings.")
 

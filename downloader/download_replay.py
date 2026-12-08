@@ -41,8 +41,8 @@ def main() -> None:
     with exit_on_error():
         replays_dir.mkdir(parents=True, exist_ok=True)
         if check:
-            with MatchRepository.from_env():
-                ping(session)
+            MatchRepository.check_connection()
+            ping(session)
             print("Ready:    the DB and ballchasing accept the settings.")
             return
         with MatchRepository.from_env() as matches, matches.claim_next(MatchStatus.READY) as match:

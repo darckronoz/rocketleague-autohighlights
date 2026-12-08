@@ -24,6 +24,7 @@ from autohighlights_common.matches import MatchRepository, MatchStatus
 
 from popups import ANSWER_TIMEOUT, Answer, Buttons
 from stages import (
+    FailureLimit,
     Run,
     Stage,
     StageResult,
@@ -53,6 +54,8 @@ INTERRUPTED_EXIT_CODE = 130
 RUN_LOCK = "orchestrator"
 # The most matches waiting for the user that the question at the start of a run lists, so it fits on the screen.
 WAITING_LISTED = 10
+# The renderer failing this many matches points to the game, OBS or the renderer rather than to the matches.
+RENDER_FAILURES = FailureLimit(in_a_row=2, in_run=3)
 
 START = (
     compose_step("db", "Starting the DB", "db", "up", "--detach", "--wait", "db"),
@@ -61,7 +64,7 @@ START = (
 UPLOAD = Stage(job_step("uploader", "Uploading"), "Uploaded", UPLOADS)
 STAGES = (
     Stage(job_step("downloader", "Downloading"), "Downloaded", waiting_in(MatchStatus.READY)),
-    Stage(renderer_step("Rendering"), "Rendered", waiting_in(MatchStatus.DOWNLOADED)),
+    Stage(renderer_step("Rendering"), "Rendered", waiting_in(MatchStatus.DOWNLOADED), RENDER_FAILURES),
     Stage(job_step("editor", "Editing"), "Edited", waiting_in(MatchStatus.RENDERED)),
     Stage(job_step("metadata", "Making the thumbnail and title for"), "Thumbnail and title made",
           waiting_in(MatchStatus.EDITED, without_title=True)),
@@ -207,7 +210,8 @@ def run_batches(videos: int, batch_size: int, run: Run) -> None:
     in progress count toward them and go first, and a later batch makes up for each match that failed.
 
     The run makes fewer videos, and tells the user why at the end, if the scraper runs out of new replays, or once a
-    batch sets a match aside for the user or pauses uploads. Raises RunStopped if the run can't go on."""
+    batch sets a match aside for the user or pauses uploads. Raises RunStopped if the run can't go on, and after the
+    clean-up of a batch in which the renderer failed too many matches."""
     run.log.info("Putting %s on YouTube, in batches of up to %d.", counted(videos, "video"), batch_size)
     clean_up(run)
     ask_about_waiting(run)
@@ -222,6 +226,8 @@ def run_batches(videos: int, batch_size: int, run: Run) -> None:
             break
         run_batch(size, run)
         clean_up(run)
+        if run.halted:
+            raise RunStopped(run.halted)
         short_because = why_no_more_batches(run)
     made = videos_made(run)
     run.log.info("Videos on YouTube: %d of %d.", made, videos)

@@ -250,6 +250,22 @@ def test_run_batches_ends_after_the_batch_in_which_youtube_took_no_more_uploads(
     ]
 
 
+def test_run_batches_stops_after_cleaning_up_the_batch_in_which_the_renderer_failed_too_many_matches(log):
+    rejected = takes_next("renderer", exit_code=1, status=MatchStatus.FAILED, error="Render rejected: corrupted.")
+    jobs = FakeJobs(FakeMatches(), new_replays=10, renderer=[succeeds("renderer"), rejected, rejected])
+    run = fake_run(log, jobs)
+
+    with pytest.raises(RunStopped, match=r"^the renderer failed 2 matches in a row\. Something other than the "
+                                         r"matches may be at fault: see each one's error in the summary\.$"):
+        run_batches(10, 5, run)
+
+    assert jobs.calls[-5:] == ["editor", "metadata", "uploader", "uploader", "cleaner"]
+    assert jobs.scraped == [5]
+    assert jobs.matches.statuses() == [
+        MatchStatus.EDITED, MatchStatus.FAILED, MatchStatus.FAILED, MatchStatus.DOWNLOADED, MatchStatus.DOWNLOADED,
+    ]
+
+
 def test_run_batches_stops_at_a_stage_that_stops_and_does_not_clean_at_the_end(log):
     matches = FakeMatches(match(MatchStatus.READY))
     jobs = FakeJobs(matches, renderer=[exits(1)])

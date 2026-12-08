@@ -37,13 +37,24 @@ class Queue:
 
 
 @dataclass(frozen=True)
+class FailureLimit:
+    """How many matches a stage may fail in a run: `in_a_row`, one after the other, or `in_run` in all. Past that,
+    something other than the matches is likely at fault, such as the setup, even though the job failed each match."""
+
+    in_a_row: int
+    in_run: int
+
+
+@dataclass(frozen=True)
 class Stage:
     """A job that takes one match per run from its queue. Its step's description says what a run does, as in
-    "Rendering", and `done` what it did, as in "Rendered"."""
+    "Rendering", and `done` what it did, as in "Rendered". With a `failure_limit`, the stage ends once it failed that
+    many matches, and the run stops once the batch is done."""
 
     step: Step
     done: str
     queue: Queue
+    failure_limit: FailureLimit | None = None
 
 
 @dataclass(frozen=True)
@@ -67,6 +78,8 @@ class StageResult:
     waiting: list[MatchNote] = field(default_factory=list)
     # Done, with a problem that didn't stop them, such as a thumbnail YouTube refused.
     warned: list[MatchNote] = field(default_factory=list)
+    # How many matches it failed since the last one it got through.
+    failed_in_a_row: int = 0
 
     @property
     def done(self) -> int:
@@ -96,6 +109,8 @@ class Run:
     uploads_paused: str | None = None
     # Why the scraper has no more new replays, once it added fewer than asked for. Then the run asks it for no more.
     no_more_replays: str | None = None
+    # Why the run stops once the batch is done, after a stage failed more matches than its failure limit allows.
+    halted: str | None = None
 
     def result(self, stage: Stage) -> StageResult:
         """What the stage did so far in the run. The first time, it is added to the run's results, so they keep the
@@ -189,7 +204,8 @@ def run_or_stop(step: Step, run: Run) -> StepResult:
 def run_stage(stage: Stage, limit: int, result: StageResult, run: Run) -> None:
     """Run the stage's job, one match at a time, until `limit` more matches got through it, done or failed, or none
     waits for it. A failed match counts, and the stage goes on with the next one. A failed render attempt doesn't
-    count: the renderer takes the same match again, and fails it on its last attempt.
+    count: the renderer takes the same match again, and fails it on its last attempt. Once the stage failed more
+    matches than its failure limit allows, it ends, and `run.halted` says why.
 
     A run that leaves its match as it was and exits with JobExit.TEMPORARY is tried again after a wait, until the
     retries are used up. One that exits with JobExit.NEEDS_USER asks the user what to do: try again, or set the match
@@ -212,6 +228,11 @@ def run_stage(stage: Stage, limit: int, result: StageResult, run: Run) -> None:
         if after != before:
             retry = 0
             _count(stage, match_id, before, after, result, run)
+            if halted := _too_many_failures(stage, result):
+                run.halted = halted
+                run.log.warning("The %s stage ends here, and the run stops once the batch is done: %s",
+                                stage.step.name, halted)
+                break
         elif outcome.exit_code == JobExit.TEMPORARY:
             retry += 1
             wait_to_retry(retry, stage.step, outcome, run)
@@ -269,16 +290,33 @@ def _count(stage: Stage, match_id: int, before: MatchProgress, after: MatchProgr
     """Count what the job did to the match, which changed."""
     if after.status == MatchStatus.FAILED:
         failed = _add_failed(result, after)
+        result.failed_in_a_row += 1
         run.log.warning("Failed: %s: %s", failed.ballchasing_id, failed.reason)
     elif after.render_attempts > before.render_attempts:
         run.log.warning("Trying %s again: its render attempt %d failed.", after.ballchasing_id, after.render_attempts)
     else:
         result.done_ids.append(match_id)
+        result.failed_in_a_row = 0
         run.log.info("%s: %s.", stage.done, after.ballchasing_id)
         if after.warning and after.warning != before.warning:
             result.warned.append(MatchNote(after.ballchasing_id, stage.step.name, after.warning))
             run.log.warning("Warning for %s: %s", after.ballchasing_id, after.warning)
             run.notices.append(f"Warning for match {after.ballchasing_id}: {after.warning}")
+
+
+def _too_many_failures(stage: Stage, result: StageResult) -> str | None:
+    """Why the stage failed more matches than its failure limit allows, as `result` says, or None if it didn't."""
+    limit = stage.failure_limit
+    if limit is None:
+        return None
+    if result.failed_in_a_row >= limit.in_a_row:
+        failed = f"{result.failed_in_a_row} matches in a row"
+    elif len(result.failed) >= limit.in_run:
+        failed = f"{len(result.failed)} matches in this run"
+    else:
+        return None
+    return (f"the {stage.step.name} failed {failed}. Something other than the matches may be at fault: see each "
+            "one's error in the summary.")
 
 
 def _add_failed(result: StageResult, match: MatchProgress) -> MatchNote:

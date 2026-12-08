@@ -1,6 +1,6 @@
 # Orchestrator
 
-Runs the whole pipeline, so you start one command instead of each job. A run scrapes new replays, then takes a batch of matches through every job, from download to upload, and cleans the files of the uploaded ones.
+Runs the whole pipeline, so you start one command instead of each job. A run cleans the files of the uploaded matches, scrapes new replays, then takes a batch of matches through every job, from download to upload, and cleans again.
 
 It runs on **Windows**, with Windows Python, because it also starts the [renderer](../renderer/README.md), which drives Rocket League and OBS on the same PC. It starts the Docker jobs with `docker compose`, from each job's folder, as their READMEs do.
 
@@ -8,8 +8,9 @@ On each run it:
 
 1. Starts the DB if it is down (`docker compose up --detach --wait db` in `db/`), waits until it is healthy, and applies the pending migrations.
 2. Makes sure no other orchestrator run is in progress. If one is, it logs it and exits without running any job.
-3. Runs the [scraper](../scraper/README.md), which registers up to `SCRAPE_COUNT` (default 5) new replays as `ready`.
-4. Takes up to `BATCH_SIZE` (default 5) matches through each stage. Each stage runs its job once per match, one match at a time, and moves to the next stage once `BATCH_SIZE` matches got through it or no match waits for it:
+3. Cleans up what earlier runs left, with the same two steps it runs at the end (6 and 7): the uploader marks `uploaded` the earlier videos YouTube has finished processing, then the cleaner deletes their files. So the last batch's files are gone before the new batch is rendered.
+4. Runs the [scraper](../scraper/README.md), which registers up to `SCRAPE_COUNT` (default 5) new replays as `ready`.
+5. Takes up to `BATCH_SIZE` (default 5) matches through each stage. Each stage runs its job once per match, one match at a time, and moves to the next stage once `BATCH_SIZE` matches got through it or no match waits for it:
 
    | Stage | Job | Takes the oldest match that is |
    |---|---|---|
@@ -20,9 +21,9 @@ On each run it:
    | Upload | [uploader](../uploader/README.md) | `edited`, with a title, not uploaded yet |
 
    Each upload goes public at the next free slot in `UPLOAD_SLOTS` (see the uploader's README).
-5. Runs the uploader once more if videos wait on YouTube's processing and none waits to be uploaded, so it has nothing to upload. It marks `uploaded` the videos YouTube has finished processing.
-6. Runs the [cleaner](../cleaner/README.md), which deletes the files of every `uploaded` match.
-7. Logs a summary: how many matches each stage got through, and each match that failed, with its error.
+6. Runs the uploader once more if videos wait on YouTube's processing and none waits to be uploaded, so it has nothing to upload. It marks `uploaded` the videos YouTube has finished processing.
+7. Runs the [cleaner](../cleaner/README.md), which deletes the files of every `uploaded` match.
+8. Logs a summary: how many matches each stage got through, and each match that failed, with its error.
 
 Each Docker job rebuilds its image before it runs, so it runs the current code.
 
@@ -43,7 +44,7 @@ Don't run the jobs by hand while the orchestrator runs: a job could take the mat
 
 ### Files on disk
 
-The uploader marks a match `uploaded` only once YouTube has processed its video, which takes a few minutes after the upload. The run doesn't wait for that, so the batch it uploads is usually cleaned by the next run. Up to two batches' files stay on disk: about 1.3 to 1.5 GB per minute of replay, for the render and the edited video. The renderer needs 20 GB free to start.
+The uploader marks a match `uploaded` only once YouTube has processed its video, which takes a few minutes after the upload. The run doesn't wait for that, so the batch it uploads is usually cleaned at the start of the next run, before its scraper. About one batch's files stay on disk between runs, and up to two during a run: about 1.3 to 1.5 GB per minute of replay, for the render and the edited video. The renderer needs 20 GB free to start.
 
 ## Logs
 
@@ -54,16 +55,25 @@ Everything a run prints, its own lines and each job's output, goes to the consol
 2026-12-08 09:00:00 Starting the DB.
 2026-12-08 09:00:01 [db]  Container autohighlights-db-db-1 Healthy
 2026-12-08 09:00:01 Applying the DB migrations.
-2026-12-08 09:00:03 Scraping new replays.
-2026-12-08 09:00:12 [scraper] Registered: 5 new replays.
-2026-12-08 09:00:12 Downloading match 1 of 5: 31a25a88-5ff3-40dd-bb59-504764eed4e3.
-2026-12-08 09:00:16 [downloader] Match:    31a25a88-5ff3-40dd-bb59-504764eed4e3
-2026-12-08 09:00:16 Downloaded: 31a25a88-5ff3-40dd-bb59-504764eed4e3.
+2026-12-08 09:00:03 Checking which uploaded videos YouTube finished processing.
+2026-12-08 09:00:09 [uploader] Uploaded: 6f0e2d4a-8b1c-4e7f-a3d5-9c2b7e1f4a60 (https://youtu.be/Xk3pQ9vR2aT): YouTube finished processing it.
 ...
-2026-12-08 09:01:02 Rendering match 1 of 5: 31a25a88-5ff3-40dd-bb59-504764eed4e3.
+2026-12-08 09:00:10 Cleaning the files of the uploaded matches.
+...
+2026-12-08 09:00:14 [cleaner] Cleaned:  5 matches, 31.20 GB freed
+2026-12-08 09:00:14 Scraping new replays.
+2026-12-08 09:00:23 [scraper] Registered: 5 new replays.
+2026-12-08 09:00:23 Downloading match 1 of 5: 31a25a88-5ff3-40dd-bb59-504764eed4e3.
+2026-12-08 09:00:27 [downloader] Match:    31a25a88-5ff3-40dd-bb59-504764eed4e3
+2026-12-08 09:00:27 Downloaded: 31a25a88-5ff3-40dd-bb59-504764eed4e3.
+...
+2026-12-08 09:01:13 Rendering match 1 of 5: 31a25a88-5ff3-40dd-bb59-504764eed4e3.
+...
+2026-12-08 11:20:30 Checking which uploaded videos YouTube finished processing.
+2026-12-08 11:20:36 [uploader] Waiting:  31a25a88-5ff3-40dd-bb59-504764eed4e3 (https://youtu.be/Lm7tV2cW8qE): YouTube is still processing it.
 ...
 2026-12-08 11:20:40 Cleaning the files of the uploaded matches.
-2026-12-08 11:20:44 [cleaner] Cleaned:  5 matches, 31.20 GB freed
+2026-12-08 11:20:44 [cleaner] No uploaded matches to clean.
 2026-12-08 11:20:44 Summary:
 2026-12-08 11:20:44   Downloaded: 5.
 2026-12-08 11:20:44   Rendered: 4, 1 failed.
@@ -86,8 +96,8 @@ A run that gets through every step exits with code 0, even if some matches faile
 |---|---|
 | A job sets its match to `failed` | `Failed: <match>: <error>`. The stage goes on with the next match. |
 | A job exits without changing its match: Rocket League or OBS is closed, the game lost focus, ballchasing or YouTube can't be reached, YouTube's quota is used up, the disk is full, a setting is wrong | `Run stopped: <job> exited with code <n> and match <match> is still <status>.` The job's own output, above that line, says why. The match stays where it was, for the next run. |
-| A step fails: the DB doesn't get healthy, a migration fails, the scraper or the cleaner fails | `Run stopped: <step> exited with code <n>.` |
-| The uploader's last check fails without changing any video: YouTube sign-in failed, YouTube can't be reached | `Run stopped: uploader exited with code <n>.` The cleaner doesn't run. |
+| A step fails: the DB doesn't get healthy, a migration fails, the scraper or the cleaner fails | `Run stopped: <step> exited with code <n>.` The steps after it don't run: a cleaner that fails at the start stops the run before the scraper. |
+| The uploader's check, at the start or at the end of the run, fails without changing any video: YouTube sign-in failed, YouTube can't be reached | `Run stopped: uploader exited with code <n>.` The steps after it don't run, the cleaner included. |
 | The DB can't be read | `Run stopped: DB error: ...` |
 | `BATCH_SIZE` is not a whole number of 1 or more | `Run stopped: Invalid BATCH_SIZE: ...`, before any step runs. |
 | Docker Desktop is not running | The DB step fails, with Docker's error in the log. Start Docker Desktop and run it again. |

@@ -25,23 +25,21 @@ On each run it:
 
 If there is no `downloaded` match, it prints a message and exits without error.
 
-**Leave the PC alone while it records.** Rocket League mutes its sound when it is not the focused window, so the run stops if the game loses focus.
+**Leave the PC alone while it records.** Rocket League mutes its sound when it is not the focused window, so the render stops if the game loses focus.
 
 ## Failures
 
 | What went wrong | What happens to the match |
 |---|---|
 | **The replay can never be rendered:** none of its pro players is in the replay, or Rocket League reports the file as corrupted | Set to `failed` right away, with the reason in `error` |
-| **The replay did not render, possibly because of the replay itself:** it never started, playback got stuck, the pro's view was lost, or the game crashed | `render_attempts` goes up and the match stays `downloaded` for the next run. On the 3rd attempt it is set to `failed` |
-| **The setup is at fault**, not the match | Nothing is written to the DB. The match stays `downloaded` and its attempts don't change. The message says what to fix |
+| **The replay did not render, possibly because of the replay itself:** it never started, playback got stuck, the pro's view was lost, or the game stopped responding | `render_attempts` goes up and the match stays `downloaded` for the next run. On the 3rd attempt it is set to `failed` |
+| **The setup is at fault**, not the match | Nothing is written to the DB. The match stays `downloaded` and its attempts don't change. The message says what to fix, and the exit code what kind of fault it is |
 
-Setup faults include:
-- Rocket League, BakkesMod or OBS is not open or not set up.
-- The plugin is outdated, or wrote no boost or POV log.
-- Rocket League lost focus, or OBS got no game sound in the first 15 s.
-- Less than 20 GB of free disk space. A video takes about 0.9 GB per minute.
-- The replay file is missing.
-- A DB error.
+Setup faults, by exit code (see [common's exit codes](../common/README.md#exit-codes)):
+- **79** (needs you at the PC): Rocket League, BakkesMod or OBS is not open, crashed or is not set up; the plugin is outdated or wrote no boost or POV log; Rocket League lost focus; OBS got no game sound in the first 15 s. The [orchestrator](../orchestrator/README.md#when-it-needs-you) asks you to fix it, then renders the match again.
+- **78** (setup): less than 20 GB of free disk space (a video takes about 0.9 GB per minute), the replay file is missing, a setting is missing, or a DB or file error.
+
+A match the replay itself failed (set to `failed`, or a counted attempt) exits with code 1.
 
 Whatever goes wrong, the renderer stops the OBS recording, deletes the partial video and logs, and leaves the replay.
 

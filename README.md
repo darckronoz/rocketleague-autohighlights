@@ -37,3 +37,4 @@ IDEAS:
 - [ ] What else can we add to the custom HUD?.
 PoC:
 - [x] Completed
+- [ ] Longer videos of 2, 3 or 4 matches per pro player (we can set a mode of long videos, and if the flag of long videos is true and on DB there are 1 or more players with 3 or more videos on ready or downloaded or rendered then the orchestrator will use those to create a long video with all 3 or 4 videos one after the other).

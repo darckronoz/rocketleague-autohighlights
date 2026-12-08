@@ -4,6 +4,10 @@ PostgreSQL database that tracks every match and its status through the jobs (`re
 
 A match that a job cannot process is set to `failed`, and the reason goes in its `error` column.
 
+A match whose render needs someone at the PC, when nobody answered the [orchestrator](../orchestrator/README.md)'s question in time, is set to `waiting_for_user`. `resume_status` keeps the status it goes back to once you say it can go on, and `error` says why it waits. `resume_status` is set only while a match waits.
+
+`warning` holds a problem that didn't stop the match, such as a thumbnail YouTube refused, so its video went out without it.
+
 The renderer counts its failed attempts in `render_attempts` and stores the pro whose view it recorded in `rendered_player`, shaped like a `pro_players` entry. It also stores every player of the replay in `replay_players`, as `{name, team, pov}` with the name the game shows, for the editor's intro.
 
 The metadata job takes `edited` matches without a `video_title`, and writes the video's YouTube title and description in `video_title` and `video_description`. Their checks are YouTube's limits: a title is not blank and has at most 100 characters, a description has at most 5000 bytes, and neither contains `<` or `>`.

@@ -18,6 +18,8 @@ import psycopg
 from autohighlights_common.jobs import JobExit
 from autohighlights_common.matches import MatchProgress, MatchRepository, MatchStatus
 
+import popups
+from popups import ANSWER_TIMEOUT, Answer, Ask, Buttons
 from steps import RunStep, RunStopped, Step, StepResult, run_step, start_step, stopped
 
 OpenMatches = Callable[[], MatchRepository]
@@ -38,17 +40,21 @@ class Stage:
 
 
 @dataclass(frozen=True)
-class FailedMatch:
+class MatchNote:
+    """A match a job failed or set aside, or finished with a warning, and why."""
+
     ballchasing_id: UUID
     job: str
-    error: str
+    reason: str
 
 
 @dataclass
 class StageResult:
     stage: Stage
     done: int = 0
-    failed: list[FailedMatch] = field(default_factory=list)
+    failed: list[MatchNote] = field(default_factory=list)
+    # Set aside until the user answers: the stage ended at that match.
+    waiting: list[MatchNote] = field(default_factory=list)
 
     @property
     def handled(self) -> int:
@@ -58,14 +64,17 @@ class StageResult:
 
 @dataclass
 class Run:
-    """One run of the pipeline: what it runs the jobs, reads the DB and waits with, which the tests replace with
-    fakes, and what each stage got through so far."""
+    """One run of the pipeline: what it runs the jobs, uses the DB, waits and asks the user with, which the tests
+    replace with fakes, and what it found so far."""
 
     log: logging.Logger
     open_matches: OpenMatches = MatchRepository.from_env
     execute: RunStep = run_step
     sleep: Callable[[float], None] = time.sleep
+    ask: Ask = popups.ask
     results: list[StageResult] = field(default_factory=list)
+    # What the user needs to know once the run ends, for the pop-up at the end.
+    notices: list[str] = field(default_factory=list)
 
 
 def waiting_in(status: MatchStatus, without_title: bool = False) -> NextMatch:
@@ -84,13 +93,17 @@ def waiting_upload(matches: MatchRepository) -> int | None:
     return upload.match_id if upload else None
 
 
-def read_db[T](open_matches: OpenMatches, query: Callable[[MatchRepository], T]) -> T:
+def with_db[T](open_matches: OpenMatches, query: Callable[[MatchRepository], T]) -> T:
     """Run `query` on a connection of its own. No connection is held while a job runs, which can take many minutes."""
     try:
         with open_matches() as matches:
             return query(matches)
     except (psycopg.Error, LookupError) as error:
         raise RunStopped(f"DB error: {error}") from error
+
+
+def matches_count(count: int) -> str:
+    return f"{count} {'match' if count == 1 else 'matches'}"
 
 
 def describe_wait(wait: timedelta) -> str:
@@ -133,20 +146,21 @@ def run_stage(stage: Stage, batch_size: int, result: StageResult, run: Run) -> N
     count: the renderer takes the same match again, and fails it on its last attempt.
 
     A run that leaves its match as it was and exits with JobExit.TEMPORARY is tried again after a wait, until the
-    retries are used up. Any other such run raises RunStopped: then the fault is the setup's, not the match's, and the
-    next match would fail too.
+    retries are used up. One that exits with JobExit.NEEDS_USER asks the user what to do: try again, or set the match
+    aside until they can fix it, which ends the stage. Any other such run raises RunStopped: then the fault is the
+    setup's, not the match's, and the next match would fail too.
 
     Updates `result` as it goes, so a run that stops still reports what the stage did.
     """
     retry = 0
     while result.handled < batch_size:
-        waiting = read_db(run.open_matches, lambda matches: _next_with_progress(stage, matches))
+        waiting = with_db(run.open_matches, lambda matches: _next_with_progress(stage, matches))
         if waiting is None:
             break
         match_id, before = waiting
         description = f"{stage.step.description} match {result.handled + 1} of {batch_size}: {before.ballchasing_id}"
         outcome = start_step(replace(stage.step, description=description), run.log, run.execute)
-        after = read_db(run.open_matches, lambda matches: matches.progress(match_id))
+        after = with_db(run.open_matches, lambda matches: matches.progress(match_id))
 
         if after != before:
             retry = 0
@@ -154,9 +168,45 @@ def run_stage(stage: Stage, batch_size: int, result: StageResult, run: Run) -> N
         elif outcome.exit_code == JobExit.TEMPORARY:
             retry += 1
             wait_to_retry(retry, stage.step, outcome, run)
+        elif outcome.exit_code == JobExit.NEEDS_USER:
+            retry = 0
+            if not _user_fixed(stage, match_id, after, outcome, result, run):
+                break
         else:
             raise RunStopped(f"{stage.step.name} exited with code {outcome.exit_code} and match "
                              f"{after.ballchasing_id} is still {after.status}{outcome.reason()}")
+
+
+def _user_fixed(stage: Stage, match_id: int, match: MatchProgress, outcome: StepResult, result: StageResult,
+                run: Run) -> bool:
+    """Ask the user to fix what the job needs for the match. Returns True if they did, to run the job on it again.
+    Sets the match aside until they answer if they choose to go on without it, or don't answer in time. Raises
+    RunStopped if they choose to stop the run."""
+    job, reason = stage.step.name, outcome.last_line or "It printed no reason."
+    run.log.warning("The %s needs you for match %s. Asking you what to do.", job, match.ballchasing_id)
+    answer = run.ask(
+        f"The {job} needs you for match {match.ballchasing_id}:\n\n{reason}\n\n"
+        "Fix it, then choose:\n"
+        "Try Again: render this match again from the start.\n"
+        "Continue: set this match aside, leave the other renders for the next run, and go on with the run. The next "
+        "run asks you about this match.\n"
+        "Cancel: stop the run.\n\n"
+        f"Without an answer within {describe_wait(ANSWER_TIMEOUT)}, it works as Continue.",
+        Buttons.CANCEL_TRY_CONTINUE,
+    )
+    if answer == Answer.TRY_AGAIN:
+        run.log.info("Trying %s again, as you chose.", match.ballchasing_id)
+        return True
+    if answer == Answer.CANCEL:
+        raise RunStopped(f"you chose to stop it when the {job} needed you for match {match.ballchasing_id}: {reason}")
+
+    with_db(run.open_matches, lambda matches: matches.wait_for_user(match_id, reason))
+    result.waiting.append(MatchNote(match.ballchasing_id, job, reason))
+    why = "you chose" if answer == Answer.CONTINUE else f"nobody answered within {describe_wait(ANSWER_TIMEOUT)}"
+    run.log.warning("Waiting for you: %s, as %s. The %s stage ends here: its other matches wait for the next run.",
+                    match.ballchasing_id, why, job)
+    run.notices.append(f"Match {match.ballchasing_id} waits for you: {reason} The next run asks you about it.")
+    return False
 
 
 def _next_with_progress(stage: Stage, matches: MatchRepository) -> tuple[int, MatchProgress] | None:
@@ -168,9 +218,9 @@ def _count(stage: Stage, before: MatchProgress, after: MatchProgress, result: St
            log: logging.Logger) -> None:
     """Count what the job did to the match, which changed."""
     if after.status == MatchStatus.FAILED:
-        failed = FailedMatch(after.ballchasing_id, stage.step.name, after.error or "No reason was stored.")
+        failed = MatchNote(after.ballchasing_id, stage.step.name, after.error or "No reason was stored.")
         result.failed.append(failed)
-        log.warning("Failed: %s: %s", failed.ballchasing_id, failed.error)
+        log.warning("Failed: %s: %s", failed.ballchasing_id, failed.reason)
     elif after.render_attempts > before.render_attempts:
         log.warning("Trying %s again: its render attempt %d failed.", after.ballchasing_id, after.render_attempts)
     else:
@@ -189,22 +239,27 @@ def check_processing(uploader: Step, run: Run) -> None:
     def processing(matches: MatchRepository) -> int:
         return 0 if matches.next_upload() else len(matches.processing_uploads())
 
-    before = read_db(run.open_matches, processing)
+    before = with_db(run.open_matches, processing)
     if not before:
         return
     result = run_job(uploader, run)
-    if result.exit_code != 0 and read_db(run.open_matches, processing) == before:
+    if result.exit_code != 0 and with_db(run.open_matches, processing) == before:
         raise stopped(uploader, result)
 
 
 def log_summary(results: list[StageResult], log: logging.Logger) -> None:
-    """Each stage's count of matches done and failed, then every failed match with its error."""
+    """Each stage's count of matches done, failed and set aside, then every failed match with its error and every
+    match set aside with why."""
     if not results:
         return
     log.info("Summary:")
     for result in results:
         failed = f", {len(result.failed)} failed" if result.failed else ""
-        log.info("  %s: %d%s.", result.stage.done, result.done, failed)
+        waiting = f", {len(result.waiting)} waiting for you" if result.waiting else ""
+        log.info("  %s: %d%s%s.", result.stage.done, result.done, failed, waiting)
     for result in results:
         for match in result.failed:
-            log.info("  Failed in the %s: %s: %s", match.job, match.ballchasing_id, match.error)
+            log.info("  Failed in the %s: %s: %s", match.job, match.ballchasing_id, match.reason)
+    for result in results:
+        for match in result.waiting:
+            log.info("  Waiting for you: %s: %s", match.ballchasing_id, match.reason)

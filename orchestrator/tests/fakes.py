@@ -6,8 +6,9 @@ from dataclasses import replace
 from types import SimpleNamespace
 from uuid import uuid4
 
-from autohighlights_common.matches import MatchProgress, MatchStatus
+from autohighlights_common.matches import MatchProgress, MatchStatus, WaitingMatch
 
+from popups import Answer, Buttons
 from run_pipeline import STAGES
 from stages import Run
 from steps import Step, StepResult
@@ -26,6 +27,8 @@ class FakeMatches:
 
     def __init__(self, *matches: MatchProgress):
         self.rows = dict(enumerate(matches, start=1))
+        # The status each match waiting for the user goes back to.
+        self.resume: dict[int, MatchStatus] = {}
 
     def __call__(self) -> "FakeMatches":
         return self
@@ -55,6 +58,23 @@ class FakeMatches:
         if match_id not in self.rows:
             raise LookupError(f"Match {match_id} does not exist.")
         return self.rows[match_id]
+
+    def count(self) -> int:
+        return len(self.rows)
+
+    def wait_for_user(self, match_id: int, reason: str) -> None:
+        self.resume[match_id] = self.rows[match_id].status
+        self.change(match_id, status=MatchStatus.WAITING_FOR_USER, error=reason)
+
+    def waiting_for_user(self) -> list[WaitingMatch]:
+        return [WaitingMatch(match_id, self.rows[match_id].ballchasing_id, self.rows[match_id].error)
+                for match_id in self.resume]
+
+    def resume_waiting(self) -> int:
+        for match_id, status in self.resume.items():
+            self.change(match_id, status=status, error=None)
+        resumed, self.resume = len(self.resume), {}
+        return resumed
 
     def change(self, match_id: int, **fields) -> None:
         self.rows[match_id] = replace(self.rows[match_id], **fields)
@@ -112,6 +132,20 @@ class FakeJobs:
         return job(self.matches)
 
 
-def fake_run(log: logging.Logger, jobs: FakeJobs, waits: list[float] | None = None) -> Run:
-    """A run of the fake jobs on their matches table. It adds each wait to `waits` instead of sleeping."""
-    return Run(log, jobs.matches, jobs, (waits if waits is not None else []).append)
+class FakeUser:
+    """A fake `ask`. Each question gets the next of `answers`, or no answer once they run out."""
+
+    def __init__(self, *answers: Answer | None):
+        self.answers = list(answers)
+        self.questions: list[tuple[str, Buttons]] = []
+
+    def __call__(self, text: str, buttons: Buttons) -> Answer | None:
+        self.questions.append((text, buttons))
+        return self.answers.pop(0) if self.answers else None
+
+
+def fake_run(log: logging.Logger, jobs: FakeJobs, waits: list[float] | None = None,
+             user: FakeUser | None = None) -> Run:
+    """A run of the fake jobs on their matches table. It adds each wait to `waits` instead of sleeping, and asks
+    `user`, who answers nothing by default."""
+    return Run(log, jobs.matches, jobs, (waits if waits is not None else []).append, user or FakeUser())

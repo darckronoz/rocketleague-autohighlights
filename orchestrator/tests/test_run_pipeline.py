@@ -5,8 +5,9 @@ import pytest
 
 from autohighlights_common.matches import MatchStatus
 
-from fakes import FakeJobs, FakeMatches, exits, fake_run, match
-from run_pipeline import STAGES, log_file, open_log, run_batch
+from fakes import FakeJobs, FakeMatches, FakeUser, exits, fake_run, match
+from popups import Answer, Buttons
+from run_pipeline import STAGES, WAITING_LISTED, ask_about_waiting, log_file, open_log, run_batch
 from steps import RunStopped, StepResult
 
 DAY = date(2026, 12, 5)
@@ -120,3 +121,83 @@ def test_run_batch_stops_before_cleaning_when_the_first_youtube_check_fails(log)
         run_batch(5, fake_run(log, jobs))
 
     assert jobs.calls == ["uploader"]
+
+
+def waiting_matches(count: int) -> FakeMatches:
+    matches = FakeMatches(*(match(MatchStatus.DOWNLOADED) for _ in range(count)))
+    for match_id in matches.rows:
+        matches.wait_for_user(match_id, f"OBS is not running ({match_id}).")
+    return matches
+
+
+def test_ask_about_waiting_asks_nothing_when_no_match_waits(log):
+    user = FakeUser()
+
+    ask_about_waiting(fake_run(log, FakeJobs(FakeMatches(match(MatchStatus.DOWNLOADED))), user=user))
+
+    assert user.questions == []
+
+
+def test_ask_about_waiting_puts_the_matches_back_in_line_when_the_user_says_yes(log, caplog):
+    matches = waiting_matches(2)
+    user = FakeUser(Answer.YES)
+    run = fake_run(log, FakeJobs(matches), user=user)
+
+    ask_about_waiting(run)
+
+    first, second = matches.rows[1].ballchasing_id, matches.rows[2].ballchasing_id
+    [(question, buttons)] = user.questions
+    assert question.startswith(f"Earlier runs set 2 matches aside until you fix what is wrong:\n\n"
+                               f"{first}: OBS is not running (1).\n{second}: OBS is not running (2).\n\n")
+    assert buttons == Buttons.YES_NO
+    assert matches.statuses() == [MatchStatus.DOWNLOADED, MatchStatus.DOWNLOADED]
+    assert [row.error for row in matches.rows.values()] == [None, None]
+    assert "Put 2 matches back in line, as you chose." in caplog.messages
+    assert run.notices == []
+
+
+def test_ask_about_waiting_leaves_the_matches_waiting_when_the_user_says_no(log, caplog):
+    matches = waiting_matches(1)
+    run = fake_run(log, FakeJobs(matches), user=FakeUser(Answer.NO))
+
+    ask_about_waiting(run)
+
+    assert matches.statuses() == [MatchStatus.WAITING_FOR_USER]
+    assert "Left the 1 match waiting for you, as you chose." in caplog.messages
+    assert run.notices == []
+
+
+def test_ask_about_waiting_leaves_the_matches_waiting_and_tells_at_the_end_when_nobody_answers(log, caplog):
+    matches = waiting_matches(1)
+    run = fake_run(log, FakeJobs(matches))
+
+    ask_about_waiting(run)
+
+    assert matches.statuses() == [MatchStatus.WAITING_FOR_USER]
+    assert "Left the 1 match waiting for you: nobody answered within 5 min." in caplog.messages
+    assert run.notices == ["1 match still waiting for you. The next run asks you again."]
+
+
+def test_ask_about_waiting_lists_only_the_first_matches(log):
+    user = FakeUser(Answer.NO)
+
+    ask_about_waiting(fake_run(log, FakeJobs(waiting_matches(WAITING_LISTED + 2)), user=user))
+
+    [(question, _)] = user.questions
+    assert question.count("OBS is not running") == WAITING_LISTED
+    assert "\n...and 2 more.\n\n" in question
+
+
+def test_run_batch_asks_about_the_waiting_matches_after_cleaning_and_renders_them_first(log):
+    matches = FakeMatches(match(MatchStatus.DOWNLOADED), match(MatchStatus.DOWNLOADED))
+    matches.wait_for_user(1, "OBS is not running.")
+    jobs = FakeJobs(matches)
+    user = FakeUser(Answer.YES)
+    run = fake_run(log, jobs, user=user)
+
+    run_batch(1, run)
+
+    assert jobs.calls[:3] == ["cleaner", "scraper", "renderer"]
+    assert len(user.questions) == 1
+    assert matches.rows[1].status == MatchStatus.EDITED
+    assert matches.rows[2].status == MatchStatus.DOWNLOADED

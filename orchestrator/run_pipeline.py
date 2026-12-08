@@ -19,16 +19,20 @@ from dotenv import load_dotenv
 from autohighlights_common.jobs import parse_count, resolve_host_dir, use_published_db
 from autohighlights_common.matches import MatchRepository, MatchStatus
 
+from popups import ANSWER_TIMEOUT, Answer, Buttons
 from stages import (
     Run,
     Stage,
     StageResult,
     check_processing,
+    describe_wait,
     log_summary,
+    matches_count,
     run_or_stop,
     run_stage,
     waiting_in,
     waiting_upload,
+    with_db,
 )
 from steps import REPO_DIR, RunStopped, compose_step, job_step, renderer_step, run_steps
 
@@ -41,6 +45,8 @@ LOG_DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
 INTERRUPTED_EXIT_CODE = 130
 # Held while a run lasts: two runs at once would drive OBS and the game together, and take each other's matches.
 RUN_LOCK = "orchestrator"
+# The most matches waiting for the user that the question at the start of a run lists, so it fits on the screen.
+WAITING_LISTED = 10
 
 START = (
     compose_step("db", "Starting the DB", "db", "up", "--detach", "--wait", "db"),
@@ -90,11 +96,40 @@ def clean_up(run: Run) -> None:
     run_or_stop(CLEAN, run)
 
 
+def ask_about_waiting(run: Run) -> None:
+    """If earlier runs set matches aside until the user can fix what they need, ask whether they did. Yes puts the
+    matches back in line, ahead of newer ones. No, or no answer in time, leaves them waiting for the next run."""
+    waiting = with_db(run.open_matches, lambda matches: matches.waiting_for_user())
+    if not waiting:
+        return
+    listed = "\n".join(f"{match.ballchasing_id}: {match.reason}" for match in waiting[:WAITING_LISTED])
+    if len(waiting) > WAITING_LISTED:
+        listed += f"\n...and {len(waiting) - WAITING_LISTED} more."
+    waiting_count = matches_count(len(waiting))
+    run.log.warning("Asking you whether to put the %s waiting for you back in line.", waiting_count)
+    answer = run.ask(
+        f"Earlier runs set {waiting_count} aside until you fix what is wrong:\n\n{listed}\n\n"
+        "Fixed? Yes puts every match set aside back in line, ahead of newer matches. No leaves them waiting, and the "
+        f"next run asks again. Without an answer within {describe_wait(ANSWER_TIMEOUT)}, it works as No.",
+        Buttons.YES_NO,
+    )
+    if answer == Answer.YES:
+        resumed = with_db(run.open_matches, lambda matches: matches.resume_waiting())
+        run.log.info("Put %s back in line, as you chose.", matches_count(resumed))
+    elif answer == Answer.NO:
+        run.log.info("Left the %s waiting for you, as you chose.", waiting_count)
+    else:
+        run.log.warning("Left the %s waiting for you: nobody answered within %s.", waiting_count,
+                        describe_wait(ANSWER_TIMEOUT))
+        run.notices.append(f"{waiting_count} still waiting for you. The next run asks you again.")
+
+
 def run_batch(batch_size: int, run: Run) -> None:
-    """Clean up what earlier runs left, scrape new replays, take up to `batch_size` matches through each stage, then
-    clean up again. Each stage's result is added to the run's results as it starts. Raises RunStopped if the run
-    can't go on."""
+    """Clean up what earlier runs left, ask about the matches waiting for the user, scrape new replays, take up to
+    `batch_size` matches through each stage, then clean up again. Each stage's result is added to the run's results
+    as it starts. Raises RunStopped if the run can't go on."""
     clean_up(run)
+    ask_about_waiting(run)
     run_or_stop(SCRAPE, run)
     for stage in STAGES:
         result = StageResult(stage)

@@ -1,11 +1,14 @@
 from collections.abc import Iterator, Sequence
+from contextlib import nullcontext
 
 import pytest
+import requests
 
-from autohighlights_common.jobs import JobExit
-from autohighlights_common.matches import ProPlayer
+from autohighlights_common.ballchasing import API_BASE_URL
+from autohighlights_common.jobs import TOKEN_HINT, JobExit
+from autohighlights_common.matches import MatchRepository, ProPlayer
 
-from scrape_replays import register_new_replays, scrape_count
+from scrape_replays import check_ready, register_new_replays, scrape_count
 
 
 class FakeMatches:
@@ -95,3 +98,44 @@ def test_scrape_count_rejects_anything_but_a_whole_number_of_one_or_more(monkeyp
 
     assert exited.value.code == JobExit.SETUP
     assert capsys.readouterr().err.startswith("Invalid SCRAPE_COUNT")
+
+
+class FakeSession:
+    """Answers every GET with `status`, and records the URLs."""
+
+    def __init__(self, status: int):
+        self.status = status
+        self.urls: list[str] = []
+
+    def get(self, url: str, timeout: float) -> requests.Response:
+        self.urls.append(url)
+        response = requests.Response()
+        response.status_code = self.status
+        response.url = url
+        return response
+
+
+@pytest.fixture
+def db(monkeypatch) -> list[str]:
+    """Stands in for the DB: records each connection the job opens."""
+    opened = []
+    monkeypatch.setattr(MatchRepository, "from_env", lambda: opened.append("connection") or nullcontext())
+    return opened
+
+
+def test_check_ready_connects_to_the_db_and_pings_ballchasing(db, capsys):
+    session = FakeSession(200)
+
+    check_ready(session)
+
+    assert db == ["connection"]
+    assert session.urls == [f"{API_BASE_URL}/"]
+    assert capsys.readouterr().out.startswith("Ready:")
+
+
+def test_check_ready_exits_with_setup_when_ballchasing_refuses_the_token(db, capsys):
+    with pytest.raises(SystemExit) as exited:
+        check_ready(FakeSession(401))
+
+    assert exited.value.code == JobExit.SETUP
+    assert capsys.readouterr().err.strip().endswith(TOKEN_HINT)

@@ -40,6 +40,16 @@ The image installs the shared [`common`](../common/README.md) package.
 
 The [orchestrator](../orchestrator/README.md) runs it the same way, after making sure the DB is up and cleaning up what earlier runs left. It sets `SCRAPE_COUNT` for each run to the new replays its batch needs, over the value in `.env`.
 
+## Check
+
+To check the setup without registering any replay, from the `scraper` folder:
+
+```bash
+docker compose --env-file ../.env run --rm --build scraper python scrape_replays.py --check
+```
+
+It connects to the DB and asks ballchasing whether it accepts `BALLCHASING_API_TOKEN`, then prints `Ready:`. It skips `SCRAPE_COUNT`, which the orchestrator sets for each run. A problem ends it with the message and the [exit code](../common/README.md#exit-codes) a run would give. The orchestrator runs this check before each run.
+
 ## Tests
 
 The tests register replays from a made-up ballchasing list into a fake `matches` table, so they need neither ballchasing nor the DB. From the `scraper` folder:

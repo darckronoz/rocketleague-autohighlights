@@ -2,8 +2,10 @@
 
 from collections.abc import Iterable
 
-from autohighlights_common.ballchasing import create_session
-from autohighlights_common.jobs import JobExit, exit_job, exit_on_error, parse_count, require_env
+import requests
+
+from autohighlights_common.ballchasing import create_session, ping
+from autohighlights_common.jobs import JobExit, exit_job, exit_on_error, parse_count, parse_job_arguments, require_env
 from autohighlights_common.matches import MatchRepository
 
 from ballchasing import (
@@ -51,9 +53,21 @@ def register_new_replays(replays: Iterable[dict], matches: MatchRepository, coun
     return registered
 
 
+def check_ready(session: requests.Session) -> None:
+    """Connect to the DB and make sure ballchasing accepts the token, without registering any replay. SCRAPE_COUNT is
+    left out: the orchestrator sets it for each run."""
+    with exit_on_error(), MatchRepository.from_env():
+        ping(session)
+    print("Ready:    the DB and ballchasing accept the settings.")
+
+
 def main() -> None:
-    count = scrape_count()
+    check = parse_job_arguments(__doc__).check
     session = create_session(require_env("BALLCHASING_API_TOKEN"))
+    if check:
+        check_ready(session)
+        return
+    count = scrape_count()
     repository = MatchRepository.from_env()
 
     with exit_on_error(), repository as matches:

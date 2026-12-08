@@ -19,7 +19,7 @@ from autohighlights_common.jobs import JobExit
 from autohighlights_common.matches import MatchProgress, MatchRepository, MatchStatus
 
 import popups
-from popups import ANSWER_TIMEOUT, Answer, Ask, Buttons
+from popups import ANSWER_TIMEOUT, Answer, Ask, Buttons, Tell
 from steps import RunStep, RunStopped, Step, StepResult, run_step, start_step, stopped
 
 OpenMatches = Callable[[], MatchRepository]
@@ -55,6 +55,8 @@ class StageResult:
     failed: list[MatchNote] = field(default_factory=list)
     # Set aside until the user answers: the stage ended at that match.
     waiting: list[MatchNote] = field(default_factory=list)
+    # Done, with a problem that didn't stop them, such as a thumbnail YouTube refused.
+    warned: list[MatchNote] = field(default_factory=list)
 
     @property
     def handled(self) -> int:
@@ -64,7 +66,7 @@ class StageResult:
 
 @dataclass
 class Run:
-    """One run of the pipeline: what it runs the jobs, uses the DB, waits and asks the user with, which the tests
+    """One run of the pipeline: what it runs the jobs, uses the DB, waits and reaches the user with, which the tests
     replace with fakes, and what it found so far."""
 
     log: logging.Logger
@@ -72,6 +74,7 @@ class Run:
     execute: RunStep = run_step
     sleep: Callable[[float], None] = time.sleep
     ask: Ask = popups.ask
+    tell: Tell = popups.tell
     results: list[StageResult] = field(default_factory=list)
     # What the user needs to know once the run ends, for the pop-up at the end.
     notices: list[str] = field(default_factory=list)
@@ -174,7 +177,7 @@ def run_stage(stage: Stage, batch_size: int, result: StageResult, run: Run) -> N
 
         if after != before:
             retry = 0
-            _count(stage, before, after, result, run.log)
+            _count(stage, before, after, result, run)
         elif outcome.exit_code == JobExit.TEMPORARY:
             retry += 1
             wait_to_retry(retry, stage.step, outcome, run)
@@ -227,18 +230,21 @@ def _next_with_progress(stage: Stage, matches: MatchRepository) -> tuple[int, Ma
     return None if match_id is None else (match_id, matches.progress(match_id))
 
 
-def _count(stage: Stage, before: MatchProgress, after: MatchProgress, result: StageResult,
-           log: logging.Logger) -> None:
+def _count(stage: Stage, before: MatchProgress, after: MatchProgress, result: StageResult, run: Run) -> None:
     """Count what the job did to the match, which changed."""
     if after.status == MatchStatus.FAILED:
         failed = MatchNote(after.ballchasing_id, stage.step.name, after.error or "No reason was stored.")
         result.failed.append(failed)
-        log.warning("Failed: %s: %s", failed.ballchasing_id, failed.reason)
+        run.log.warning("Failed: %s: %s", failed.ballchasing_id, failed.reason)
     elif after.render_attempts > before.render_attempts:
-        log.warning("Trying %s again: its render attempt %d failed.", after.ballchasing_id, after.render_attempts)
+        run.log.warning("Trying %s again: its render attempt %d failed.", after.ballchasing_id, after.render_attempts)
     else:
         result.done += 1
-        log.info("%s: %s.", stage.done, after.ballchasing_id)
+        run.log.info("%s: %s.", stage.done, after.ballchasing_id)
+        if after.warning and after.warning != before.warning:
+            result.warned.append(MatchNote(after.ballchasing_id, stage.step.name, after.warning))
+            run.log.warning("Warning for %s: %s", after.ballchasing_id, after.warning)
+            run.notices.append(f"Warning for match {after.ballchasing_id}: {after.warning}")
 
 
 def check_processing(uploader: Step, run: Run) -> None:
@@ -262,19 +268,24 @@ def check_processing(uploader: Step, run: Run) -> None:
         raise stopped(uploader, result)
 
 
-def log_summary(results: list[StageResult], log: logging.Logger) -> None:
-    """Each stage's count of matches done, failed and set aside, then every failed match with its error and every
-    match set aside with why."""
-    if not results:
+def log_summary(run: Run) -> None:
+    """Each stage's count of matches done, failed and set aside, then every failed match with its error, every match
+    set aside with why, every warning, and why uploads were paused."""
+    if not run.results and not run.uploads_paused:
         return
-    log.info("Summary:")
-    for result in results:
+    run.log.info("Summary:")
+    for result in run.results:
         failed = f", {len(result.failed)} failed" if result.failed else ""
         waiting = f", {len(result.waiting)} waiting for you" if result.waiting else ""
-        log.info("  %s: %d%s%s.", result.stage.done, result.done, failed, waiting)
-    for result in results:
+        run.log.info("  %s: %d%s%s.", result.stage.done, result.done, failed, waiting)
+    for result in run.results:
         for match in result.failed:
-            log.info("  Failed in the %s: %s: %s", match.job, match.ballchasing_id, match.reason)
-    for result in results:
+            run.log.info("  Failed in the %s: %s: %s", match.job, match.ballchasing_id, match.reason)
+    for result in run.results:
         for match in result.waiting:
-            log.info("  Waiting for you: %s: %s", match.ballchasing_id, match.reason)
+            run.log.info("  Waiting for you: %s: %s", match.ballchasing_id, match.reason)
+    for result in run.results:
+        for match in result.warned:
+            run.log.info("  Warning for %s: %s", match.ballchasing_id, match.reason)
+    if run.uploads_paused:
+        run.log.info("  Uploads paused: %s", run.uploads_paused)

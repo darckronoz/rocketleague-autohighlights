@@ -356,12 +356,37 @@ def test_check_processing_goes_on_when_the_uploader_failed_a_video_that_youtube_
     assert matches.statuses() == [MatchStatus.FAILED]
 
 
+THUMBNAIL_REFUSED = "YouTube refused the thumbnail 3 times, so the video goes public with one YouTube picks."
+
+
+def test_run_stage_tells_about_a_match_done_with_a_warning(log, caplog):
+    matches = FakeMatches(match(MatchStatus.EDITED, titled=True))
+    jobs = FakeJobs(matches, uploader=[takes_next("uploader", thumbnail_set=True, warning=THUMBNAIL_REFUSED)])
+    run = fake_run(log, jobs)
+    result = StageResult(UPLOAD)
+
+    run_stage(UPLOAD, 5, result, run)
+
+    ballchasing_id = matches.rows[1].ballchasing_id
+    assert result.done == 1
+    assert result.warned == [MatchNote(ballchasing_id, "uploader", THUMBNAIL_REFUSED)]
+    assert f"Warning for {ballchasing_id}: {THUMBNAIL_REFUSED}" in caplog.messages
+    assert run.notices == [f"Warning for match {ballchasing_id}: {THUMBNAIL_REFUSED}"]
+
+
+def summary(log, *results: StageResult, uploads_paused: str | None = None) -> None:
+    run = fake_run(log, FakeJobs(FakeMatches()))
+    run.results.extend(results)
+    run.uploads_paused = uploads_paused
+    log_summary(run)
+
+
 def test_log_summary_lists_each_stage_then_each_failed_match(log, caplog):
     failed = match(MatchStatus.FAILED)
     download, render = StageResult(DOWNLOAD, done=2), StageResult(RENDER, done=1)
     render.failed.append(MatchNote(failed.ballchasing_id, "renderer", "Render rejected: no pro in the replay."))
 
-    log_summary([download, render], log)
+    summary(log, download, render)
 
     assert caplog.messages == [
         "Summary:",
@@ -371,21 +396,31 @@ def test_log_summary_lists_each_stage_then_each_failed_match(log, caplog):
     ]
 
 
-def test_log_summary_lists_the_matches_waiting_for_the_user(log, caplog):
-    waiting = match(MatchStatus.WAITING_FOR_USER)
-    render = StageResult(RENDER, done=1)
+def test_log_summary_lists_the_matches_waiting_for_the_user_the_warnings_and_why_uploads_were_paused(log, caplog):
+    waiting, warned = match(MatchStatus.WAITING_FOR_USER), match(MatchStatus.EDITED)
+    render, upload = StageResult(RENDER, done=1), StageResult(UPLOAD, done=1)
     render.waiting.append(MatchNote(waiting.ballchasing_id, "renderer", LOST_FOCUS))
+    upload.warned.append(MatchNote(warned.ballchasing_id, "uploader", THUMBNAIL_REFUSED))
 
-    log_summary([render], log)
+    summary(log, render, upload, uploads_paused=QUOTA)
 
     assert caplog.messages == [
         "Summary:",
         "  Rendered: 1, 1 waiting for you.",
+        "  Uploaded: 1.",
         f"  Waiting for you: {waiting.ballchasing_id}: {LOST_FOCUS}",
+        f"  Warning for {warned.ballchasing_id}: {THUMBNAIL_REFUSED}",
+        f"  Uploads paused: {QUOTA}",
     ]
 
 
+def test_log_summary_says_why_uploads_were_paused_before_any_stage_started(log, caplog):
+    summary(log, uploads_paused=QUOTA)
+
+    assert caplog.messages == ["Summary:", f"  Uploads paused: {QUOTA}"]
+
+
 def test_log_summary_logs_nothing_before_any_stage_started(log, caplog):
-    log_summary([], log)
+    summary(log)
 
     assert caplog.messages == []

@@ -160,12 +160,12 @@ def run_batch(batch_size: int, run: Run) -> None:
 
 
 def run_pipeline(run: Run) -> bool:
-    """Start the DB, then run a batch unless another run is in progress. Returns whether the run got through it all."""
+    """Start the DB, then run a batch unless another run is in progress. Returns whether the run got through it all.
+    The run lock is released when it returns."""
     try:
         batch_size = parse_count("BATCH_SIZE", os.getenv("BATCH_SIZE") or DEFAULT_BATCH_SIZE)
     except ValueError as error:
-        run.log.error("Run stopped: %s", error)
-        return False
+        return run_stopped(run, str(error))
     try:
         run_steps(START, run.log, run.execute)
         with MatchRepository.from_env() as matches:
@@ -174,12 +174,27 @@ def run_pipeline(run: Run) -> bool:
                 return True
             run_batch(batch_size, run)
     except RunStopped as error:
-        run.log.error("Run stopped: %s", error)
-        return False
+        return run_stopped(run, str(error))
     except psycopg.Error as error:
-        run.log.error("Run stopped: DB error: %s", error)
-        return False
+        return run_stopped(run, f"DB error: {error}")
     return True
+
+
+def run_stopped(run: Run, reason: str) -> bool:
+    """Log why the run stopped, and put it first among what to tell the user. Returns False, as the run failed."""
+    run.log.error("Run stopped: %s", reason)
+    run.notices.insert(0, f"The run stopped: {reason}")
+    return False
+
+
+def tell_notices(run: Run, log_path: Path) -> None:
+    """Tell the user what needs them, if anything, in a box that doesn't hold the run open."""
+    if not run.notices:
+        return
+    try:
+        run.tell("\n\n".join([*run.notices, f"The log: {log_path}"]))
+    except OSError as error:
+        run.log.warning("Could not show what needs you in a pop-up: %s", error)
 
 
 def main() -> None:
@@ -192,21 +207,23 @@ def main() -> None:
         # It printed why. The orchestrator's own exit codes are 0, 1 and 130, not the jobs' JobExit codes.
         sys.exit(1)
     logs_dir = resolve_host_dir("LOGS_HOST_DIR", DEFAULT_LOGS_DIR, ORCHESTRATOR_DIR)
+    today = date.today()
     started = time.monotonic()
 
     try:
-        with open_log(logs_dir, date.today()) as log:
+        with open_log(logs_dir, today) as log:
             run = Run(log)
             log.info("Run started.")
             try:
                 succeeded = run_pipeline(run)
             except KeyboardInterrupt:
-                log_summary(run.results, log)
+                log_summary(run)
                 log.error("Run interrupted.")
                 sys.exit(INTERRUPTED_EXIT_CODE)
-            log_summary(run.results, log)
+            log_summary(run)
             if succeeded:
                 log.info("Run finished in %s.", timedelta(seconds=round(time.monotonic() - started)))
+            tell_notices(run, log_file(logs_dir, today))
     except OSError as error:
         sys.exit(f"Could not write the log in {logs_dir}: {error}")
 

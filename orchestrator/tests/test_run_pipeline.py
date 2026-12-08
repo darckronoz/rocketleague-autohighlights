@@ -8,7 +8,17 @@ from autohighlights_common.matches import MatchStatus
 
 from fakes import FakeJobs, FakeMatches, FakeUser, exits, fake_run, match, scrapes
 from popups import Answer, Buttons
-from run_pipeline import STAGES, UPLOAD, WAITING_LISTED, ask_about_waiting, log_file, open_log, run_batch
+from run_pipeline import (
+    STAGES,
+    UPLOAD,
+    WAITING_LISTED,
+    ask_about_waiting,
+    log_file,
+    open_log,
+    run_batch,
+    run_stopped,
+    tell_notices,
+)
 from steps import RunStopped, StepResult
 
 DAY = date(2026, 12, 5)
@@ -267,3 +277,48 @@ def test_run_batch_skips_the_last_youtube_check_but_still_cleans_when_youtube_ta
 
     assert jobs.calls == ["cleaner", "scraper", "uploader", "cleaner"]
     assert run.uploads_paused == QUOTA
+
+
+def test_run_stopped_logs_why_and_tells_it_first(log, caplog):
+    run = fake_run(log, FakeJobs(FakeMatches()))
+    run.notices.append(f"The scraper added no matches: {NO_NEW_REPLAYS}")
+
+    assert run_stopped(run, "downloader failed with a temporary error 4 times in a row: timed out") is False
+
+    assert caplog.messages == ["Run stopped: downloader failed with a temporary error 4 times in a row: timed out"]
+    assert run.notices == [
+        "The run stopped: downloader failed with a temporary error 4 times in a row: timed out",
+        f"The scraper added no matches: {NO_NEW_REPLAYS}",
+    ]
+
+
+def test_tell_notices_shows_every_notice_and_the_log_file(log, tmp_path):
+    told = []
+    run = fake_run(log, FakeJobs(FakeMatches()), told=told)
+    run.notices.extend(["The run stopped: DB error: connection refused", f"Uploads paused: {QUOTA}"])
+
+    tell_notices(run, log_file(tmp_path, DAY))
+
+    assert told == [f"The run stopped: DB error: connection refused\n\nUploads paused: {QUOTA}\n\n"
+                    f"The log: {tmp_path / 'orchestrator-2026-12-05.log'}"]
+
+
+def test_tell_notices_shows_nothing_when_nothing_needs_the_user(log, tmp_path):
+    told = []
+
+    tell_notices(fake_run(log, FakeJobs(FakeMatches()), told=told), log_file(tmp_path, DAY))
+
+    assert told == []
+
+
+def test_tell_notices_logs_when_the_pop_up_cannot_be_shown(log, caplog, tmp_path):
+    def broken(text: str) -> None:
+        raise FileNotFoundError("no python.exe")
+
+    run = fake_run(log, FakeJobs(FakeMatches()))
+    run.tell = broken
+    run.notices.append(f"Uploads paused: {QUOTA}")
+
+    tell_notices(run, log_file(tmp_path, DAY))
+
+    assert caplog.messages == ["Could not show what needs you in a pop-up: no python.exe"]

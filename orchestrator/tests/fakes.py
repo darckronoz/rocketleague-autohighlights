@@ -155,8 +155,15 @@ class FakeUser:
         return self.answers.pop(0) if self.answers else None
 
 
-def fake_run(log: logging.Logger, jobs: FakeJobs, waits: list[float] | None = None,
-             user: FakeUser | None = None) -> Run:
-    """A run of the fake jobs on their matches table. It adds each wait to `waits` instead of sleeping, and asks
-    `user`, who answers nothing by default."""
-    return Run(log, jobs.matches, jobs, (waits if waits is not None else []).append, user or FakeUser())
+def fake_run(log: logging.Logger, jobs: FakeJobs, waits: list[float] | None = None, user: FakeUser | None = None,
+             told: list[str] | None = None) -> Run:
+    """A run of the fake jobs on their matches table. It adds each wait to `waits` instead of sleeping, asks `user`,
+    who answers nothing by default, and adds what it tells the user to `told`."""
+    return Run(
+        log,
+        open_matches=jobs.matches,
+        execute=jobs,
+        sleep=(waits if waits is not None else []).append,
+        ask=user or FakeUser(),
+        tell=(told if told is not None else []).append,
+    )

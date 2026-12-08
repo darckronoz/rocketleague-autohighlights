@@ -97,6 +97,25 @@ At the end it prints:
 - How many frames per second Rocket League drew, on average and at its lowest. If it drew fewer than the 60 fps OBS records, OBS repeats frames and the video stutters, so the renderer prints a warning.
 - How long the whole run took.
 
+## Check
+
+To check that a render could start, without rendering anything, from the `renderer` folder:
+
+```powershell
+.venv-win\Scripts\python render_replay.py --check
+```
+
+With the DB up, and Rocket League (BakkesMod injected) and OBS open, it makes sure:
+
+- the renders folder has 20 GB free
+- it can connect to the DB
+- BakkesMod rcon takes its password
+- Rocket League runs the AutoHighlights plugin at the version the renderer needs. It loads the plugin if needed, as a render does.
+- OBS is reachable, not recording, and has the `autohighlights` profile with the right output settings
+- OBS's Game Capture finds the Rocket League window
+
+To check OBS, it switches OBS to the `autohighlights` profile and scene collection, as a render does. It loads no replay, doesn't take the focus and deletes no file. Then it prints `Ready:`. A problem ends it with the message and the [exit code](../common/README.md#exit-codes) a render would give: 79 for the game, BakkesMod or OBS, and 78 for the rest. The orchestrator runs this check before each run.
+
 ## Tests
 
 The pro selection and matching, and the timing of the boost and POV logs, have unit tests:

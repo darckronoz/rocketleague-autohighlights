@@ -72,6 +72,8 @@ docker compose --env-file ../.env run --rm --build uploader
 
 The image installs `google-auth`, `google-auth-oauthlib` (for `authorize.py`) and the shared [`common`](../common/README.md) package. It mounts `EDITS_HOST_DIR` and `THUMBNAILS_HOST_DIR` read-only.
 
+The [orchestrator](../orchestrator/README.md) runs it the same way, once per match of its batch. It runs it once more when videos wait on YouTube's processing and none waits to be uploaded.
+
 ## Tests
 
 The tests check the publish slots and run the YouTube client against a fake YouTube server that follows the resumable upload protocol and answers `videos.list`. They need no Google account. From the `uploader` folder:

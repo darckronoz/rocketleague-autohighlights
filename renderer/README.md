@@ -91,6 +91,8 @@ Open OBS, then Rocket League with BakkesMod injected, and stay at the main menu.
 .venv-win\Scripts\python render_replay.py
 ```
 
+The [orchestrator](../orchestrator/README.md) runs it the same way, once per match of its batch.
+
 At the end it prints:
 
 - How many frames OBS skipped. Many skipped frames mean the GPU is too busy. Capping Rocket League's frame rate leaves OBS more headroom.

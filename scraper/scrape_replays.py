@@ -1,10 +1,9 @@
 """Register the most recent untracked ranked doubles pro replays from ballchasing.com as ready matches."""
 
-import sys
 from collections.abc import Iterable
 
 from autohighlights_common.ballchasing import create_session
-from autohighlights_common.jobs import exit_on_error, parse_count, require_env
+from autohighlights_common.jobs import JobExit, exit_job, exit_on_error, parse_count, require_env
 from autohighlights_common.matches import MatchRepository
 
 from ballchasing import (
@@ -23,7 +22,7 @@ def scrape_count() -> int:
     try:
         return parse_count("SCRAPE_COUNT", require_env("SCRAPE_COUNT"))
     except ValueError as error:
-        sys.exit(str(error))
+        exit_job(JobExit.SETUP, str(error))
 
 
 def register_new_replays(replays: Iterable[dict], matches: MatchRepository, count: int) -> int:

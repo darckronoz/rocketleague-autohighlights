@@ -21,7 +21,10 @@ def download_file(session: requests.Session, url: str, dest: Path) -> None:
     partial = dest.with_name(f"{dest.name}.part")
     try:
         with session.get(url, stream=True, timeout=TIMEOUT_SECONDS) as response:
-            response.raise_for_status()
+            if not response.ok:
+                # Read while the stream is open, so the error message can show the body.
+                _ = response.content
+                response.raise_for_status()
             with partial.open("wb") as file:
                 for chunk in response.iter_content(chunk_size=DOWNLOAD_CHUNK_BYTES):
                     file.write(chunk)

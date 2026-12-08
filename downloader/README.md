@@ -13,7 +13,9 @@ If there is no `ready` match, it prints a message and exits without error.
 ## Failures
 
 - **The replay is gone from ballchasing** (HTTP 404 or 410): the match is set to `failed`, with the reason in its `error` column, and the job exits with code 1. That match is not tried again.
-- **Anything else** (invalid token, rate limit, ballchasing or network down, disk or DB error): nothing is written to the DB, so the match stays `ready` for the next run. No partial file is left behind, and the job exits with code 1.
+- **Anything else**: nothing is written to the DB, so the match stays `ready`. No partial file is left behind. The exit code says what kind of error it was (see [common's exit codes](../common/README.md#exit-codes)):
+  - **75** (temporary): ballchasing or the network is down, a timeout, HTTP 429 or 5xx. The [orchestrator](../orchestrator/README.md) tries again after a wait.
+  - **78** (setup): an invalid token or another HTTP error, a missing setting, a disk or DB error.
 - **The job is killed mid-download**: the DB rolls the claim back, so the match stays `ready`. The next run overwrites any leftover `.part` file.
 
 ## Setup

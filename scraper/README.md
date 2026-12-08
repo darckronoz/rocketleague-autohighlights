@@ -13,7 +13,15 @@ Replays with a pro player that has no platform ID are skipped.
 
 If the window has fewer than `SCRAPE_COUNT` new replays, it registers those and prints, for example, `Registered 2 of 5`. If every replay in the window is already tracked, it prints a message. Both exit without error.
 
-`SCRAPE_COUNT` must be a whole number of 1 or more. Otherwise the job exits with code 1 before it reads ballchasing.
+`SCRAPE_COUNT` must be a whole number of 1 or more. Otherwise the job exits with code 78 (setup) before it reads ballchasing.
+
+## Failures
+
+The exit code says what kind of error it was (see [common's exit codes](../common/README.md#exit-codes)). The replays registered before the error stay registered.
+
+- **75** (temporary): ballchasing or the network is down, a timeout, HTTP 429 or 5xx. The [orchestrator](../orchestrator/README.md) runs it again after a wait.
+- **78** (setup): an invalid token or another HTTP error, a missing or invalid setting, a DB error.
+- **1**: anything unexpected, such as a reply from ballchasing in a shape it doesn't know.
 
 ## Setup
 

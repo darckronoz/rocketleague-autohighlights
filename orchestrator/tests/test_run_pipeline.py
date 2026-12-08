@@ -8,6 +8,7 @@ from autohighlights_common.matches import MatchStatus
 
 from fakes import NO_NEW_REPLAYS, FakeJobs, FakeMatches, FakeUser, exits, fake_run, match, succeeds, takes_next
 from popups import Answer, Buttons
+from readiness import CHECK
 from run_pipeline import (
     STAGES,
     UPLOAD,
@@ -370,6 +371,119 @@ def test_run_pipeline_stops_before_any_step_when_the_videos_asked_for_are_invali
 
     assert jobs.calls == []
     assert run.notices == ["The run stopped: Invalid --videos: 'many'. Use a whole number of 1 or more."]
+
+
+def test_run_pipeline_lists_every_invalid_setting(log, monkeypatch):
+    monkeypatch.setenv("BATCH_SIZE", "0")
+    jobs = FakeJobs(FakeMatches())
+    run = fake_run(log, jobs)
+
+    assert run_pipeline(run, "many") is False
+
+    assert jobs.calls == []
+    assert run.notices == ["The run stopped: Invalid --videos: 'many'. Use a whole number of 1 or more. "
+                           "Invalid BATCH_SIZE: '0'. Use a whole number of 1 or more."]
+
+
+START_CALLS = ["docker", "db", "migrate"]
+CHECKED = [f"{job} {CHECK}" for job in
+           ("scraper", "downloader", "renderer", "editor", "metadata", "uploader", "cleaner")]
+OBS_CLOSED = "Cannot connect to OBS on port 4455. Is OBS open?"
+
+
+@pytest.fixture
+def default_batch_size(monkeypatch):
+    monkeypatch.delenv("BATCH_SIZE", raising=False)
+
+
+@pytest.mark.usefixtures("default_batch_size")
+def test_run_pipeline_makes_sure_everything_is_ready_before_the_clean_up(log, caplog):
+    jobs = FakeJobs(FakeMatches(), new_replays=1)
+    run = fake_run(log, jobs)
+
+    assert run_pipeline(run, "1") is True
+
+    assert jobs.calls[:len(START_CALLS) + len(CHECKED) + 2] == [*START_CALLS, *CHECKED, "cleaner", "scraper"]
+    ready = caplog.messages.index("Everything is ready to run.")
+    assert ready < caplog.messages.index("Putting 1 video on YouTube, in batches of up to 5.")
+    assert run.notices == []
+
+
+@pytest.mark.usefixtures("default_batch_size")
+def test_run_pipeline_does_not_start_the_run_until_every_check_passes(log, caplog):
+    jobs = FakeJobs(FakeMatches(), new_replays=1, checks={"renderer": [exits(JobExit.NEEDS_USER, OBS_CLOSED)]})
+    run = fake_run(log, jobs)
+
+    assert run_pipeline(run, "1") is False
+
+    assert jobs.calls == [*START_CALLS, *CHECKED]
+    assert run.notices == [
+        "The run stopped: 1 check failed. Fix what it says, then try again.",
+        f"Not ready: renderer exited with code 79: {OBS_CLOSED}",
+    ]
+    assert caplog.messages[-1] == "Run stopped: 1 check failed. Fix what it says, then try again."
+
+
+@pytest.mark.usefixtures("default_batch_size")
+def test_run_pipeline_checks_nothing_else_when_docker_is_not_running(log):
+    jobs = FakeJobs(FakeMatches(), docker=[exits(1, "error during connect")])
+    run = fake_run(log, jobs)
+
+    assert run_pipeline(run, "1") is False
+
+    assert jobs.calls == ["docker"]
+    assert run.notices == ["The run stopped: Docker is not running. Start Docker Desktop, then try again. Docker "
+                           "says: error during connect"]
+
+
+@pytest.mark.usefixtures("default_batch_size")
+def test_run_pipeline_leaves_the_jobs_to_another_run_in_progress_without_checking_them(log, caplog):
+    jobs = FakeJobs(FakeMatches(locked=True))
+    run = fake_run(log, jobs)
+
+    assert run_pipeline(run, "1") is True
+
+    assert jobs.calls == START_CALLS
+    assert caplog.messages[-1] == "Another orchestrator run is in progress, so this one leaves the jobs to it."
+
+
+@pytest.mark.usefixtures("default_batch_size")
+def test_run_pipeline_check_only_makes_sure_everything_is_ready_and_runs_no_job(log, caplog):
+    jobs = FakeJobs(FakeMatches(), new_replays=5)
+    run = fake_run(log, jobs)
+
+    assert run_pipeline(run, None, check_only=True) is True
+
+    assert jobs.calls == [*START_CALLS, *CHECKED]
+    assert run.results == []
+    assert run.notices == []
+    assert caplog.messages[-1] == "Everything is ready to run."
+
+
+@pytest.mark.usefixtures("default_batch_size")
+def test_run_pipeline_check_only_lists_what_is_not_ready(log, caplog):
+    jobs = FakeJobs(FakeMatches(), checks={"renderer": [exits(JobExit.NEEDS_USER, OBS_CLOSED)]})
+    run = fake_run(log, jobs)
+
+    assert run_pipeline(run, None, check_only=True) is False
+
+    assert run.notices == [
+        "The check stopped: 1 check failed. Fix what it says, then try again.",
+        f"Not ready: renderer exited with code 79: {OBS_CLOSED}",
+    ]
+    assert caplog.messages[-1] == "Check stopped: 1 check failed. Fix what it says, then try again."
+
+
+@pytest.mark.usefixtures("default_batch_size")
+def test_run_pipeline_check_only_does_not_check_while_another_run_is_in_progress(log):
+    jobs = FakeJobs(FakeMatches(locked=True))
+    run = fake_run(log, jobs)
+
+    assert run_pipeline(run, None, check_only=True) is False
+
+    assert jobs.calls == START_CALLS
+    assert run.notices == ["The check stopped: another orchestrator run is in progress. Checking now would get in its "
+                           "way, such as by finding OBS recording."]
 
 
 def waiting_matches(count: int) -> FakeMatches:

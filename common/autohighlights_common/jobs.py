@@ -4,6 +4,7 @@ import os
 import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
+from pathlib import Path
 
 import psycopg
 import requests
@@ -14,6 +15,12 @@ def require_env(name: str) -> str:
     if not value:
         sys.exit(f"{name} is not set. Add it to the .env file at the repo root.")
     return value
+
+
+def resolve_host_dir(env_name: str, default: str, base: Path) -> Path:
+    """A host folder from the environment, or `default`. A relative path is relative to `base`, the job's folder, as
+    Docker Compose resolves the `*_HOST_DIR` paths for the jobs it runs."""
+    return (base / (os.getenv(env_name) or default)).resolve()
 
 
 @contextmanager

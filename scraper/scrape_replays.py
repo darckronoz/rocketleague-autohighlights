@@ -1,4 +1,7 @@
-"""Register the most recent untracked ranked doubles pro replay from ballchasing.com as a ready match."""
+"""Register the most recent untracked ranked doubles pro replays from ballchasing.com as ready matches."""
+
+import sys
+from collections.abc import Iterable
 
 from autohighlights_common.ballchasing import create_session
 from autohighlights_common.jobs import exit_on_error, require_env
@@ -15,28 +18,58 @@ from ballchasing import (
 REPLAY_PAGE_URL = "https://ballchasing.com/replay"
 
 
+def scrape_count() -> int:
+    """How many new replays a run registers, from SCRAPE_COUNT."""
+    value = require_env("SCRAPE_COUNT")
+    try:
+        count = int(value)
+    except ValueError:
+        count = 0
+    if count < 1:
+        sys.exit(f"Invalid SCRAPE_COUNT: {value!r}. Use a whole number of 1 or more.")
+    return count
+
+
+def register_new_replays(replays: Iterable[dict], matches: MatchRepository, count: int) -> int:
+    """Register the first `count` replays that are not tracked yet as ready matches, and print each one. Reads no
+    further than it needs to. Returns how many it registered."""
+    registered = 0
+    for replay in replays:
+        replay_id = replay["id"]
+        pros = pro_players(replay)
+        if not all(pro.platform and pro.platform_id for pro in pros):
+            # The renderer finds the pro in the replay by platform ID.
+            print(f"Skipped:  {replay_id} has a pro player without a platform ID.")
+            continue
+        url = download_url(replay_id)
+        if not matches.insert_if_new(replay_id, url, pros):
+            continue
+        registered += 1
+        print(f"Title:    {replay.get('replay_title')}")
+        print(f"Date:     {replay.get('date')}")
+        print(f"Pros:     {', '.join(pro.describe() for pro in pros)}")
+        print(f"Page:     {REPLAY_PAGE_URL}/{replay_id}")
+        print(f"Download: {url}")
+        print()
+        if registered == count:
+            break
+    return registered
+
+
 def main() -> None:
+    count = scrape_count()
     session = create_session(require_env("BALLCHASING_API_TOKEN"))
     repository = MatchRepository.from_env()
 
     with exit_on_error(), repository as matches:
-        for replay in iter_recent_pro_replays(session):
-            replay_id = replay["id"]
-            pros = pro_players(replay)
-            if not all(pro.platform and pro.platform_id for pro in pros):
-                # The renderer finds the pro in the replay by platform ID.
-                print(f"Skipped:  {replay_id} has a pro player without a platform ID.")
-                continue
-            url = download_url(replay_id)
-            if matches.insert_if_new(replay_id, url, pros):
-                print(f"Title:    {replay.get('replay_title')}")
-                print(f"Date:     {replay.get('date')}")
-                print(f"Pros:     {', '.join(pro.describe() for pro in pros)}")
-                print(f"Page:     {REPLAY_PAGE_URL}/{replay_id}")
-                print(f"Download: {url}")
-                return
+        registered = register_new_replays(iter_recent_pro_replays(session), matches, count)
 
-    print(f"No new {PLAYLIST} pro replays in the last {DAYS_BACK} days.")
+    if registered == count:
+        print(f"Registered: {registered} new {'replay' if registered == 1 else 'replays'}.")
+    elif registered:
+        print(f"Registered {registered} of {count}: no more new {PLAYLIST} pro replays in the last {DAYS_BACK} days.")
+    else:
+        print(f"No new {PLAYLIST} pro replays in the last {DAYS_BACK} days.")
 
 
 if __name__ == "__main__":

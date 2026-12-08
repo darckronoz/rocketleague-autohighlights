@@ -6,7 +6,7 @@ from autohighlights_common.matches import MatchStatus
 
 from fakes import STAGE_OF, FakeJobs, FakeMatches, FakeUser, exits, fake_run, match, succeeds, takes_next
 from popups import Answer, Buttons
-from run_pipeline import PROCESSING_CHECK, SCRAPE
+from run_pipeline import PROCESSING_CHECK, scrape_step
 from stages import MatchNote, Run, StageResult, check_processing, log_summary, run_job, run_stage
 from steps import RunStopped, StepResult
 
@@ -310,7 +310,7 @@ def test_run_job_runs_a_job_again_after_a_temporary_failure(log):
     jobs = FakeJobs(FakeMatches(), scraper=[exits(JobExit.TEMPORARY), exits(0, "Registered: 5 new replays.")])
     waits = []
 
-    result = run_job(SCRAPE, fake_run(log, jobs, waits))
+    result = run_job(scrape_step(5), fake_run(log, jobs, waits))
 
     assert result == StepResult(0, "Registered: 5 new replays.")
     assert jobs.calls == ["scraper", "scraper"]
@@ -320,7 +320,7 @@ def test_run_job_runs_a_job_again_after_a_temporary_failure(log):
 def test_run_job_returns_any_other_failure_without_trying_again(log):
     jobs = FakeJobs(FakeMatches(), scraper=[exits(JobExit.SETUP, "Check the token.")])
 
-    assert run_job(SCRAPE, fake_run(log, jobs)) == StepResult(78, "Check the token.")
+    assert run_job(scrape_step(5), fake_run(log, jobs)) == StepResult(78, "Check the token.")
     assert jobs.calls == ["scraper"]
 
 

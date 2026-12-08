@@ -61,9 +61,6 @@ class FakeMatches:
             raise LookupError(f"Match {match_id} does not exist.")
         return self.rows[match_id]
 
-    def count(self) -> int:
-        return len(self.rows)
-
     def wait_for_user(self, match_id: int, reason: str) -> None:
         self.resume[match_id] = self.rows[match_id].status
         self.change(match_id, status=MatchStatus.WAITING_FOR_USER, error=reason)
@@ -94,6 +91,8 @@ class FakeMatches:
 
 
 STAGE_OF = {stage.step.name: stage for stage in STAGES}
+SCRAPE_COUNT = "SCRAPE_COUNT="
+NO_NEW_REPLAYS = "No new ranked-doubles pro replays in the last 7 days."
 # What each stage's job writes about the match it takes when it succeeds.
 SUCCESS = {
     "downloader": {"status": MatchStatus.DOWNLOADED},
@@ -121,36 +120,54 @@ def succeeds(job: str) -> Job:
     return takes_next(job, **SUCCESS.get(job, {}))
 
 
-def scrapes(*new: MatchProgress, last_line: str = "") -> Job:
-    """A run of the scraper that adds `new` to the matches."""
-
-    def run(matches: FakeMatches) -> StepResult:
-        for row in new:
-            matches.rows[len(matches.rows) + 1] = row
-        return StepResult(0, last_line)
-
-    return run
-
-
 def exits(exit_code: int, last_line: str = "") -> Job:
     """A run that changes nothing."""
     return lambda matches: StepResult(exit_code, last_line)
 
 
 class FakeJobs:
-    """A fake `run_step`. Each run of a job takes the next of its `queued` runs, or else succeeds."""
+    """A fake `run_step`. Each run of a job takes the next of its `queued` runs. Otherwise a stage's job succeeds, the
+    scraper registers as many of the `new_replays` left on ballchasing as it is asked for, and any other job changes
+    nothing."""
 
-    def __init__(self, matches: FakeMatches, **queued: list[Job]):
+    def __init__(self, matches: FakeMatches, new_replays: int = 0, **queued: list[Job]):
         self.matches = matches
+        self.new_replays = new_replays
         self.queued = queued
         self.calls: list[str] = []
+        # How many new replays each run of the scraper was asked for.
+        self.scraped: list[int] = []
 
     def __call__(self, step: Step, log: logging.Logger) -> StepResult:
         log.info("%s.", step.description)
         self.calls.append(step.name)
+        if step.name == "scraper":
+            self.scraped.append(int(next(arg.removeprefix(SCRAPE_COUNT) for arg in step.command
+                                         if arg.startswith(SCRAPE_COUNT))))
         queued = self.queued.get(step.name)
-        job = queued.pop(0) if queued else succeeds(step.name) if step.name in STAGE_OF else exits(0)
+        if queued:
+            job = queued.pop(0)
+        elif step.name in STAGE_OF:
+            job = succeeds(step.name)
+        elif step.name == "scraper":
+            job = self._registers(self.scraped[-1])
+        else:
+            job = exits(0)
         return job(self.matches)
+
+    def _registers(self, count: int) -> Job:
+        """A run of the scraper that registers up to `count` of the new replays left, as ready matches."""
+
+        def run(matches: FakeMatches) -> StepResult:
+            added = min(count, self.new_replays)
+            self.new_replays -= added
+            for _ in range(added):
+                matches.rows[len(matches.rows) + 1] = match(MatchStatus.READY)
+            if added == count:
+                return StepResult(0, f"Registered: {added} new replays.")
+            return StepResult(0, f"Registered {added} of {count}: {NO_NEW_REPLAYS}" if added else NO_NEW_REPLAYS)
+
+        return run
 
 
 class FakeUser:

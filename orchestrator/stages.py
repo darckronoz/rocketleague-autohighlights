@@ -94,6 +94,8 @@ class Run:
     notices: list[str] = field(default_factory=list)
     # Why YouTube takes no more uploads for now, once it says so. Then the run uploads nothing more.
     uploads_paused: str | None = None
+    # Why the scraper has no more new replays, once it added fewer than asked for. Then the run asks it for no more.
+    no_more_replays: str | None = None
 
     def result(self, stage: Stage) -> StageResult:
         """What the stage did so far in the run. The first time, it is added to the run's results, so they keep the
@@ -141,8 +143,13 @@ def with_db[T](open_matches: OpenMatches, query: Callable[[MatchRepository], T])
         raise RunStopped(f"DB error: {error}") from error
 
 
+def counted(count: int, noun: str, plural: str | None = None) -> str:
+    """The count and the noun, plural unless the count is 1: "1 video", "2 videos"."""
+    return f"{count} {noun if count == 1 else plural or noun + 's'}"
+
+
 def matches_count(count: int) -> str:
-    return f"{count} {'match' if count == 1 else 'matches'}"
+    return counted(count, "match", "matches")
 
 
 def describe_wait(wait: timedelta) -> str:

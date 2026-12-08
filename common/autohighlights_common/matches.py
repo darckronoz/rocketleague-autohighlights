@@ -202,10 +202,6 @@ class MatchRepository:
         ).fetchone()
         return row is not None
 
-    def count(self) -> int:
-        """How many matches are tracked, in any status."""
-        return self._connection.execute("SELECT count(*) FROM matches").fetchone()[0]
-
     @contextmanager
     def claim_next(self, status: MatchStatus, without_title: bool = False) -> Iterator[Match | None]:
         """Lock the oldest match in `status` for the duration of the block, or yield None if there is none. With

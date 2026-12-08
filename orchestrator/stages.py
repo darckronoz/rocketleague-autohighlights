@@ -23,20 +23,27 @@ from popups import ANSWER_TIMEOUT, Answer, Ask, Buttons, Tell
 from steps import RunStep, RunStopped, Step, StepResult, run_step, start_step, stopped
 
 OpenMatches = Callable[[], MatchRepository]
-NextMatch = Callable[[MatchRepository], int | None]
 # The wait before each retry of a job that failed with a temporary error. Once they are used up, the run stops.
 RETRY_WAITS = (timedelta(seconds=30), timedelta(minutes=1), timedelta(minutes=2))
 
 
 @dataclass(frozen=True)
+class Queue:
+    """The matches waiting for a job, which takes the oldest first. `next_match` returns the ID of the one it takes
+    next, or None if none waits, and `count` how many wait."""
+
+    next_match: Callable[[MatchRepository], int | None]
+    count: Callable[[MatchRepository], int]
+
+
+@dataclass(frozen=True)
 class Stage:
-    """A job that takes one match per run. Its step's description says what a run does, as in "Rendering", and `done`
-    what it did, as in "Rendered". `next_match` returns the ID of the match the job takes next, or None if none
-    waits."""
+    """A job that takes one match per run from its queue. Its step's description says what a run does, as in
+    "Rendering", and `done` what it did, as in "Rendered"."""
 
     step: Step
     done: str
-    next_match: NextMatch
+    queue: Queue
 
 
 @dataclass(frozen=True)
@@ -89,20 +96,23 @@ class Run:
         self.notices.append(f"Uploads paused: {self.uploads_paused} The next run uploads the videos left.")
 
 
-def waiting_in(status: MatchStatus, without_title: bool = False) -> NextMatch:
-    """The match a job that claims the oldest match in `status` takes next. See `MatchRepository.claim_next`."""
+def waiting_in(status: MatchStatus, without_title: bool = False) -> Queue:
+    """The queue of a job that claims the oldest match in `status`. See `MatchRepository.claim_next`."""
 
     def next_match(matches: MatchRepository) -> int | None:
         match = matches.next_match(status, without_title)
         return match.id if match else None
 
-    return next_match
+    return Queue(next_match, lambda matches: matches.count_waiting(status, without_title))
 
 
-def waiting_upload(matches: MatchRepository) -> int | None:
-    """The match the uploader uploads next."""
+def _next_upload(matches: MatchRepository) -> int | None:
     upload = matches.next_upload()
     return upload.match_id if upload else None
+
+
+# The uploader's queue: the edited matches with a title whose video or thumbnail YouTube doesn't have yet.
+UPLOADS = Queue(_next_upload, lambda matches: matches.count_uploads())
 
 
 def with_db[T](open_matches: OpenMatches, query: Callable[[MatchRepository], T]) -> T:
@@ -226,7 +236,7 @@ def _user_fixed(stage: Stage, match_id: int, match: MatchProgress, outcome: Step
 
 
 def _next_with_progress(stage: Stage, matches: MatchRepository) -> tuple[int, MatchProgress] | None:
-    match_id = stage.next_match(matches)
+    match_id = stage.queue.next_match(matches)
     return None if match_id is None else (match_id, matches.progress(match_id))
 
 

@@ -25,6 +25,7 @@ from stages import (
     Run,
     Stage,
     StageResult,
+    UPLOADS,
     check_processing,
     describe_wait,
     log_summary,
@@ -32,7 +33,6 @@ from stages import (
     run_or_stop,
     run_stage,
     waiting_in,
-    waiting_upload,
     with_db,
 )
 from steps import REPO_DIR, RunStopped, compose_step, job_step, renderer_step, run_steps
@@ -54,7 +54,7 @@ START = (
     compose_step("migrate", "Applying the DB migrations", "db", "run", "--rm", "-T", "migrate"),
 )
 SCRAPE = job_step("scraper", "Scraping new replays")
-UPLOAD = Stage(job_step("uploader", "Uploading"), "Uploaded", waiting_upload)
+UPLOAD = Stage(job_step("uploader", "Uploading"), "Uploaded", UPLOADS)
 STAGES = (
     Stage(job_step("downloader", "Downloading"), "Downloaded", waiting_in(MatchStatus.READY)),
     Stage(renderer_step("Rendering"), "Rendered", waiting_in(MatchStatus.DOWNLOADED)),
@@ -135,7 +135,8 @@ def scrape(run: Run) -> bool:
     if with_db(run.open_matches, lambda matches: matches.count()) > before:
         return True
     run.notices.append(f"The scraper added no matches{result.reason()}")
-    if with_db(run.open_matches, lambda matches: any(stage.next_match(matches) is not None for stage in STAGES)):
+    if with_db(run.open_matches,
+               lambda matches: any(stage.queue.next_match(matches) is not None for stage in STAGES)):
         return True
     run.log.info("Nothing waits for any stage.")
     return False

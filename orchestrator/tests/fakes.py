@@ -40,16 +40,18 @@ class FakeMatches:
         pass
 
     def next_match(self, status: MatchStatus, without_title: bool = False) -> SimpleNamespace | None:
-        for match_id, row in self.rows.items():
-            if row.status == status and not (without_title and row.titled):
-                return SimpleNamespace(id=match_id)
-        return None
+        waiting = self._waiting_in(status, without_title)
+        return SimpleNamespace(id=waiting[0]) if waiting else None
+
+    def count_waiting(self, status: MatchStatus, without_title: bool = False) -> int:
+        return len(self._waiting_in(status, without_title))
 
     def next_upload(self) -> SimpleNamespace | None:
-        for match_id, row in self.rows.items():
-            if row.status == MatchStatus.EDITED and row.titled and not row.thumbnail_set:
-                return SimpleNamespace(match_id=match_id)
-        return None
+        waiting = self._waiting_upload()
+        return SimpleNamespace(match_id=waiting[0]) if waiting else None
+
+    def count_uploads(self) -> int:
+        return len(self._waiting_upload())
 
     def processing_uploads(self) -> list[MatchProgress]:
         return [row for row in self.rows.values() if row.status == MatchStatus.EDITED and row.thumbnail_set]
@@ -82,6 +84,14 @@ class FakeMatches:
     def statuses(self) -> list[MatchStatus]:
         return [row.status for row in self.rows.values()]
 
+    def _waiting_in(self, status: MatchStatus, without_title: bool) -> list[int]:
+        return [match_id for match_id, row in self.rows.items()
+                if row.status == status and not (without_title and row.titled)]
+
+    def _waiting_upload(self) -> list[int]:
+        return [match_id for match_id, row in self.rows.items()
+                if row.status == MatchStatus.EDITED and row.titled and not row.thumbnail_set]
+
 
 STAGE_OF = {stage.step.name: stage for stage in STAGES}
 # What each stage's job writes about the match it takes when it succeeds.
@@ -99,7 +109,7 @@ def takes_next(job: str, exit_code: int = 0, last_line: str = "", **fields) -> J
     after printing `last_line`."""
 
     def run(matches: FakeMatches) -> StepResult:
-        match_id = STAGE_OF[job].next_match(matches)
+        match_id = STAGE_OF[job].queue.next_match(matches)
         if match_id is not None and fields:
             matches.change(match_id, **fields)
         return StepResult(exit_code, last_line)

@@ -43,6 +43,22 @@ def test_the_stages_run_the_jobs_from_download_to_upload():
     assert [stage.step.name for stage in STAGES] == ["downloader", "renderer", "editor", "metadata", "uploader"]
 
 
+def test_each_stage_counts_the_matches_its_job_takes():
+    matches = FakeMatches(
+        match(MatchStatus.READY),
+        match(MatchStatus.DOWNLOADED),
+        match(MatchStatus.DOWNLOADED),
+        match(MatchStatus.EDITED),
+        match(MatchStatus.EDITED, titled=True),
+        match(MatchStatus.EDITED, titled=True, thumbnail_set=True),
+        match(MatchStatus.WAITING_FOR_USER),
+        match(MatchStatus.FAILED),
+        match(MatchStatus.UPLOADED),
+    )
+
+    assert [stage.queue.count(matches) for stage in STAGES] == [1, 2, 0, 1, 1]
+
+
 def test_run_batch_cleans_scrapes_takes_each_match_through_every_job_then_checks_youtube_and_cleans(log):
     matches = FakeMatches(match(MatchStatus.READY), match(MatchStatus.READY), match(MatchStatus.READY))
     jobs = FakeJobs(matches)

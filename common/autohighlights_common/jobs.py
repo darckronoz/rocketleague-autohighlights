@@ -17,6 +17,25 @@ def require_env(name: str) -> str:
     return value
 
 
+def parse_count(name: str, value: str) -> int:
+    """The setting `name` as a whole number of 1 or more. Raises ValueError with the reason otherwise."""
+    try:
+        count = int(value)
+    except ValueError:
+        count = 0
+    if count < 1:
+        raise ValueError(f"Invalid {name}: {value!r}. Use a whole number of 1 or more.")
+    return count
+
+
+def use_published_db() -> None:
+    """Reach the DB on the port it is published on at 127.0.0.1, as a program that runs on the host and not in Docker
+    must, unless POSTGRES_HOST and POSTGRES_PORT are set."""
+    os.environ.setdefault("POSTGRES_HOST", "127.0.0.1")
+    if not os.getenv("POSTGRES_PORT"):
+        os.environ["POSTGRES_PORT"] = require_env("POSTGRES_HOST_PORT")
+
+
 def resolve_host_dir(env_name: str, default: str, base: Path) -> Path:
     """A host folder from the environment, or `default`. A relative path is relative to `base`, the job's folder, as
     Docker Compose resolves the `*_HOST_DIR` paths for the jobs it runs."""

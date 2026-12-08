@@ -85,6 +85,16 @@ The image installs ffmpeg, Playwright's headless Chromium (with the fonts it nee
 
 The [orchestrator](../orchestrator/README.md) runs it the same way, once per match of its batch.
 
+## Check
+
+To check the setup without making any thumbnail, from the `metadata` folder:
+
+```bash
+docker compose --env-file ../.env run --rm --build metadata python create_metadata.py --check
+```
+
+It makes sure `ssl.png` in `ASSETS_HOST_DIR` is a valid SSL badge, as a run does first, and connects to the DB, then prints `Ready:`. A problem ends it with the message and the [exit code](../common/README.md#exit-codes) a run would give. The orchestrator runs this check before each run.
+
 ## Tests
 
 The tests check the phrases, pick moments from made-up flights at the ball, cut frames out of short generated videos and draw the page with Playwright's Chromium. They need `ffmpeg` and `ffprobe` on the PATH. From the `metadata` folder:

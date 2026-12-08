@@ -12,7 +12,7 @@ from pathlib import Path
 from PIL import Image
 from playwright.sync_api import Error as BrowserError
 
-from autohighlights_common.jobs import JobExit, exit_job, exit_on_error, require_env
+from autohighlights_common.jobs import JobExit, exit_job, exit_on_error, parse_job_arguments, require_env
 from autohighlights_common.matches import Match, MatchFolder, MatchPlayer, MatchRepository, MatchStatus
 from autohighlights_common.media import MediaError, exit_unless_match_fault, probe
 
@@ -86,12 +86,17 @@ def describe(moment: Moment) -> str:
 
 
 def main() -> None:
+    check = parse_job_arguments(__doc__).check
     renders_dir = Path(require_env("RENDERS_DIR"))
     thumbnails_dir = Path(require_env("THUMBNAILS_DIR"))
     assets_dir = Path(require_env("ASSETS_DIR"))
 
     with exit_on_error(), exit_on_browser_error():
         badge = load_badge(assets_dir / BADGE_NAME)
+        if check:
+            MatchRepository.check_connection()
+            print(f"Ready:     the DB accepts the settings, and {BADGE_NAME} is a valid SSL badge.")
+            return
         with MatchRepository.from_env() as matches, matches.claim_next(MatchStatus.EDITED, without_title=True) as match:
             if match is None:
                 print("No edited matches without a title.")

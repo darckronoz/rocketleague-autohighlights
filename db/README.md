@@ -4,7 +4,7 @@ PostgreSQL database that tracks every match and its status through the jobs (`re
 
 A match that a job cannot process is set to `failed`, and the reason goes in its `error` column.
 
-A match whose render needs someone at the PC, when nobody answered the [orchestrator](../orchestrator/README.md)'s question in time, is set to `waiting_for_user`. `resume_status` keeps the status it goes back to once you say it can go on, and `error` says why it waits. `resume_status` is set only while a match waits.
+A match whose render needs someone at the PC is set to `waiting_for_user` when you choose Continue in the [orchestrator](../orchestrator/README.md#when-it-needs-you)'s pop-up, or nobody answers it in time. `resume_status` keeps the status it goes back to once you say it can go on, and `error` says why it waits. `resume_status` is set only while a match waits.
 
 `warning` holds a problem that didn't stop the match, such as a thumbnail YouTube refused, so its video went out without it.
 

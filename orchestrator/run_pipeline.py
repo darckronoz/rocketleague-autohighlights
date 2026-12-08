@@ -131,7 +131,11 @@ def main() -> None:
     load_dotenv(ENV_FILE)
     # Player names are not all in the console's code page, such as when Task Scheduler redirects the output.
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-    use_published_db()
+    try:
+        use_published_db()
+    except SystemExit:
+        # It printed why. The orchestrator's own exit codes are 0, 1 and 130, not the jobs' JobExit codes.
+        sys.exit(1)
     logs_dir = resolve_host_dir("LOGS_HOST_DIR", DEFAULT_LOGS_DIR, ORCHESTRATOR_DIR)
     started = time.monotonic()
     results: list[StageResult] = []

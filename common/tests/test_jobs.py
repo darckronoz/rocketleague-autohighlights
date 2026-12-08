@@ -1,0 +1,69 @@
+import psycopg
+import pytest
+import requests
+
+from autohighlights_common.jobs import JobExit, exit_job, exit_on_error, is_temporary_http_status, require_env
+
+
+def http_error(status: int, body: bytes = b"") -> requests.HTTPError:
+    response = requests.Response()
+    response.status_code = status
+    response._content = body
+    return requests.HTTPError(response=response)
+
+
+def exit_code_and_message(error: BaseException, capsys) -> tuple[int, str]:
+    with pytest.raises(SystemExit) as exited, exit_on_error():
+        raise error
+    return exited.value.code, capsys.readouterr().err.strip()
+
+
+def test_exit_job_prints_the_message_to_stderr_and_exits_with_the_code(capsys):
+    with pytest.raises(SystemExit) as exited:
+        exit_job(JobExit.SETUP, "Check the setting.")
+
+    assert exited.value.code == JobExit.SETUP == 78
+    assert capsys.readouterr().err == "Check the setting.\n"
+
+
+def test_require_env_exits_with_setup_when_the_setting_is_blank(monkeypatch, capsys):
+    monkeypatch.setenv("SOME_SETTING", "  ")
+
+    with pytest.raises(SystemExit) as exited:
+        require_env("SOME_SETTING")
+
+    assert exited.value.code == JobExit.SETUP
+    assert capsys.readouterr().err.strip() == "SOME_SETTING is not set. Add it to the .env file at the repo root."
+
+
+@pytest.mark.parametrize(("status", "temporary"), [(429, True), (500, True), (503, True), (400, False), (401, False),
+                                                   (403, False), (404, False)])
+def test_is_temporary_http_status(status, temporary):
+    assert is_temporary_http_status(status) is temporary
+
+
+@pytest.mark.parametrize(("status", "code"), [(503, JobExit.TEMPORARY), (429, JobExit.TEMPORARY),
+                                              (401, JobExit.SETUP)])
+def test_exit_on_error_sorts_http_errors_by_status(status, code, capsys):
+    assert exit_code_and_message(http_error(status, b"busy"), capsys) == (code, f"ballchasing API error: {status} busy")
+
+
+@pytest.mark.parametrize("error", [requests.ConnectionError("refused"), requests.Timeout("timed out")])
+def test_exit_on_error_treats_a_failed_request_as_temporary(error, capsys):
+    code, message = exit_code_and_message(error, capsys)
+
+    assert code == JobExit.TEMPORARY
+    assert message.startswith("Request to ballchasing failed: ")
+
+
+@pytest.mark.parametrize(("error", "message"), [
+    (psycopg.OperationalError("connection refused"), "Database error: connection refused"),
+    (OSError(28, "No space left on device"), "File error: [Errno 28] No space left on device"),
+])
+def test_exit_on_error_treats_db_and_file_errors_as_setup(error, message, capsys):
+    assert exit_code_and_message(error, capsys) == (JobExit.SETUP, message)
+
+
+def test_exit_on_error_lets_other_errors_through():
+    with pytest.raises(KeyError), exit_on_error():
+        raise KeyError("id")

@@ -12,9 +12,9 @@ from pathlib import Path
 from PIL import Image
 from playwright.sync_api import Error as BrowserError
 
-from autohighlights_common.jobs import exit_on_error, require_env
+from autohighlights_common.jobs import JobExit, exit_job, exit_on_error, require_env
 from autohighlights_common.matches import Match, MatchFolder, MatchPlayer, MatchRepository, MatchStatus
-from autohighlights_common.media import MediaError, probe
+from autohighlights_common.media import MediaError, exit_unless_match_fault, probe
 
 from errors import MetadataFailed
 from moment import POV_SUFFIX, RENDER_AGAIN, Moment, pick_moment, read_pov_timeline
@@ -38,20 +38,22 @@ class Metadata:
 
 @contextmanager
 def exit_on_browser_error() -> Iterator[None]:
-    """Headless Chromium failing is a setup fault, not the match's: nothing is written to the DB."""
+    """Headless Chromium failing is not the match's fault: nothing is written to the DB, and it may work if tried
+    again."""
     try:
         yield
     except BrowserError as error:
-        sys.exit(f"Headless Chromium could not draw the thumbnail: {error}")
+        exit_job(JobExit.TEMPORARY, f"Headless Chromium could not draw the thumbnail: {error}")
 
 
 def load_badge(path: Path) -> Image.Image:
     if not path.is_file():
-        sys.exit(f"SSL badge not found: {path}. Put {BADGE_NAME} in ASSETS_HOST_DIR (see metadata/README.md).")
+        exit_job(JobExit.SETUP, f"SSL badge not found: {path}. Put {BADGE_NAME} in ASSETS_HOST_DIR "
+                                "(see metadata/README.md).")
     try:
         return trimmed_badge(path)
     except ValueError as error:
-        sys.exit(f"Invalid SSL badge: {error}")
+        exit_job(JobExit.SETUP, f"Invalid SSL badge: {error}")
 
 
 def pov_name(players: Sequence[MatchPlayer]) -> str:
@@ -64,6 +66,8 @@ def pov_name(players: Sequence[MatchPlayer]) -> str:
 def create(match: Match, render: Path, badge: Image.Image, used_titles: Collection[str], work_dir: Path,
            thumbnails_dir: Path) -> Metadata:
     name = pov_name(match.players)
+    # Chosen first: a name no title fits fails the match before any thumbnail is saved.
+    title = choose_title(name, used_titles)
     video = probe(render)
     samples = read_pov_timeline(render.with_name(f"{match.ballchasing_id}{POV_SUFFIX}"), video.seconds)
     moment = pick_moment(samples, video.seconds, video.width / video.height)
@@ -73,7 +77,7 @@ def create(match: Match, render: Path, badge: Image.Image, used_titles: Collecti
     draw_thumbnail(frame, badge_file, name, partial)
     thumbnail = thumbnails_dir / f"{match.ballchasing_id}{THUMBNAIL_SUFFIX}"
     partial.replace(thumbnail)
-    return Metadata(name, moment, thumbnail, choose_title(name, used_titles))
+    return Metadata(name, moment, thumbnail, title)
 
 
 def describe(moment: Moment) -> str:
@@ -95,8 +99,8 @@ def main() -> None:
 
             render = renders_dir / f"{match.ballchasing_id}{VIDEO_SUFFIX}"
             if not render.is_file():
-                sys.exit(f"Rendered video not found: {render}. Check RENDERS_HOST_DIR, "
-                         f"or set match {match.id} back to 'downloaded' to render it again.")
+                exit_job(JobExit.SETUP, f"Rendered video not found: {render}. Check RENDERS_HOST_DIR, "
+                                        f"or set match {match.id} back to 'downloaded' to render it again.")
             # Cleared first: a killed run leaves its work files, and the match is claimed again on the next run.
             work_dir = thumbnails_dir / PARTIAL_DIR_NAME / str(match.ballchasing_id)
             shutil.rmtree(work_dir, ignore_errors=True)
@@ -106,6 +110,8 @@ def main() -> None:
             try:
                 result = create(match, render, badge, matches.video_titles(), work_dir, thumbnails_dir)
             except (MetadataFailed, MediaError) as error:
+                if isinstance(error, MediaError):
+                    exit_unless_match_fault(error)
                 failure = f"Metadata failed: {error}"
                 matches.mark_failed(match.id, failure)
             else:

@@ -21,7 +21,7 @@ COLUMNS = [
 CAR_COLUMNS = slice(1, 9)
 BALL_COLUMNS = slice(9, 12)
 CAMERA_COLUMNS = slice(12, 19)
-RENDER_AGAIN = "Set the match back to 'downloaded' to render it again."
+RENDER_AGAIN = "Set the match back to 'ready' to download and render it again."
 # Rotations are in UnrealRot: 65536 per turn.
 RADIANS_PER_UNREAL_ROTATION = 2 * math.pi / 65536
 
@@ -145,6 +145,8 @@ def read_pov_timeline(path: Path, video_seconds: float) -> list[Sample]:
     except FileNotFoundError:
         raise MetadataFailed(f"{path.name} not found: the match was rendered before the renderer saved the POV log, "
                              f"which the thumbnail needs. {RENDER_AGAIN}") from None
+    except (UnicodeDecodeError, csv.Error) as error:
+        raise MetadataFailed(f"{path.name} is not a UTF-8 CSV file: {error}. {RENDER_AGAIN}") from None
     if len(rows) < 2:
         raise MetadataFailed(f"{path.name} has no POV samples. {RENDER_AGAIN}")
     header, *rows = rows
@@ -163,6 +165,8 @@ def parse_sample(row: Sequence[str], video_seconds: float) -> Sample:
     if len(row) != len(COLUMNS):
         raise ValueError(f"{len(row)} columns")
     car, ball, camera = numbers(row[CAR_COLUMNS]), numbers(row[BALL_COLUMNS]), numbers(row[CAMERA_COLUMNS])
+    if camera and not 0 < camera[6] < 180:
+        raise ValueError(f"camera_fov {camera[6]}")
     return Sample(
         seconds=video_seconds + float(row[0]),
         car=Car(Vector(*car[0:3]), Rotation(*car[3:6]), car[6] == 1, car[7] == 1) if car else None,

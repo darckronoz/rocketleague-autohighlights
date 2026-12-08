@@ -15,7 +15,7 @@ import websocket
 from dotenv import load_dotenv
 from obsws_python.error import OBSSDKError
 
-from autohighlights_common.jobs import exit_on_error, resolve_host_dir, use_published_db
+from autohighlights_common.jobs import JobExit, exit_job, exit_on_error, resolve_host_dir, use_published_db
 from autohighlights_common.matches import Match, MatchFolder, MatchPlayer, MatchRepository, MatchStatus, ProPlayer
 
 import game_window
@@ -55,7 +55,8 @@ class Render:
 def check_free_space(folder: Path) -> None:
     free = shutil.disk_usage(folder).free
     if free < MIN_FREE_DISK_BYTES:
-        raise SetupError(f"Only {free / 1024**3:.1f} GB free in {folder}. The renderer needs {MIN_FREE_DISK_BYTES // 1024**3} GB.")
+        exit_job(JobExit.SETUP, f"Only {free / 1024**3:.1f} GB free in {folder}. "
+                                f"The renderer needs {MIN_FREE_DISK_BYTES // 1024**3} GB.")
 
 
 def clear_folder(folder: Path) -> None:
@@ -66,15 +67,16 @@ def clear_folder(folder: Path) -> None:
 
 @contextmanager
 def exit_on_setup_error() -> Iterator[None]:
-    """Turn a broken setup into a one-line message and a non-zero exit code."""
+    """Turn a game, BakkesMod or OBS that is not ready into a one-line message and the NEEDS_USER exit code: someone
+    at the PC has to fix it before the match can render."""
     try:
         yield
     except SetupError as error:
-        sys.exit(str(error))
+        exit_job(JobExit.NEEDS_USER, str(error))
     except OBSSDKError as error:
-        sys.exit(f"OBS request failed: {error}")
+        exit_job(JobExit.NEEDS_USER, f"OBS request failed: {error}")
     except (websocket.WebSocketException, ConnectionError) as error:
-        sys.exit(f"Lost the connection to OBS or BakkesMod: {error}")
+        exit_job(JobExit.NEEDS_USER, f"Lost the connection to OBS or BakkesMod: {error}")
 
 
 def record(match: Match, replay_path: Path, renders_dir: Path, rocket_league: RocketLeague, obs: ObsRecorder) -> Render:
@@ -168,8 +170,8 @@ def main() -> None:
 
             replay_path = replays_dir / f"{match.ballchasing_id}.replay"
             if not replay_path.is_file():
-                raise SetupError(f"Replay file not found: {replay_path}. Check REPLAYS_HOST_DIR, "
-                                 f"or set match {match.id} back to 'ready' to download it again.")
+                exit_job(JobExit.SETUP, f"Replay file not found: {replay_path}. Check REPLAYS_HOST_DIR, "
+                                        f"or set match {match.id} back to 'ready' to download it again.")
             failure = None
             started = time.monotonic()
             try:

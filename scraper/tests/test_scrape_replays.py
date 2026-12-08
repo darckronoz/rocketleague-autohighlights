@@ -2,6 +2,7 @@ from collections.abc import Iterator, Sequence
 
 import pytest
 
+from autohighlights_common.jobs import JobExit
 from autohighlights_common.matches import ProPlayer
 
 from scrape_replays import register_new_replays, scrape_count
@@ -86,8 +87,11 @@ def test_scrape_count_reads_a_whole_number(monkeypatch):
 
 
 @pytest.mark.parametrize("value", ["0", "-1", "abc", "2.5"])
-def test_scrape_count_rejects_anything_but_a_whole_number_of_one_or_more(monkeypatch, value):
+def test_scrape_count_rejects_anything_but_a_whole_number_of_one_or_more(monkeypatch, capsys, value):
     monkeypatch.setenv("SCRAPE_COUNT", value)
 
-    with pytest.raises(SystemExit, match="Invalid SCRAPE_COUNT"):
+    with pytest.raises(SystemExit) as exited:
         scrape_count()
+
+    assert exited.value.code == JobExit.SETUP
+    assert capsys.readouterr().err.startswith("Invalid SCRAPE_COUNT")

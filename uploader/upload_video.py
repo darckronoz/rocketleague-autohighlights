@@ -3,15 +3,16 @@ that has a title and description to YouTube, scheduled for the next free publish
 
 import sys
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import NoReturn
 
 import requests
 from google.auth.exceptions import RefreshError, TransportError
 
-from autohighlights_common.jobs import exit_on_error, require_env
+from autohighlights_common.jobs import JobExit, exit_job, exit_on_error, is_temporary_http_status, require_env
 from autohighlights_common.matches import MatchRepository, MatchStatus, PendingUpload
 
 from schedule import Schedule
@@ -30,6 +31,15 @@ THUMBNAIL_SUFFIX = ".png"
 JOB_LOCK = "uploader"
 # YouTube refused the match's own title or description: uploading it again would fail the same way.
 METADATA_ERRORS = {"invalidTitle", "invalidDescription"}
+# YouTube's daily API quota, or the channel's upload or thumbnail limit: nothing more goes up until it resets.
+LIMIT_ERRORS = {"quotaExceeded", "uploadLimitExceeded", "uploadRateLimitExceeded"}
+# Too many requests in a short time, or a passing fault on YouTube's side, sent with a status that doesn't say so.
+TEMPORARY_ERRORS = {"rateLimitExceeded", "userRateLimitExceeded", "backendError"}
+# thumbnails.set: YouTube refused the image, or no longer has the video.
+INVALID_IMAGE = "invalidImage"
+VIDEO_NOT_FOUND = "videoNotFound"
+THUMBNAIL_TRIES = 3
+THUMBNAIL_RETRY_SECONDS = 5
 ERROR_HINTS = {
     "quotaExceeded": "The project's daily API quota resets at midnight Pacific time.",
     "uploadLimitExceeded": "The channel reached its upload limit. Try again later.",
@@ -40,21 +50,67 @@ ERROR_HINTS = {
 }
 
 
+def youtube_exit(error: YouTubeError) -> JobExit:
+    """What kind of failure a YouTube API error is."""
+    if error.reason in LIMIT_ERRORS:
+        return JobExit.YOUTUBE_LIMIT
+    if error.reason in TEMPORARY_ERRORS or is_temporary_http_status(error.status):
+        return JobExit.TEMPORARY
+    return JobExit.SETUP
+
+
 @contextmanager
 def exit_on_youtube_error() -> Iterator[None]:
-    """YouTube failing is not the match's fault: nothing is written to the DB, and the next run resumes."""
+    """YouTube failing is not the match's fault: nothing is written to the DB, and the next try picks up where this
+    one stopped. The exit code says what kind of failure it is."""
     try:
         yield
-    except (UploadSessionExpired, UploadIncomplete) as error:
-        sys.exit(f"{error} The next run resumes the upload.")
+    except UploadSessionExpired as error:
+        exit_job(JobExit.TEMPORARY, f"{error} The next try starts a new upload.")
+    except UploadIncomplete as error:
+        exit_job(JobExit.TEMPORARY, f"{error} The next try resumes the upload.")
     except YouTubeError as error:
-        sys.exit(f"YouTube API error: {error}. {ERROR_HINTS.get(error.reason, '')}".rstrip())
+        exit_job(youtube_exit(error), f"YouTube API error: {error}. {ERROR_HINTS.get(error.reason, '')}".rstrip())
     except RefreshError as error:
-        sys.exit(f"YouTube sign-in failed: {error}. Check YOUTUBE_CLIENT_ID and YOUTUBE_CLIENT_SECRET. If the refresh "
-                 "token expired, was revoked or lacks a scope the uploader needs, run authorize.py again "
-                 "(see uploader/README.md).")
+        if error.retryable:
+            exit_job(JobExit.TEMPORARY, f"YouTube sign-in failed for now: {error}")
+        exit_job(JobExit.SETUP, f"YouTube sign-in failed: {error}. Check YOUTUBE_CLIENT_ID and YOUTUBE_CLIENT_SECRET. "
+                                "If the refresh token expired, was revoked or lacks a scope the uploader needs, run "
+                                "authorize.py again (see uploader/README.md).")
     except (TransportError, requests.RequestException) as error:
-        sys.exit(f"Request to YouTube failed: {error}")
+        exit_job(JobExit.TEMPORARY, f"Request to YouTube failed: {error}")
+
+
+def fail_upload(matches: MatchRepository, upload: PendingUpload, failure: str) -> NoReturn:
+    matches.mark_upload_failed(upload.match_id, failure)
+    sys.exit(f"Match {upload.ballchasing_id} marked as failed. {failure}")
+
+
+def set_thumbnail(matches: MatchRepository, youtube: YouTube, upload: PendingUpload, video_id: str, thumbnail: Path,
+                  sleep: Callable[[float], None] = time.sleep) -> str | None:
+    """Give the video its thumbnail. If YouTube refuses the image THUMBNAIL_TRIES times, the video goes out with one
+    YouTube picks: returns the warning stored with the match then. Fails the match if YouTube no longer has the
+    video."""
+    for attempt in range(1, THUMBNAIL_TRIES + 1):
+        try:
+            youtube.set_thumbnail(video_id, thumbnail)
+        except YouTubeError as error:
+            if error.reason == VIDEO_NOT_FOUND:
+                fail_upload(matches, upload, f"YouTube no longer has its video: {error}")
+            if error.reason != INVALID_IMAGE:
+                raise
+            refused = error
+        else:
+            matches.mark_thumbnail_set(upload.match_id)
+            return None
+        if attempt < THUMBNAIL_TRIES:
+            print(f"Retrying: YouTube refused the thumbnail: {refused}. Try {attempt + 1} of {THUMBNAIL_TRIES} in "
+                  f"{THUMBNAIL_RETRY_SECONDS} s.", flush=True)
+            sleep(THUMBNAIL_RETRY_SECONDS)
+    warning = (f"YouTube refused the thumbnail {THUMBNAIL_TRIES} times, so the video goes public with one YouTube "
+               f"picks: {refused}")
+    matches.skip_thumbnail(upload.match_id, warning)
+    return warning
 
 
 def load_schedule() -> Schedule:
@@ -63,7 +119,7 @@ def load_schedule() -> Schedule:
             require_env("UPLOAD_TIMEZONE"), require_env("UPLOAD_SLOTS"), require_env("UPLOAD_MIN_LEAD_MINUTES"),
         )
     except ValueError as error:
-        sys.exit(f"Invalid upload schedule: {error}")
+        exit_job(JobExit.SETUP, f"Invalid upload schedule: {error}")
 
 
 def upload_video(matches: MatchRepository, youtube: YouTube, upload: PendingUpload, video: Path,
@@ -131,23 +187,20 @@ def upload_next(matches: MatchRepository, youtube: YouTube, schedule: Schedule, 
     thumbnail = thumbnails_dir / f"{upload.ballchasing_id}{THUMBNAIL_SUFFIX}"
     # Checked before uploading, so a video never waits on YouTube without its thumbnail.
     if not thumbnail.is_file():
-        sys.exit(f"Thumbnail not found: {thumbnail}. Check THUMBNAILS_HOST_DIR, or clear match {upload.match_id}'s "
-                 "video_title so the metadata job makes it again.")
+        exit_job(JobExit.SETUP, f"Thumbnail not found: {thumbnail}. Check THUMBNAILS_HOST_DIR, or clear match "
+                                f"{upload.match_id}'s video_title so the metadata job makes it again.")
     started = time.monotonic()
     video_id, publish_at = upload.video_id, upload.publish_at
     if video_id is None:
         if not video.is_file():
-            sys.exit(f"Edited video not found: {video}. Check EDITS_HOST_DIR.")
+            exit_job(JobExit.SETUP, f"Edited video not found: {video}. Check EDITS_HOST_DIR.")
         try:
             video_id, publish_at = upload_video(matches, youtube, upload, video, schedule)
         except YouTubeError as error:
             if error.reason not in METADATA_ERRORS:
                 raise
-            failure = f"YouTube refused its title or description: {error}"
-            matches.mark_upload_failed(upload.match_id, failure)
-            sys.exit(f"Match {upload.ballchasing_id} marked as failed. {failure}")
-    youtube.set_thumbnail(video_id, thumbnail)
-    matches.mark_thumbnail_set(upload.match_id)
+            fail_upload(matches, upload, f"YouTube refused its title or description: {error}")
+    warning = set_thumbnail(matches, youtube, upload, video_id, thumbnail)
 
     local = publish_at.astimezone(schedule.zone)
     print(f"Match:    {upload.ballchasing_id}")
@@ -155,6 +208,8 @@ def upload_next(matches: MatchRepository, youtube: YouTube, schedule: Schedule, 
     print(f"Publish:  {local:%Y-%m-%d %H:%M} {schedule.zone.key} ({publish_at.astimezone(UTC):%Y-%m-%d %H:%M} UTC)")
     print(f"Title:    {upload.title}")
     print(f"Took:     {time.monotonic() - started:.0f} s")
+    if warning:
+        print(f"Warning:  {warning}")
     print("Status:   YouTube is processing it. A later run marks it uploaded once YouTube finishes.")
 
 

@@ -47,6 +47,14 @@ def test_rejects_a_missing_or_broken_timeline(tmp_path, text, problem):
         read_boost_timeline(path, PLAYERS, VIDEO_SECONDS)
 
 
+def test_rejects_a_timeline_that_is_not_utf_8(tmp_path):
+    path = tmp_path / "match.boost.csv"
+    path.write_bytes(b"seconds_to_end,\xff\xfe\n-1.5,33,33\n")
+
+    with pytest.raises(EditFailed, match="is not a UTF-8 CSV file"):
+        read_boost_timeline(path, PLAYERS, VIDEO_SECONDS)
+
+
 def test_short_moments_out_of_play_keep_the_boost_and_demolitions_stay():
     timeline = BoostTimeline(
         seconds=(0.0, 0.05, 1.0, 1.05, 2.0, 3.5, 4.0),

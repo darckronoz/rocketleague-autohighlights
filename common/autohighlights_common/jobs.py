@@ -4,16 +4,45 @@ import os
 import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
+from enum import IntEnum
+from http import HTTPStatus
 from pathlib import Path
+from typing import NoReturn
 
 import psycopg
 import requests
 
 
+class JobExit(IntEnum):
+    """Why a job exited without changing its match, so the orchestrator can act on it. Any other non-zero exit code,
+    such as 1 for an uncaught exception, is an unexpected error. Docker's own codes (125 to 127) and signals (128 and
+    up) are avoided."""
+
+    # It may work if tried again later: a network error, a timeout, HTTP 429 or 5xx, a browser or ffmpeg that crashed.
+    TEMPORARY = 75
+    # YouTube's daily API quota is used up, or the channel reached its upload or thumbnail limit.
+    YOUTUBE_LIMIT = 76
+    # A setting, a file, a token, the sign-in, the DB or a full disk: the next match would fail the same way.
+    SETUP = 78
+    # The renderer needs someone at the PC: the game lost focus, or Rocket League, BakkesMod or OBS is not ready.
+    NEEDS_USER = 79
+
+
+def exit_job(code: JobExit, message: str) -> NoReturn:
+    """Print `message` to stderr, as `sys.exit(message)` does, and exit with `code`."""
+    print(message, file=sys.stderr)
+    raise SystemExit(code)
+
+
+def is_temporary_http_status(status: int) -> bool:
+    """Whether an HTTP error status may go away if the request is sent again later."""
+    return status == HTTPStatus.TOO_MANY_REQUESTS or status >= HTTPStatus.INTERNAL_SERVER_ERROR
+
+
 def require_env(name: str) -> str:
     value = os.getenv(name, "").strip()
     if not value:
-        sys.exit(f"{name} is not set. Add it to the .env file at the repo root.")
+        exit_job(JobExit.SETUP, f"{name} is not set. Add it to the .env file at the repo root.")
     return value
 
 
@@ -44,14 +73,16 @@ def resolve_host_dir(env_name: str, default: str, base: Path) -> Path:
 
 @contextmanager
 def exit_on_error() -> Iterator[None]:
-    """Turn the expected job failures into a one-line message and a non-zero exit code."""
+    """Turn the expected job failures into a one-line message and the JobExit that says what kind they are."""
     try:
         yield
     except requests.HTTPError as error:
-        sys.exit(f"ballchasing API error: {error.response.status_code} {error.response.text}")
+        status = error.response.status_code
+        code = JobExit.TEMPORARY if is_temporary_http_status(status) else JobExit.SETUP
+        exit_job(code, f"ballchasing API error: {status} {error.response.text}")
     except requests.RequestException as error:
-        sys.exit(f"Request to ballchasing failed: {error}")
+        exit_job(JobExit.TEMPORARY, f"Request to ballchasing failed: {error}")
     except psycopg.Error as error:
-        sys.exit(f"Database error: {error}")
+        exit_job(JobExit.SETUP, f"Database error: {error}")
     except OSError as error:  # after RequestException, which is an OSError
-        sys.exit(f"File error: {error}")
+        exit_job(JobExit.SETUP, f"File error: {error}")

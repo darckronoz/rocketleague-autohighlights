@@ -23,6 +23,14 @@ NEXT_MATCH_QUERY = """
     ORDER BY created_at, id
     LIMIT 1
 """
+# The oldest failed match whose files are still recorded, for the cleaner.
+NEXT_FAILED_WITH_FILES_QUERY = """
+    SELECT id, ballchasing_id, download_url, pro_players, replay_players
+    FROM matches
+    WHERE status = %s AND EXISTS (SELECT 1 FROM match_files WHERE match_files.match_id = matches.id)
+    ORDER BY created_at, id
+    LIMIT 1
+"""
 
 
 class MatchStatus(StrEnum):
@@ -33,6 +41,8 @@ class MatchStatus(StrEnum):
     UPLOADED = "uploaded"
     CLEANED = "cleaned"
     FAILED = "failed"
+    # Its render needs someone at the PC. It goes back to its `resume_status` once the user says it can go on.
+    WAITING_FOR_USER = "waiting_for_user"
 
 
 class MatchFolder(StrEnum):
@@ -114,6 +124,16 @@ class MatchProgress:
     titled: bool
     thumbnail_set: bool
     error: str | None
+    warning: str | None = None
+
+
+@dataclass(frozen=True)
+class WaitingMatch:
+    """A match waiting for the user, and why."""
+
+    match_id: int
+    ballchasing_id: UUID
+    reason: str
 
 
 @dataclass(frozen=True)
@@ -178,6 +198,10 @@ class MatchRepository:
         ).fetchone()
         return row is not None
 
+    def count(self) -> int:
+        """How many matches are tracked, in any status."""
+        return self._connection.execute("SELECT count(*) FROM matches").fetchone()[0]
+
     @contextmanager
     def claim_next(self, status: MatchStatus, without_title: bool = False) -> Iterator[Match | None]:
         """Lock the oldest match in `status` for the duration of the block, or yield None if there is none. With
@@ -186,11 +210,14 @@ class MatchRepository:
         Matches locked by another job are skipped. Changes made in the block are committed when it
         exits normally and rolled back if it raises, which leaves the match in `status` for a later run.
         """
-        with self._connection.transaction():
-            row = self._connection.execute(
-                NEXT_MATCH_QUERY + "FOR UPDATE SKIP LOCKED", (status.value, without_title),
-            ).fetchone()
-            yield _to_match(row) if row else None
+        with self._claim(NEXT_MATCH_QUERY, (status.value, without_title)) as match:
+            yield match
+
+    @contextmanager
+    def claim_next_failed_with_files(self) -> Iterator[Match | None]:
+        """Lock the oldest failed match that still has files recorded in `match_files`, as `claim_next` does."""
+        with self._claim(NEXT_FAILED_WITH_FILES_QUERY, (MatchStatus.FAILED.value,)) as match:
+            yield match
 
     def next_match(self, status: MatchStatus, without_title: bool = False) -> Match | None:
         """The match `claim_next` would take, without locking it."""
@@ -200,7 +227,7 @@ class MatchRepository:
     def progress(self, match_id: int) -> MatchProgress:
         row = self._connection.execute(
             """
-            SELECT ballchasing_id, status, render_attempts, video_title IS NOT NULL, thumbnail_set, error
+            SELECT ballchasing_id, status, render_attempts, video_title IS NOT NULL, thumbnail_set, error, warning
             FROM matches
             WHERE id = %s
             """,
@@ -208,8 +235,9 @@ class MatchRepository:
         ).fetchone()
         if row is None:
             raise LookupError(f"Match {match_id} does not exist.")
-        ballchasing_id, status, render_attempts, titled, thumbnail_set, error = row
-        return MatchProgress(ballchasing_id, MatchStatus(status), render_attempts, titled, thumbnail_set, error)
+        ballchasing_id, status, render_attempts, titled, thumbnail_set, error, warning = row
+        return MatchProgress(ballchasing_id, MatchStatus(status), render_attempts, titled, thumbnail_set, error,
+                             warning)
 
     def update_status(self, match_id: int, status: MatchStatus) -> None:
         self._update(match_id, "UPDATE matches SET status = %s WHERE id = %s", (status.value, match_id))
@@ -253,6 +281,10 @@ class MatchRepository:
             """,
             (match_id, folder.value, list(names)),
         )
+
+    def forget_files(self, match_id: int) -> None:
+        """Delete the match's rows in `match_files`, once its files are gone."""
+        self._connection.execute("DELETE FROM match_files WHERE match_id = %s", (match_id,))
 
     def files(self, match_id: int) -> list[MatchFile]:
         rows = self._connection.execute(
@@ -347,6 +379,41 @@ class MatchRepository:
             """,
             (MatchStatus.FAILED.value, error, match_id),
         )
+
+    def skip_thumbnail(self, match_id: int, warning: str) -> None:
+        """Record that the match's video goes out without its thumbnail, which YouTube refused, and why. It then only
+        waits for YouTube's processing, as if the thumbnail were set."""
+        self._update(match_id, "UPDATE matches SET thumbnail_set = true, warning = %s WHERE id = %s",
+                     (warning, match_id))
+
+    def wait_for_user(self, match_id: int, reason: str) -> None:
+        """Set the match aside until the user says it can go on. It keeps the status it goes back to."""
+        self._update(
+            match_id,
+            "UPDATE matches SET resume_status = status, status = %s, error = %s WHERE id = %s",
+            (MatchStatus.WAITING_FOR_USER.value, reason, match_id),
+        )
+
+    def waiting_for_user(self) -> list[WaitingMatch]:
+        """The matches waiting for the user, oldest first."""
+        rows = self._connection.execute(
+            "SELECT id, ballchasing_id, error FROM matches WHERE status = %s ORDER BY created_at, id",
+            (MatchStatus.WAITING_FOR_USER.value,),
+        ).fetchall()
+        return [WaitingMatch(*row) for row in rows]
+
+    def resume_waiting(self) -> int:
+        """Put every match waiting for the user back in the status it waited in. Returns how many there were."""
+        return self._connection.execute(
+            "UPDATE matches SET status = resume_status, resume_status = NULL, error = NULL WHERE status = %s",
+            (MatchStatus.WAITING_FOR_USER.value,),
+        ).rowcount
+
+    @contextmanager
+    def _claim(self, query: str, params: tuple) -> Iterator[Match | None]:
+        with self._connection.transaction():
+            row = self._connection.execute(query + "FOR UPDATE SKIP LOCKED", params).fetchone()
+            yield _to_match(row) if row else None
 
     def _update(self, match_id: int, query: str, params: tuple) -> None:
         if self._connection.execute(query, params).rowcount != 1:

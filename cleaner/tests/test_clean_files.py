@@ -2,6 +2,7 @@ from pathlib import Path
 
 import pytest
 
+from autohighlights_common.jobs import JobExit
 from autohighlights_common.matches import MatchFile, MatchFolder
 
 from clean_files import FOLDER_ENV, EmptyFolder, delete_files, empty_folders, load_folders
@@ -106,10 +107,13 @@ def test_load_folders_reads_each_folder_from_its_variable(folders, monkeypatch):
     assert load_folders() == folders
 
 
-def test_load_folders_exits_when_a_folder_does_not_exist(folders, monkeypatch):
+def test_load_folders_exits_with_setup_when_a_folder_does_not_exist(folders, monkeypatch, capsys):
     for folder, name in FOLDER_ENV.items():
         monkeypatch.setenv(name, str(folders[folder]))
     monkeypatch.setenv("EDITS_DIR", str(folders[MatchFolder.EDITS] / "missing"))
 
-    with pytest.raises(SystemExit, match="EDITS_DIR is not a folder"):
+    with pytest.raises(SystemExit) as exited:
         load_folders()
+
+    assert exited.value.code == JobExit.SETUP
+    assert capsys.readouterr().err.startswith("EDITS_DIR is not a folder")

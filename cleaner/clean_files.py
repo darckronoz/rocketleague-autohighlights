@@ -1,11 +1,10 @@
 """Delete the files of every uploaded match, which YouTube no longer needs, and mark each match as cleaned."""
 
-import sys
 from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from autohighlights_common.jobs import exit_on_error, require_env
+from autohighlights_common.jobs import JobExit, exit_job, exit_on_error, require_env
 from autohighlights_common.matches import Match, MatchFile, MatchFolder, MatchRepository, MatchStatus
 
 FOLDER_ENV = {
@@ -38,7 +37,7 @@ def load_folders() -> dict[MatchFolder, Path]:
     folders = {folder: Path(require_env(name)) for folder, name in FOLDER_ENV.items()}
     for folder, path in folders.items():
         if not path.is_dir():
-            sys.exit(f"{FOLDER_ENV[folder]} is not a folder: {path}")
+            exit_job(JobExit.SETUP, f"{FOLDER_ENV[folder]} is not a folder: {path}")
     return folders
 
 
@@ -90,11 +89,11 @@ def report(match: Match, cleanup: Cleanup) -> None:
 
 def main() -> None:
     folders = load_folders()
-    # Taken before deleting anything: this run's deletions can empty a folder.
-    empty = empty_folders(folders)
     cleaned = freed = 0
 
     with exit_on_error(), MatchRepository.from_env() as matches:
+        # Taken before deleting anything: this run's deletions can empty a folder.
+        empty = empty_folders(folders)
         while True:
             # Each match commits on its own. If deleting fails, it stays uploaded and the next run tries again.
             with matches.claim_next(MatchStatus.UPLOADED) as match:
@@ -103,7 +102,7 @@ def main() -> None:
                 try:
                     cleanup = delete_files(matches.files(match.id), folders, empty)
                 except EmptyFolder as error:
-                    sys.exit(f"Match {match.ballchasing_id} not cleaned: {error}")
+                    exit_job(JobExit.SETUP, f"Match {match.ballchasing_id} not cleaned: {error}")
                 matches.update_status(match.id, MatchStatus.CLEANED)
             report(match, cleanup)
             cleaned += 1

@@ -25,8 +25,11 @@ It deletes nothing else. It leaves alone the files of matches in any other statu
 
 ## Failures
 
-- **A match has files in a folder that was empty when the run started**: the job stops with code 1 before deleting any of that match's files, and the match stays `uploaded`. This usually means a `*_HOST_DIR` is wrong: Docker creates a missing host folder empty when it mounts it, and cleaning against it would mark the match cleaned while its files stay on disk. Fix the setting and run it again. If you deleted the match's files by hand, set it to `cleaned` yourself.
-- **A file can't be deleted, or a disk or DB error**: the job stops with code 1. The match being cleaned stays `uploaded`, and the next run cleans it again. The files this run already deleted are then printed as `Missing:`.
+Each failure below stops the job with code 78 (setup, see [common's exit codes](../common/README.md#exit-codes)), so the [orchestrator](../orchestrator/README.md) stops its run.
+
+- **A data folder doesn't exist**: the job stops before it reads the DB.
+- **A match has files in a folder that was empty when the run started**: the job stops before deleting any of that match's files, and the match stays `uploaded`. This usually means a `*_HOST_DIR` is wrong: Docker creates a missing host folder empty when it mounts it, and cleaning against it would mark the match cleaned while its files stay on disk. Fix the setting and run it again. If you deleted the match's files by hand, set it to `cleaned` yourself.
+- **A file can't be deleted, or a disk or DB error**: the job stops. The match being cleaned stays `uploaded`, and the next run cleans it again. The files this run already deleted are then printed as `Missing:`.
 - **The job is killed mid-run**: matches already cleaned stay `cleaned`. The one in progress stays `uploaded`, and the next run finishes it.
 
 ## Setup

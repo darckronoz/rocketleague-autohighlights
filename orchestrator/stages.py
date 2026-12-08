@@ -268,8 +268,7 @@ def _count(stage: Stage, match_id: int, before: MatchProgress, after: MatchProgr
            run: Run) -> None:
     """Count what the job did to the match, which changed."""
     if after.status == MatchStatus.FAILED:
-        failed = MatchNote(after.ballchasing_id, stage.step.name, after.error or "No reason was stored.")
-        result.failed.append(failed)
+        failed = _add_failed(result, after)
         run.log.warning("Failed: %s: %s", failed.ballchasing_id, failed.reason)
     elif after.render_attempts > before.render_attempts:
         run.log.warning("Trying %s again: its render attempt %d failed.", after.ballchasing_id, after.render_attempts)
@@ -280,6 +279,24 @@ def _count(stage: Stage, match_id: int, before: MatchProgress, after: MatchProgr
             result.warned.append(MatchNote(after.ballchasing_id, stage.step.name, after.warning))
             run.log.warning("Warning for %s: %s", after.ballchasing_id, after.warning)
             run.notices.append(f"Warning for match {after.ballchasing_id}: {after.warning}")
+
+
+def _add_failed(result: StageResult, match: MatchProgress) -> MatchNote:
+    failed = MatchNote(match.ballchasing_id, result.stage.step.name, match.error or "No reason was stored.")
+    result.failed.append(failed)
+    return failed
+
+
+def recount_unprocessed(uploads: StageResult, run: Run) -> None:
+    """Move each video the upload stage put on YouTube that YouTube then could not process, which the uploader set to
+    failed, from the stage's matches done to its failed ones. It no longer counts toward the run's videos."""
+    progress = with_db(run.open_matches,
+                       lambda matches: [(match_id, matches.progress(match_id)) for match_id in uploads.done_ids])
+    for match_id, match in progress:
+        if match.status == MatchStatus.FAILED:
+            uploads.done_ids.remove(match_id)
+            failed = _add_failed(uploads, match)
+            run.log.warning("Failed: %s: %s. Another video takes its place.", failed.ballchasing_id, failed.reason)
 
 
 def check_processing(uploader: Step, run: Run) -> None:

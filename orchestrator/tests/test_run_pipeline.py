@@ -163,6 +163,24 @@ def test_run_batches_makes_up_for_a_failed_match_in_the_next_batch(log, caplog):
     assert run.notices == []
 
 
+def test_run_batches_makes_up_for_a_video_youtube_could_not_process(log, caplog):
+    def youtube_rejected_the_first(fake: FakeMatches) -> StepResult:
+        fake.change(1, status=MatchStatus.FAILED, error="YouTube reports the video as rejected (duplicate)")
+        return StepResult(1, "Failed: YouTube reports the video as rejected (duplicate). Marked as failed.")
+
+    uploaded = succeeds("uploader")
+    jobs = FakeJobs(FakeMatches(), new_replays=5, uploader=[uploaded, uploaded, youtube_rejected_the_first])
+
+    run = batches(log, jobs, videos=2, batch_size=2)
+
+    first = jobs.matches.rows[1].ballchasing_id
+    assert jobs.scraped == [2, 1]
+    assert jobs.matches.statuses() == [MatchStatus.FAILED, MatchStatus.EDITED, MatchStatus.EDITED]
+    assert (run.results[-1].done, [note.ballchasing_id for note in run.results[-1].failed]) == (2, [first])
+    assert caplog.messages[-1] == "Videos on YouTube: 2 of 2."
+    assert run.notices == []
+
+
 def test_run_batches_ends_below_the_videos_asked_for_when_the_scraper_runs_out_of_new_replays(log, caplog):
     jobs = FakeJobs(FakeMatches(), new_replays=2)
 

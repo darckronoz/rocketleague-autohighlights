@@ -26,12 +26,14 @@ from popups import ANSWER_TIMEOUT, Answer, Buttons
 from stages import (
     Run,
     Stage,
+    StageResult,
     UPLOADS,
     check_processing,
     counted,
     describe_wait,
     log_summary,
     matches_count,
+    recount_unprocessed,
     run_or_stop,
     run_stage,
     waiting_in,
@@ -107,10 +109,12 @@ def open_log(folder: Path, day: date) -> Iterator[logging.Logger]:
 
 
 def clean_up(run: Run) -> None:
-    """Mark uploaded the videos YouTube finished processing, unless uploads are paused, then delete the files of every
-    uploaded or failed match. Raises RunStopped if either step fails."""
+    """Mark uploaded the videos YouTube finished processing, unless uploads are paused, and stop counting those it
+    could not process. Then delete the files of every uploaded or failed match. Raises RunStopped if a step fails."""
     if not run.uploads_paused:
         check_processing(PROCESSING_CHECK, run)
+    if uploads := upload_result(run):
+        recount_unprocessed(uploads, run)
     run_or_stop(CLEAN, run)
 
 
@@ -148,9 +152,15 @@ def in_progress(matches: MatchRepository, stages: Sequence[Stage] = STAGES) -> i
     return sum(stage.queue.count(matches) for stage in stages)
 
 
+def upload_result(run: Run) -> StageResult | None:
+    """What the upload stage did so far in the run, once it started."""
+    return next((result for result in run.results if result.stage is UPLOAD), None)
+
+
 def videos_made(run: Run) -> int:
-    """How many videos the run put on YouTube, with their thumbnail."""
-    return next((result.done for result in run.results if result.stage is UPLOAD), 0)
+    """How many videos the run put on YouTube, with their thumbnail, that YouTube didn't fail to process."""
+    uploads = upload_result(run)
+    return uploads.done if uploads else 0
 
 
 def fill_batch(size: int, run: Run) -> bool:

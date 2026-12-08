@@ -7,7 +7,16 @@ from autohighlights_common.matches import MatchStatus
 from fakes import STAGE_OF, FakeJobs, FakeMatches, FakeUser, exits, fake_run, match, succeeds, takes_next
 from popups import Answer, Buttons
 from run_pipeline import PROCESSING_CHECK, scrape_step
-from stages import MatchNote, Run, StageResult, check_processing, log_summary, run_job, run_stage
+from stages import (
+    MatchNote,
+    Run,
+    StageResult,
+    check_processing,
+    log_summary,
+    recount_unprocessed,
+    run_job,
+    run_stage,
+)
 from steps import RunStopped, StepResult
 
 DOWNLOAD = STAGE_OF["downloader"]
@@ -393,6 +402,35 @@ def test_check_processing_goes_on_when_the_uploader_failed_a_video_that_youtube_
     check_processing(PROCESSING_CHECK, fake_run(log, FakeJobs(matches, uploader=[youtube_rejected])))
 
     assert matches.statuses() == [MatchStatus.FAILED]
+
+
+REJECTED = "YouTube reports the video as rejected (duplicate)"
+
+
+def test_recount_unprocessed_moves_each_video_youtube_could_not_process_to_the_failed_matches(log, caplog):
+    matches = FakeMatches(
+        match(MatchStatus.EDITED, titled=True, thumbnail_set=True),
+        match(MatchStatus.FAILED, titled=True, thumbnail_set=True, error=REJECTED),
+        match(MatchStatus.UPLOADED, titled=True, thumbnail_set=True),
+    )
+    uploads = StageResult(UPLOAD, [1, 2, 3])
+
+    recount_unprocessed(uploads, fake_run(log, FakeJobs(matches)))
+
+    rejected = matches.rows[2].ballchasing_id
+    assert uploads.done_ids == [1, 3]
+    assert uploads.failed == [MatchNote(rejected, "uploader", REJECTED)]
+    assert caplog.messages == [f"Failed: {rejected}: {REJECTED}. Another video takes its place."]
+
+
+def test_recount_unprocessed_changes_nothing_when_youtube_failed_no_video(log, caplog):
+    matches = FakeMatches(match(MatchStatus.UPLOADED, titled=True, thumbnail_set=True))
+    uploads = StageResult(UPLOAD, [1])
+
+    recount_unprocessed(uploads, fake_run(log, FakeJobs(matches)))
+
+    assert (uploads.done_ids, uploads.failed) == ([1], [])
+    assert caplog.messages == []
 
 
 THUMBNAIL_REFUSED = "YouTube refused the thumbnail 3 times, so the video goes public with one YouTube picks."

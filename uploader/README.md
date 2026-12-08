@@ -72,7 +72,7 @@ docker compose --env-file ../.env run --rm --build uploader
 
 The image installs `google-auth`, `google-auth-oauthlib` (for `authorize.py`) and the shared [`common`](../common/README.md) package. It mounts `EDITS_HOST_DIR` and `THUMBNAILS_HOST_DIR` read-only.
 
-The [orchestrator](../orchestrator/README.md) runs it the same way, once per match of its batch. It runs it once more when videos wait on YouTube's processing and none waits to be uploaded.
+The [orchestrator](../orchestrator/README.md) runs it the same way, once per match of its batch. It also runs it at the start and at the end of each run when videos wait on YouTube's processing and none waits to be uploaded, so it marks `uploaded` the ones YouTube has finished and the cleaner can delete their files.
 
 ## Tests
 

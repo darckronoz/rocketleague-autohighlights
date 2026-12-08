@@ -44,7 +44,7 @@ docker compose --env-file ../.env run --rm --build cleaner
 
 The image installs the shared [`common`](../common/README.md) package. It mounts the four data folders read-write.
 
-The [orchestrator](../orchestrator/README.md) runs it the same way, once at the end of each run.
+The [orchestrator](../orchestrator/README.md) runs it the same way, at the start and at the end of each run.
 
 ## Tests
 

@@ -1,5 +1,5 @@
-"""Run the pipeline: start the DB and apply its migrations, scrape new replays, take a batch of matches through each
-job, from download to upload, then clean the files of the uploaded ones.
+"""Run the pipeline: start the DB and apply its migrations, clean the files of the uploaded matches, scrape new replays,
+take a batch of matches through each job, from download to upload, then clean again.
 
 Runs with Windows Python on the PC that runs the jobs, so it can also start the renderer, which drives the game and OBS.
 """
@@ -82,17 +82,26 @@ def open_log(folder: Path, day: date) -> Iterator[logging.Logger]:
             handler.close()
 
 
+def clean_up(log: logging.Logger, open_matches: OpenMatches = MatchRepository.from_env,
+             run: RunStep = run_step) -> None:
+    """Mark uploaded the videos YouTube finished processing, then delete the files of every uploaded match. Raises
+    RunStopped if either step fails."""
+    check_processing(PROCESSING_CHECK, log, open_matches, run)
+    run_steps((CLEAN,), log, run)
+
+
 def run_batch(batch_size: int, log: logging.Logger, results: list[StageResult],
               open_matches: OpenMatches = MatchRepository.from_env, run: RunStep = run_step) -> None:
-    """Scrape new replays, take up to `batch_size` matches through each stage, then clean the files of the uploaded
-    matches. Each stage's result is added to `results` as it starts. Raises RunStopped if the run can't go on."""
+    """Clean up what earlier runs left, scrape new replays, take up to `batch_size` matches through each stage, then
+    clean up again. Each stage's result is added to `results` as it starts. Raises RunStopped if the run can't go
+    on."""
+    clean_up(log, open_matches, run)
     run_steps((SCRAPE,), log, run)
     for stage in STAGES:
         result = StageResult(stage)
         results.append(result)
         run_stage(stage, batch_size, result, log, open_matches, run)
-    check_processing(PROCESSING_CHECK, log, open_matches, run)
-    run_steps((CLEAN,), log, run)
+    clean_up(log, open_matches, run)
 
 
 def run_pipeline(log: logging.Logger, results: list[StageResult]) -> bool:

@@ -30,7 +30,7 @@ docker compose --env-file ../.env run --rm --build scraper
 
 The image installs the shared [`common`](../common/README.md) package.
 
-The [orchestrator](../orchestrator/README.md) runs it the same way, after making sure the DB is up.
+The [orchestrator](../orchestrator/README.md) runs it the same way, after making sure the DB is up and cleaning up what earlier runs left.
 
 ## Tests
 

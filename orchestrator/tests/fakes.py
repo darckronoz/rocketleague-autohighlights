@@ -1,0 +1,110 @@
+"""In-memory stand-ins for the matches table and the jobs, so the stages run without Docker, the game or the DB."""
+
+import logging
+from collections.abc import Callable
+from dataclasses import replace
+from types import SimpleNamespace
+from uuid import uuid4
+
+from autohighlights_common.matches import MatchProgress, MatchStatus
+
+from run_pipeline import STAGES
+from steps import Step
+
+# A fake job run: it changes the matches as the real job would, and returns its exit code.
+Job = Callable[["FakeMatches"], int]
+
+
+def match(status: MatchStatus, **fields) -> MatchProgress:
+    return replace(MatchProgress(uuid4(), status, 0, False, False, None), **fields)
+
+
+class FakeMatches:
+    """The matches table, oldest first, with the queries the orchestrator reads. Calling it opens it, as
+    `MatchRepository.from_env` and `with` do."""
+
+    def __init__(self, *matches: MatchProgress):
+        self.rows = dict(enumerate(matches, start=1))
+
+    def __call__(self) -> "FakeMatches":
+        return self
+
+    def __enter__(self) -> "FakeMatches":
+        return self
+
+    def __exit__(self, *exc_info) -> None:
+        pass
+
+    def next_match(self, status: MatchStatus, without_title: bool = False) -> SimpleNamespace | None:
+        for match_id, row in self.rows.items():
+            if row.status == status and not (without_title and row.titled):
+                return SimpleNamespace(id=match_id)
+        return None
+
+    def next_upload(self) -> SimpleNamespace | None:
+        for match_id, row in self.rows.items():
+            if row.status == MatchStatus.EDITED and row.titled and not row.thumbnail_set:
+                return SimpleNamespace(match_id=match_id)
+        return None
+
+    def processing_uploads(self) -> list[MatchProgress]:
+        return [row for row in self.rows.values() if row.status == MatchStatus.EDITED and row.thumbnail_set]
+
+    def progress(self, match_id: int) -> MatchProgress:
+        if match_id not in self.rows:
+            raise LookupError(f"Match {match_id} does not exist.")
+        return self.rows[match_id]
+
+    def change(self, match_id: int, **fields) -> None:
+        self.rows[match_id] = replace(self.rows[match_id], **fields)
+
+    def statuses(self) -> list[MatchStatus]:
+        return [row.status for row in self.rows.values()]
+
+
+STAGE_OF = {stage.step.name: stage for stage in STAGES}
+# What each stage's job writes about the match it takes when it succeeds.
+SUCCESS = {
+    "downloader": {"status": MatchStatus.DOWNLOADED},
+    "renderer": {"status": MatchStatus.RENDERED},
+    "editor": {"status": MatchStatus.EDITED},
+    "metadata": {"titled": True},
+    "uploader": {"thumbnail_set": True},
+}
+
+
+def takes_next(job: str, exit_code: int = 0, **fields) -> Job:
+    """A run of the stage's job that writes `fields` on the match it takes, if one waits, and exits with `exit_code`."""
+
+    def run(matches: FakeMatches) -> int:
+        match_id = STAGE_OF[job].next_match(matches)
+        if match_id is not None and fields:
+            matches.change(match_id, **fields)
+        return exit_code
+
+    return run
+
+
+def succeeds(job: str) -> Job:
+    return takes_next(job, **SUCCESS.get(job, {}))
+
+
+def exits(exit_code: int) -> Job:
+    """A run that changes nothing."""
+    return lambda matches: exit_code
+
+
+class FakeJobs:
+    """A fake `run_step`. Each run of a job takes the next of its `queued` runs, or else succeeds."""
+
+    def __init__(self, matches: FakeMatches, **queued: list[Job]):
+        self.matches = matches
+        self.queued = queued
+        self.calls: list[str] = []
+
+    def __call__(self, step: Step, log: logging.Logger) -> int:
+        log.info("%s.", step.description)
+        self.calls.append(step.name)
+        queued = self.queued.get(step.name)
+        job = queued.pop(0) if queued else succeeds(step.name) if step.name in STAGE_OF else exits(0)
+        return job(self.matches)

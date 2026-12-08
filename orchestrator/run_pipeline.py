@@ -1,34 +1,61 @@
-"""Run the pipeline's steps in order: start the DB, apply its migrations and scrape new replays.
+"""Run the pipeline: start the DB and apply its migrations, scrape new replays, take a batch of matches through each
+job, from download to upload, then clean the files of the uploaded ones.
 
 Runs with Windows Python on the PC that runs the jobs, so it can also start the renderer, which drives the game and OBS.
 """
 
 import logging
+import os
 import sys
 import time
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import date, timedelta
 from pathlib import Path
 
+import psycopg
 from dotenv import load_dotenv
 
-from autohighlights_common.jobs import resolve_host_dir
+from autohighlights_common.jobs import parse_count, resolve_host_dir, use_published_db
+from autohighlights_common.matches import MatchRepository, MatchStatus
 
-from steps import REPO_DIR, Step, compose_step, job_step, run_step
+from stages import (
+    OpenMatches,
+    Stage,
+    StageResult,
+    check_processing,
+    log_summary,
+    run_stage,
+    waiting_in,
+    waiting_upload,
+)
+from steps import REPO_DIR, RunStep, RunStopped, compose_step, job_step, renderer_step, run_step, run_steps
 
 ORCHESTRATOR_DIR = Path(__file__).resolve().parent
 ENV_FILE = REPO_DIR / ".env"
 DEFAULT_LOGS_DIR = "../data/logs"
+DEFAULT_BATCH_SIZE = "5"
 LOG_FORMAT = "%(asctime)s %(message)s"
 LOG_DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
 INTERRUPTED_EXIT_CODE = 130
+# Held while a run lasts: two runs at once would drive OBS and the game together, and take each other's matches.
+RUN_LOCK = "orchestrator"
 
-PIPELINE = (
+START = (
     compose_step("db", "Starting the DB", "db", "up", "--detach", "--wait", "db"),
     compose_step("migrate", "Applying the DB migrations", "db", "run", "--rm", "-T", "migrate"),
-    job_step("scraper", "Scraping new replays"),
 )
+SCRAPE = job_step("scraper", "Scraping new replays")
+STAGES = (
+    Stage(job_step("downloader", "Downloading"), "Downloaded", waiting_in(MatchStatus.READY)),
+    Stage(renderer_step("Rendering"), "Rendered", waiting_in(MatchStatus.DOWNLOADED)),
+    Stage(job_step("editor", "Editing"), "Edited", waiting_in(MatchStatus.RENDERED)),
+    Stage(job_step("metadata", "Making the thumbnail and title for"), "Thumbnail and title made",
+          waiting_in(MatchStatus.EDITED, without_title=True)),
+    Stage(job_step("uploader", "Uploading"), "Uploaded", waiting_upload),
+)
+PROCESSING_CHECK = job_step("uploader", "Checking which uploaded videos YouTube finished processing")
+CLEAN = job_step("cleaner", "Cleaning the files of the uploaded matches")
 
 
 def log_file(folder: Path, day: date) -> Path:
@@ -55,17 +82,39 @@ def open_log(folder: Path, day: date) -> Iterator[logging.Logger]:
             handler.close()
 
 
-def run_pipeline(steps: Iterable[Step], log: logging.Logger) -> bool:
-    """Run the steps in order. Stops at the first one that fails, and returns whether they all succeeded."""
-    for step in steps:
-        try:
-            exit_code = run_step(step, log)
-        except OSError as error:
-            log.error("Run stopped: could not run %s: %s", step.command[0], error)
-            return False
-        if exit_code != 0:
-            log.error("Run stopped: %s exited with code %d.", step.name, exit_code)
-            return False
+def run_batch(batch_size: int, log: logging.Logger, results: list[StageResult],
+              open_matches: OpenMatches = MatchRepository.from_env, run: RunStep = run_step) -> None:
+    """Scrape new replays, take up to `batch_size` matches through each stage, then clean the files of the uploaded
+    matches. Each stage's result is added to `results` as it starts. Raises RunStopped if the run can't go on."""
+    run_steps((SCRAPE,), log, run)
+    for stage in STAGES:
+        result = StageResult(stage)
+        results.append(result)
+        run_stage(stage, batch_size, result, log, open_matches, run)
+    check_processing(PROCESSING_CHECK, log, open_matches, run)
+    run_steps((CLEAN,), log, run)
+
+
+def run(log: logging.Logger, results: list[StageResult]) -> bool:
+    """Start the DB, then run a batch unless another run is in progress. Returns whether the run got through it all."""
+    try:
+        batch_size = parse_count("BATCH_SIZE", os.getenv("BATCH_SIZE") or DEFAULT_BATCH_SIZE)
+    except ValueError as error:
+        log.error("Run stopped: %s", error)
+        return False
+    try:
+        run_steps(START, log)
+        with MatchRepository.from_env() as matches:
+            if not matches.try_lock(RUN_LOCK):
+                log.info("Another orchestrator run is in progress, so this one leaves the jobs to it.")
+                return True
+            run_batch(batch_size, log, results)
+    except RunStopped as error:
+        log.error("Run stopped: %s", error)
+        return False
+    except psycopg.Error as error:
+        log.error("Run stopped: DB error: %s", error)
+        return False
     return True
 
 
@@ -73,17 +122,21 @@ def main() -> None:
     load_dotenv(ENV_FILE)
     # Player names are not all in the console's code page, such as when Task Scheduler redirects the output.
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    use_published_db()
     logs_dir = resolve_host_dir("LOGS_HOST_DIR", DEFAULT_LOGS_DIR, ORCHESTRATOR_DIR)
     started = time.monotonic()
+    results: list[StageResult] = []
 
     try:
         with open_log(logs_dir, date.today()) as log:
             log.info("Run started.")
             try:
-                succeeded = run_pipeline(PIPELINE, log)
+                succeeded = run(log, results)
             except KeyboardInterrupt:
+                log_summary(results, log)
                 log.error("Run interrupted.")
                 sys.exit(INTERRUPTED_EXIT_CODE)
+            log_summary(results, log)
             if succeeded:
                 log.info("Run finished in %s.", timedelta(seconds=round(time.monotonic() - started)))
     except OSError as error:

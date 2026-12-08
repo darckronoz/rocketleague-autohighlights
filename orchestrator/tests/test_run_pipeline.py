@@ -1,53 +1,16 @@
-import logging
 import re
-import sys
 from datetime import date
-from pathlib import Path
 
 import pytest
 
-from run_pipeline import PIPELINE, log_file, open_log, run_pipeline
-from steps import Step
+from autohighlights_common.matches import MatchStatus
 
-LOGGER = "test-run-pipeline"
+from fakes import FakeJobs, FakeMatches, exits, match
+from run_pipeline import STAGES, log_file, open_log, run_batch
+from stages import StageResult
+from steps import RunStopped
+
 DAY = date(2026, 12, 5)
-
-
-def python_step(name: str, code: str, folder: Path) -> Step:
-    return Step(name, f"Running {name}", folder, (sys.executable, "-c", code))
-
-
-@pytest.fixture
-def log(caplog) -> logging.Logger:
-    caplog.set_level(logging.INFO, logger=LOGGER)
-    return logging.getLogger(LOGGER)
-
-
-def test_run_pipeline_runs_every_step_in_order(log, caplog, tmp_path):
-    steps = [python_step("first", "print(1)", tmp_path), python_step("second", "print(2)", tmp_path)]
-
-    assert run_pipeline(steps, log)
-    assert caplog.messages == ["Running first.", "[first] 1", "Running second.", "[second] 2"]
-
-
-def test_run_pipeline_stops_at_the_first_failing_step(log, caplog, tmp_path):
-    skipped = tmp_path / "skipped"
-    steps = [
-        python_step("first", "pass", tmp_path),
-        python_step("second", "import sys; sys.exit(2)", tmp_path),
-        python_step("third", f"open({str(skipped)!r}, 'w').close()", tmp_path),
-    ]
-
-    assert not run_pipeline(steps, log)
-    assert not skipped.exists()
-    assert caplog.messages[-1] == "Run stopped: second exited with code 2."
-
-
-def test_run_pipeline_stops_when_a_command_cannot_start(log, caplog, tmp_path):
-    steps = [Step("missing", "Running missing", tmp_path, ("autohighlights-no-such-command",))]
-
-    assert not run_pipeline(steps, log)
-    assert caplog.messages[-1].startswith("Run stopped: could not run autohighlights-no-such-command: ")
 
 
 def test_open_log_creates_the_folder_and_appends_each_run_to_the_day_file(tmp_path, capsys):
@@ -65,5 +28,56 @@ def test_open_log_creates_the_folder_and_appends_each_run_to_the_day_file(tmp_pa
     assert capsys.readouterr().out.splitlines()[-1].endswith("second run ñ")
 
 
-def test_pipeline_starts_the_db_and_migrates_it_before_scraping():
-    assert [step.name for step in PIPELINE] == ["db", "migrate", "scraper"]
+def test_the_stages_run_the_jobs_from_download_to_upload():
+    assert [stage.step.name for stage in STAGES] == ["downloader", "renderer", "editor", "metadata", "uploader"]
+
+
+def test_run_batch_scrapes_takes_each_match_through_every_job_then_checks_youtube_and_cleans(log):
+    matches = FakeMatches(match(MatchStatus.READY), match(MatchStatus.READY), match(MatchStatus.READY))
+    jobs = FakeJobs(matches)
+    results: list[StageResult] = []
+
+    run_batch(2, log, results, matches, jobs)
+
+    assert jobs.calls == [
+        "scraper",
+        "downloader", "downloader",
+        "renderer", "renderer",
+        "editor", "editor",
+        "metadata", "metadata",
+        "uploader", "uploader",
+        "uploader",
+        "cleaner",
+    ]
+    assert [row.thumbnail_set for row in matches.rows.values()] == [True, True, False]
+    assert [(result.stage, result.done) for result in results] == [(stage, 2) for stage in STAGES]
+
+
+def test_run_batch_runs_each_stage_on_what_waits_for_it_even_when_earlier_stages_had_nothing(log):
+    jobs = FakeJobs(FakeMatches(match(MatchStatus.RENDERED)))
+
+    run_batch(5, log, [], jobs.matches, jobs)
+
+    assert jobs.calls == ["scraper", "editor", "metadata", "uploader", "uploader", "cleaner"]
+
+
+def test_run_batch_stops_at_a_stage_that_stops_and_does_not_clean(log):
+    matches = FakeMatches(match(MatchStatus.READY))
+    jobs = FakeJobs(matches, renderer=[exits(1)])
+    results: list[StageResult] = []
+
+    with pytest.raises(RunStopped):
+        run_batch(5, log, results, matches, jobs)
+
+    assert jobs.calls == ["scraper", "downloader", "renderer"]
+    assert [result.stage for result in results] == list(STAGES[:2])
+    assert results[0].done == 1
+
+
+def test_run_batch_stops_when_the_scraper_fails(log):
+    jobs = FakeJobs(FakeMatches(match(MatchStatus.READY)), scraper=[exits(1)])
+
+    with pytest.raises(RunStopped, match=r"^scraper exited with code 1\.$"):
+        run_batch(5, log, [], jobs.matches, jobs)
+
+    assert jobs.calls == ["scraper"]

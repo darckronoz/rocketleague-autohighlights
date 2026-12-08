@@ -111,6 +111,17 @@ def succeeds(job: str) -> Job:
     return takes_next(job, **SUCCESS.get(job, {}))
 
 
+def scrapes(*new: MatchProgress, last_line: str = "") -> Job:
+    """A run of the scraper that adds `new` to the matches."""
+
+    def run(matches: FakeMatches) -> StepResult:
+        for row in new:
+            matches.rows[len(matches.rows) + 1] = row
+        return StepResult(0, last_line)
+
+    return run
+
+
 def exits(exit_code: int, last_line: str = "") -> Job:
     """A run that changes nothing."""
     return lambda matches: StepResult(exit_code, last_line)

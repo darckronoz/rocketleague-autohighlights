@@ -5,7 +5,7 @@ import pytest
 
 from autohighlights_common.matches import MatchStatus
 
-from fakes import FakeJobs, FakeMatches, FakeUser, exits, fake_run, match
+from fakes import FakeJobs, FakeMatches, FakeUser, exits, fake_run, match, scrapes
 from popups import Answer, Buttons
 from run_pipeline import STAGES, WAITING_LISTED, ask_about_waiting, log_file, open_log, run_batch
 from steps import RunStopped, StepResult
@@ -201,3 +201,40 @@ def test_run_batch_asks_about_the_waiting_matches_after_cleaning_and_renders_the
     assert len(user.questions) == 1
     assert matches.rows[1].status == MatchStatus.EDITED
     assert matches.rows[2].status == MatchStatus.DOWNLOADED
+
+
+NO_NEW_REPLAYS = "No new ranked-doubles pro replays in the last 3 days."
+
+
+def test_run_batch_takes_the_new_matches_through_the_stages_without_a_notice(log):
+    jobs = FakeJobs(FakeMatches(), scraper=[scrapes(match(MatchStatus.READY), last_line="Registered: 1 new replay.")])
+    run = fake_run(log, jobs)
+
+    run_batch(5, run)
+
+    assert jobs.matches.statuses() == [MatchStatus.EDITED]
+    assert run.notices == []
+
+
+def test_run_batch_tells_when_the_scraper_added_nothing_and_still_finishes_what_earlier_runs_left(log):
+    jobs = FakeJobs(FakeMatches(match(MatchStatus.RENDERED)), scraper=[exits(0, NO_NEW_REPLAYS)])
+    run = fake_run(log, jobs)
+
+    run_batch(5, run)
+
+    assert jobs.calls == ["cleaner", "scraper", "editor", "metadata", "uploader", "uploader", "cleaner"]
+    assert run.notices == [f"The scraper added no matches: {NO_NEW_REPLAYS}"]
+
+
+def test_run_batch_ends_after_the_scraper_when_it_added_nothing_and_nothing_waits_for_a_stage(log, caplog):
+    matches = FakeMatches(match(MatchStatus.CLEANED), match(MatchStatus.FAILED), match(MatchStatus.DOWNLOADED))
+    matches.wait_for_user(3, "OBS is not running.")
+    jobs = FakeJobs(matches, scraper=[exits(0, NO_NEW_REPLAYS)])
+    run = fake_run(log, jobs, user=FakeUser(Answer.NO))
+
+    run_batch(5, run)
+
+    assert jobs.calls == ["cleaner", "scraper"]
+    assert run.results == []
+    assert run.notices == [f"The scraper added no matches: {NO_NEW_REPLAYS}"]
+    assert caplog.messages[-1] == "Nothing waits for any stage."

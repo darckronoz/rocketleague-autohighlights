@@ -124,13 +124,29 @@ def ask_about_waiting(run: Run) -> None:
         run.notices.append(f"{waiting_count} still waiting for you. The next run asks you again.")
 
 
+def scrape(run: Run) -> bool:
+    """Scrape new replays. If none is new, the user is told at the end of the run. Returns whether any match waits
+    for a stage, new or left by earlier runs."""
+    before = with_db(run.open_matches, lambda matches: matches.count())
+    result = run_or_stop(SCRAPE, run)
+    if with_db(run.open_matches, lambda matches: matches.count()) > before:
+        return True
+    run.notices.append(f"The scraper added no matches{result.reason()}")
+    if with_db(run.open_matches, lambda matches: any(stage.next_match(matches) is not None for stage in STAGES)):
+        return True
+    run.log.info("Nothing waits for any stage.")
+    return False
+
+
 def run_batch(batch_size: int, run: Run) -> None:
     """Clean up what earlier runs left, ask about the matches waiting for the user, scrape new replays, take up to
     `batch_size` matches through each stage, then clean up again. Each stage's result is added to the run's results
-    as it starts. Raises RunStopped if the run can't go on."""
+    as it starts. If the scraper added no matches and none waits for a stage, the run ends right after it. Raises
+    RunStopped if the run can't go on."""
     clean_up(run)
     ask_about_waiting(run)
-    run_or_stop(SCRAPE, run)
+    if not scrape(run):
+        return
     for stage in STAGES:
         result = StageResult(stage)
         run.results.append(result)

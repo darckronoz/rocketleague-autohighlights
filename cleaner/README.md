@@ -51,6 +51,16 @@ The image installs the shared [`common`](../common/README.md) package. It mounts
 
 The [orchestrator](../orchestrator/README.md) runs it the same way, at the start and at the end of each run.
 
+## Check
+
+To check the setup without deleting anything, from the `cleaner` folder:
+
+```bash
+docker compose --env-file ../.env run --rm --build cleaner python clean_files.py --check
+```
+
+It makes sure the four data folders are set and mounted, and connects to the DB, then prints `Ready:`. A problem ends it with the message and the [exit code](../common/README.md#exit-codes) a run would give. The orchestrator runs this check before each run.
+
 ## Tests
 
 The tests delete files in temporary folders. From the `cleaner` folder:

@@ -95,7 +95,7 @@ def run_batch(batch_size: int, log: logging.Logger, results: list[StageResult],
     run_steps((CLEAN,), log, run)
 
 
-def run(log: logging.Logger, results: list[StageResult]) -> bool:
+def run_pipeline(log: logging.Logger, results: list[StageResult]) -> bool:
     """Start the DB, then run a batch unless another run is in progress. Returns whether the run got through it all."""
     try:
         batch_size = parse_count("BATCH_SIZE", os.getenv("BATCH_SIZE") or DEFAULT_BATCH_SIZE)
@@ -131,7 +131,7 @@ def main() -> None:
         with open_log(logs_dir, date.today()) as log:
             log.info("Run started.")
             try:
-                succeeded = run(log, results)
+                succeeded = run_pipeline(log, results)
             except KeyboardInterrupt:
                 log_summary(results, log)
                 log.error("Run interrupted.")

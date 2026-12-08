@@ -39,6 +39,45 @@ def test_run_stage_takes_one_match_per_run_until_the_batch_is_done(log, caplog):
     ]
 
 
+def test_run_stage_takes_up_to_its_limit_on_each_call_and_adds_to_what_the_stage_did_before(log, caplog):
+    matches = FakeMatches(*(match(MatchStatus.DOWNLOADED) for _ in range(4)))
+    jobs = FakeJobs(matches)
+    run = fake_run(log, jobs)
+    result = StageResult(RENDER)
+
+    run_stage(RENDER, 1, result, run)
+    run_stage(RENDER, 2, result, run)
+
+    first, second, third, fourth = matches.rows.values()
+    assert jobs.calls == ["renderer"] * 3
+    assert matches.statuses() == [MatchStatus.RENDERED] * 3 + [MatchStatus.DOWNLOADED]
+    assert result.done_ids == [1, 2, 3]
+    assert [message for message in caplog.messages if message.startswith("Rendering")] == [
+        f"Rendering match 1 of 1: {first.ballchasing_id}.",
+        f"Rendering match 1 of 2: {second.ballchasing_id}.",
+        f"Rendering match 2 of 2: {third.ballchasing_id}.",
+    ]
+
+
+@pytest.mark.parametrize("limit", [0, -2])
+def test_run_stage_runs_nothing_without_a_positive_limit(log, limit):
+    jobs = FakeJobs(FakeMatches(match(MatchStatus.READY)))
+
+    assert stage_result(DOWNLOAD, limit, jobs, log).done == 0
+    assert jobs.calls == []
+
+
+def test_run_result_adds_each_stage_once_in_the_order_they_start(log):
+    run = fake_run(log, FakeJobs(FakeMatches()))
+
+    render = run.result(RENDER)
+    download = run.result(DOWNLOAD)
+
+    assert run.result(RENDER) is render
+    assert run.results == [render, download]
+    assert (render.stage, download.stage) == (RENDER, DOWNLOAD)
+
+
 def test_run_stage_ends_when_no_match_is_left(log):
     matches = FakeMatches(match(MatchStatus.READY), match(MatchStatus.DOWNLOADED))
     jobs = FakeJobs(matches)
@@ -383,7 +422,7 @@ def summary(log, *results: StageResult, uploads_paused: str | None = None) -> No
 
 def test_log_summary_lists_each_stage_then_each_failed_match(log, caplog):
     failed = match(MatchStatus.FAILED)
-    download, render = StageResult(DOWNLOAD, done=2), StageResult(RENDER, done=1)
+    download, render = StageResult(DOWNLOAD, [1, 2]), StageResult(RENDER, [1])
     render.failed.append(MatchNote(failed.ballchasing_id, "renderer", "Render rejected: no pro in the replay."))
 
     summary(log, download, render)
@@ -398,7 +437,7 @@ def test_log_summary_lists_each_stage_then_each_failed_match(log, caplog):
 
 def test_log_summary_lists_the_matches_waiting_for_the_user_the_warnings_and_why_uploads_were_paused(log, caplog):
     waiting, warned = match(MatchStatus.WAITING_FOR_USER), match(MatchStatus.EDITED)
-    render, upload = StageResult(RENDER, done=1), StageResult(UPLOAD, done=1)
+    render, upload = StageResult(RENDER, [1]), StageResult(UPLOAD, [2])
     render.waiting.append(MatchNote(waiting.ballchasing_id, "renderer", LOST_FOCUS))
     upload.warned.append(MatchNote(warned.ballchasing_id, "uploader", THUMBNAIL_REFUSED))
 

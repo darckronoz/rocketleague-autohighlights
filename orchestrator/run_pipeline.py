@@ -24,7 +24,6 @@ from popups import ANSWER_TIMEOUT, Answer, Buttons
 from stages import (
     Run,
     Stage,
-    StageResult,
     UPLOADS,
     check_processing,
     describe_wait,
@@ -152,8 +151,7 @@ def run_batch(batch_size: int, run: Run) -> None:
     if not scrape(run):
         return
     for stage in STAGES:
-        result = StageResult(stage)
-        run.results.append(result)
+        result = run.result(stage)
         if stage is UPLOAD and run.uploads_paused:
             run.log.info("Skipping the uploads: they are paused for this run.")
             continue

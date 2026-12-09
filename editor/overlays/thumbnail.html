@@ -1,12 +1,12 @@
 <!doctype html>
 <!--
-  YouTube thumbnail, drawn by the metadata job at 1280x720: the moment it picked, zoomed on the action, with the SSL
-  badge and the POV player's name across the top. Not animated. The car and the ball are kept below the band.
+  YouTube thumbnail, drawn by the metadata job at the size of its settings: the moment it picked, zoomed on the action,
+  with the badge and the POV player's name across the top. Not animated. The car and the ball are kept below the band.
 
-  Query: frame (URL of the frame), badge (URL of the SSL badge, trimmed to its edges), name:
-    thumbnail.html?frame=frame.png&badge=badge.png&name=SirRex
+  Query: frame (URL of the frame), badge (URL of the badge, trimmed to its edges), name, and lang (see overlay.js):
+    thumbnail.html?frame=frame.png&badge=badge.png&name=SirRex&lang=es
 -->
-<html lang="es">
+<html>
 <head>
 <meta charset="utf-8">
 <link rel="stylesheet" href="overlay.css">
@@ -38,7 +38,6 @@
 </div>
 <script src="overlay.js"></script>
 <script>
-  const query = new URLSearchParams(location.search);
   const frame = document.getElementById("frame");
   const badge = document.getElementById("badge");
   const name = document.getElementById("name");

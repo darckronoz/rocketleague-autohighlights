@@ -7,10 +7,14 @@ from google.auth.exceptions import RefreshError, TransportError
 
 from autohighlights_common.jobs import JobExit
 from autohighlights_common.matches import PendingUpload
+from autohighlights_common.settings import UploaderJobSettings, UploaderSettings
+from autohighlights_common.testing import example_settings
 
-from upload_video import THUMBNAIL_RETRY_SECONDS, exit_on_youtube_error, set_thumbnail, youtube_exit
+from upload_video import exit_on_youtube_error, set_thumbnail, youtube_exit
 from youtube import UploadIncomplete, UploadSessionExpired, YouTubeError
 
+SETTINGS = example_settings(UploaderJobSettings).uploader
+THUMBNAIL_RETRY_SECONDS = SETTINGS.thumbnail_retry_seconds
 UPLOAD = PendingUpload(7, uuid4(), "Title", "Description")
 VIDEO_ID = "dQw4w9WgXcQ"
 THUMBNAIL = Path("thumbnail.png")
@@ -47,8 +51,9 @@ def refused() -> YouTubeError:
     return YouTubeError(400, "invalidImage", "The provided image content is invalid.")
 
 
-def thumbnail_set(youtube: FakeYouTube, matches: FakeMatches, sleeps: list[float]) -> str | None:
-    return set_thumbnail(matches, youtube, UPLOAD, VIDEO_ID, THUMBNAIL, sleeps.append)
+def thumbnail_set(youtube: FakeYouTube, matches: FakeMatches, sleeps: list[float],
+                  settings: UploaderSettings = SETTINGS) -> str | None:
+    return set_thumbnail(matches, youtube, UPLOAD, VIDEO_ID, THUMBNAIL, settings, sleeps.append)
 
 
 @pytest.mark.parametrize(("status", "reason", "code"), [
@@ -124,6 +129,23 @@ def test_set_thumbnail_goes_on_without_it_when_youtube_refuses_the_image_three_t
     assert sleeps == [THUMBNAIL_RETRY_SECONDS, THUMBNAIL_RETRY_SECONDS]
     assert matches.calls == [("skip_thumbnail", UPLOAD.match_id, warning)]
     assert capsys.readouterr().out.count("Retrying: YouTube refused the thumbnail") == 2
+
+
+def test_set_thumbnail_tries_as_often_and_waits_as_long_as_the_settings_say():
+    youtube, matches, sleeps = FakeYouTube(refused(), refused()), FakeMatches(), []
+    settings = SETTINGS.model_copy(update={"thumbnail_tries": 5, "thumbnail_retry_seconds": 1})
+
+    assert thumbnail_set(youtube, matches, sleeps, settings) is None
+    assert sleeps == [1, 1]
+
+
+def test_set_thumbnail_tries_once_and_says_so_when_the_settings_try_it_once():
+    youtube, matches, sleeps = FakeYouTube(refused()), FakeMatches(), []
+
+    warning = thumbnail_set(youtube, matches, sleeps, SETTINGS.model_copy(update={"thumbnail_tries": 1}))
+
+    assert warning.startswith("YouTube refused the thumbnail 1 time, so")
+    assert sleeps == []
 
 
 def test_set_thumbnail_fails_the_match_when_youtube_no_longer_has_the_video(capsys):

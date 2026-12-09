@@ -14,6 +14,7 @@ from google.auth.exceptions import RefreshError, TransportError
 
 from autohighlights_common.jobs import (
     JobExit,
+    counted,
     exit_job,
     exit_on_error,
     is_temporary_http_status,
@@ -21,6 +22,7 @@ from autohighlights_common.jobs import (
     require_env,
 )
 from autohighlights_common.matches import MatchRepository, MatchStatus, PendingUpload
+from autohighlights_common.settings import UploaderJobSettings, UploaderSettings
 
 from schedule import Schedule
 from youtube import (
@@ -46,8 +48,6 @@ TEMPORARY_ERRORS = {"rateLimitExceeded", "userRateLimitExceeded", "backendError"
 # thumbnails.set: YouTube refused the image, or no longer has the video.
 INVALID_IMAGE = "invalidImage"
 VIDEO_NOT_FOUND = "videoNotFound"
-THUMBNAIL_TRIES = 3
-THUMBNAIL_RETRY_SECONDS = 5
 ERROR_HINTS = {
     "quotaExceeded": "The project's daily API quota resets at midnight Pacific time.",
     "uploadLimitExceeded": "The channel reached its upload limit. Try again later.",
@@ -95,11 +95,12 @@ def fail_upload(matches: MatchRepository, upload: PendingUpload, failure: str) -
 
 
 def set_thumbnail(matches: MatchRepository, youtube: YouTube, upload: PendingUpload, video_id: str, thumbnail: Path,
-                  sleep: Callable[[float], None] = time.sleep) -> str | None:
-    """Give the video its thumbnail. If YouTube refuses the image THUMBNAIL_TRIES times, the video goes out with one
-    YouTube picks: returns the warning stored with the match then. Fails the match if YouTube no longer has the
-    video."""
-    for attempt in range(1, THUMBNAIL_TRIES + 1):
+                  settings: UploaderSettings, sleep: Callable[[float], None] = time.sleep) -> str | None:
+    """Give the video its thumbnail. If YouTube refuses the image as many times as the settings try it, the video goes
+    out with one YouTube picks: returns the warning stored with the match then. Fails the match if YouTube no longer
+    has the video."""
+    tries = settings.thumbnail_tries
+    for attempt in range(1, tries + 1):
         try:
             youtube.set_thumbnail(video_id, thumbnail)
         except YouTubeError as error:
@@ -111,27 +112,18 @@ def set_thumbnail(matches: MatchRepository, youtube: YouTube, upload: PendingUpl
         else:
             matches.mark_thumbnail_set(upload.match_id)
             return None
-        if attempt < THUMBNAIL_TRIES:
-            print(f"Retrying: YouTube refused the thumbnail: {refused}. Try {attempt + 1} of {THUMBNAIL_TRIES} in "
-                  f"{THUMBNAIL_RETRY_SECONDS} s.", flush=True)
-            sleep(THUMBNAIL_RETRY_SECONDS)
-    warning = (f"YouTube refused the thumbnail {THUMBNAIL_TRIES} times, so the video goes public with one YouTube "
+        if attempt < tries:
+            print(f"Retrying: YouTube refused the thumbnail: {refused}. Try {attempt + 1} of {tries} in "
+                  f"{settings.thumbnail_retry_seconds} s.", flush=True)
+            sleep(settings.thumbnail_retry_seconds)
+    warning = (f"YouTube refused the thumbnail {counted(tries, 'time')}, so the video goes public with one YouTube "
                f"picks: {refused}")
     matches.skip_thumbnail(upload.match_id, warning)
     return warning
 
 
-def load_schedule() -> Schedule:
-    try:
-        return Schedule.parse(
-            require_env("UPLOAD_TIMEZONE"), require_env("UPLOAD_SLOTS"), require_env("UPLOAD_MIN_LEAD_MINUTES"),
-        )
-    except ValueError as error:
-        exit_job(JobExit.SETUP, f"Invalid upload schedule: {error}")
-
-
 def upload_video(matches: MatchRepository, youtube: YouTube, upload: PendingUpload, video: Path,
-                 schedule: Schedule) -> tuple[str, datetime]:
+                 settings: UploaderJobSettings) -> tuple[str, datetime]:
     """Upload the match's video, resuming its stored session if it can. Returns the video's ID and publish time."""
     size = video.stat().st_size
     session_uri, publish_at = upload.session_uri, upload.publish_at
@@ -149,13 +141,16 @@ def upload_video(matches: MatchRepository, youtube: YouTube, upload: PendingUplo
             matches.reset_upload(upload.match_id)
             session_uri = None
 
+    uploader = settings.uploader
     if session_uri is None:
+        schedule = Schedule.from_settings(uploader)
         earliest = datetime.now(UTC) + schedule.lead
         publish_at = schedule.next_free_slot(earliest, matches.taken_slots(earliest))
-        session_uri = youtube.start_upload(video_resource(upload.title, upload.description, publish_at), size)
+        resource = video_resource(upload.title, upload.description, publish_at, uploader, settings.channel.language)
+        session_uri = youtube.start_upload(resource, size, uploader.notify_subscribers)
         matches.start_upload(upload.match_id, publish_at, session_uri)
 
-    video_id = youtube.upload(session_uri, video)
+    video_id = youtube.upload(session_uri, video, uploader.upload_retries)
     matches.set_youtube_video(upload.match_id, video_id)
     return video_id, publish_at
 
@@ -183,7 +178,7 @@ def confirm_processing(matches: MatchRepository, youtube: YouTube) -> int:
     return failed
 
 
-def upload_next(matches: MatchRepository, youtube: YouTube, schedule: Schedule, edits_dir: Path,
+def upload_next(matches: MatchRepository, youtube: YouTube, settings: UploaderJobSettings, edits_dir: Path,
                 thumbnails_dir: Path) -> None:
     """Upload the next match's video and set its thumbnail. YouTube processes it after that."""
     upload = matches.next_upload()
@@ -195,25 +190,26 @@ def upload_next(matches: MatchRepository, youtube: YouTube, schedule: Schedule, 
     thumbnail = thumbnails_dir / f"{upload.ballchasing_id}{THUMBNAIL_SUFFIX}"
     # Checked before uploading, so a video never waits on YouTube without its thumbnail.
     if not thumbnail.is_file():
-        exit_job(JobExit.SETUP, f"Thumbnail not found: {thumbnail}. Check THUMBNAILS_HOST_DIR, or clear match "
-                                f"{upload.match_id}'s video_title so the metadata job makes it again.")
+        exit_job(JobExit.SETUP, f"Thumbnail not found: {thumbnail}. Check folders.thumbnails in settings.toml, or "
+                                f"clear match {upload.match_id}'s video_title so the metadata job makes it again.")
     started = time.monotonic()
     video_id, publish_at = upload.video_id, upload.publish_at
     if video_id is None:
         if not video.is_file():
-            exit_job(JobExit.SETUP, f"Edited video not found: {video}. Check EDITS_HOST_DIR.")
+            exit_job(JobExit.SETUP, f"Edited video not found: {video}. Check folders.edits in settings.toml.")
         try:
-            video_id, publish_at = upload_video(matches, youtube, upload, video, schedule)
+            video_id, publish_at = upload_video(matches, youtube, upload, video, settings)
         except YouTubeError as error:
             if error.reason not in METADATA_ERRORS:
                 raise
             fail_upload(matches, upload, f"YouTube refused its title or description: {error}")
-    warning = set_thumbnail(matches, youtube, upload, video_id, thumbnail)
+    warning = set_thumbnail(matches, youtube, upload, video_id, thumbnail, settings.uploader)
 
-    local = publish_at.astimezone(schedule.zone)
+    zone = settings.uploader.zone
+    local = publish_at.astimezone(zone)
     print(f"Match:    {upload.ballchasing_id}")
     print(f"Video:    https://youtu.be/{video_id}")
-    print(f"Publish:  {local:%Y-%m-%d %H:%M} {schedule.zone.key} ({publish_at.astimezone(UTC):%Y-%m-%d %H:%M} UTC)")
+    print(f"Publish:  {local:%Y-%m-%d %H:%M} {zone.key} ({publish_at.astimezone(UTC):%Y-%m-%d %H:%M} UTC)")
     print(f"Title:    {upload.title}")
     print(f"Took:     {time.monotonic() - started:.0f} s")
     if warning:
@@ -223,9 +219,9 @@ def upload_next(matches: MatchRepository, youtube: YouTube, schedule: Schedule, 
 
 def main() -> None:
     check = parse_job_arguments(__doc__).check
+    settings = UploaderJobSettings.from_env()
     edits_dir = Path(require_env("EDITS_DIR"))
     thumbnails_dir = Path(require_env("THUMBNAILS_DIR"))
-    schedule = load_schedule()
     session = authorized_session(
         require_env("YOUTUBE_CLIENT_ID"), require_env("YOUTUBE_CLIENT_SECRET"), require_env("YOUTUBE_REFRESH_TOKEN"),
     )
@@ -233,7 +229,7 @@ def main() -> None:
         with exit_on_error(), exit_on_youtube_error():
             MatchRepository.check_connection()
             check_sign_in(session)
-        print("Ready:    the DB and the YouTube sign-in accept the settings, and the upload schedule is valid.")
+        print("Ready:    the DB and the YouTube sign-in accept the settings.")
         return
     youtube = YouTube(session)
 
@@ -242,10 +238,10 @@ def main() -> None:
             print("Another uploader is running.")
             return
         failed = confirm_processing(matches, youtube)
-        upload_next(matches, youtube, schedule, edits_dir, thumbnails_dir)
+        upload_next(matches, youtube, settings, edits_dir, thumbnails_dir)
 
     if failed:
-        sys.exit(f"{failed} match(es) marked as failed: YouTube could not process their video.")
+        sys.exit(f"{counted(failed, 'match', 'matches')} marked as failed: YouTube could not process their video.")
 
 
 if __name__ == "__main__":

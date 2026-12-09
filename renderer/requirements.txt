@@ -1,5 +1,6 @@
 obsws-python==1.8.1
 psycopg[binary]==3.3.9
-python-dotenv==1.2.4
+pydantic==2.14.4
 requests==2.34.2
+tzdata==2026.6
 websocket-client==1.9.2

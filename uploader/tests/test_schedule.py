@@ -3,46 +3,37 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
+from autohighlights_common.settings import UploaderJobSettings
+from autohighlights_common.testing import example_settings
+
 from schedule import Schedule
 
 BOGOTA = ZoneInfo("America/Bogota")
-SLOTS = "12:00,15:00,18:00,20:00,22:00"
+SETTINGS = example_settings(UploaderJobSettings).uploader
+
+
+def schedule_of(**changes) -> Schedule:
+    return Schedule.from_settings(SETTINGS.model_copy(update=changes))
 
 
 @pytest.fixture(scope="module")
 def schedule() -> Schedule:
-    return Schedule.parse("America/Bogota", SLOTS, "120")
+    return schedule_of(timezone="America/Bogota", slots=["12:00", "15:00", "18:00", "20:00", "22:00"],
+                       min_lead_minutes=120)
 
 
 def bogota(*args: int) -> datetime:
     return datetime(*args, tzinfo=BOGOTA)
 
 
-def test_parse_reads_the_settings(schedule):
+def test_from_settings_takes_the_zone_the_slots_and_the_lead(schedule):
     assert schedule.zone == BOGOTA
     assert schedule.slots == (time(12), time(15), time(18), time(20), time(22))
     assert schedule.lead == timedelta(hours=2)
 
 
-def test_parse_sorts_the_slots():
-    assert Schedule.parse("America/Bogota", " 22:00, 12:00 ,15:30", "0").slots == (time(12), time(15, 30), time(22))
-
-
-@pytest.mark.parametrize(
-    ("zone", "slots", "lead", "message"),
-    [
-        ("Mars/Olympus", SLOTS, "120", "Unknown time zone"),
-        ("America/Bogota", "12:00,25:00", "120", "Invalid slots"),
-        ("America/Bogota", "noon", "120", "Invalid slots"),
-        ("America/Bogota", "12:00,,15:00", "120", "Invalid slots"),
-        ("America/Bogota", "12:00,12:00", "120", "more than once"),
-        ("America/Bogota", SLOTS, "-5", "Invalid lead time"),
-        ("America/Bogota", SLOTS, "2h", "Invalid lead time"),
-    ],
-)
-def test_parse_rejects_invalid_settings(zone, slots, lead, message):
-    with pytest.raises(ValueError, match=message):
-        Schedule.parse(zone, slots, lead)
+def test_from_settings_sorts_the_slots():
+    assert schedule_of(slots=["22:00", "12:00", "15:30"]).slots == (time(12), time(15, 30), time(22))
 
 
 def test_next_free_slot_is_the_first_one_at_or_after_the_earliest_time(schedule):
@@ -76,7 +67,7 @@ def test_next_free_slot_uses_the_schedule_time_zone(schedule):
 
 def test_next_free_slot_follows_daylight_saving_time():
     new_york = ZoneInfo("America/New_York")
-    schedule = Schedule.parse("America/New_York", "12:00", "0")
+    schedule = schedule_of(timezone="America/New_York", slots=["12:00"], min_lead_minutes=0)
     # Daylight saving time starts on 2027-03-14: noon moves from 17:00 UTC to 16:00 UTC.
     before = schedule.next_free_slot(datetime(2027, 3, 13, 9, tzinfo=new_york), set())
     after = schedule.next_free_slot(datetime(2027, 3, 14, 9, tzinfo=new_york), set())

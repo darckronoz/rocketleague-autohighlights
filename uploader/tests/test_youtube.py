@@ -14,6 +14,9 @@ import pytest
 import requests
 from google.auth.exceptions import RefreshError
 
+from autohighlights_common.settings import UploaderJobSettings
+from autohighlights_common.testing import example_settings
+
 import youtube
 from youtube import (
     READONLY_SCOPE,
@@ -30,6 +33,8 @@ from youtube import (
 
 SESSION_PATH = "/upload/session"
 VIDEO_ID = "dQw4w9WgXcQ"
+SETTINGS = example_settings(UploaderJobSettings)
+RETRIES = SETTINGS.uploader.upload_retries
 
 
 @dataclass
@@ -203,7 +208,7 @@ def test_check_sign_in_raises_when_google_refuses_the_sign_in():
 
 def test_video_resource_is_private_until_its_publish_time():
     publish_at = datetime(2026, 12, 5, 18, tzinfo=ZoneInfo("America/Bogota"))
-    resource = video_resource("POV de SirRex", "Ranked 2v2", publish_at)
+    resource = video_resource("POV de SirRex", "Ranked 2v2", publish_at, SETTINGS.uploader, SETTINGS.channel.language)
     assert resource == {
         "snippet": {
             "title": "POV de SirRex",
@@ -222,10 +227,27 @@ def test_video_resource_is_private_until_its_publish_time():
     }
 
 
-def test_start_upload_opens_a_resumable_session(fake, client):
-    resource = video_resource("Título", "Descripción", datetime(2026, 12, 5, 23, tzinfo=UTC))
+def test_video_resource_takes_the_youtube_fields_and_the_language_from_the_settings():
+    settings = SETTINGS.uploader.model_copy(update={
+        "category_id": "17", "made_for_kids": True, "contains_synthetic_media": True, "license": "creativeCommon",
+        "embeddable": False,
+    })
 
-    assert client.start_upload(resource, 3_000_000_000) == fake.url + SESSION_PATH
+    resource = video_resource("Title", "Description", datetime(2026, 12, 5, 23, tzinfo=UTC), settings, "en")
+
+    assert (resource["snippet"]["categoryId"], resource["snippet"]["defaultLanguage"]) == ("17", "en")
+    assert {name: resource["status"][name] for name in
+            ("selfDeclaredMadeForKids", "containsSyntheticMedia", "license", "embeddable")} == {
+        "selfDeclaredMadeForKids": True, "containsSyntheticMedia": True, "license": "creativeCommon",
+        "embeddable": False,
+    }
+
+
+def test_start_upload_opens_a_resumable_session(fake, client):
+    resource = video_resource("Título", "Descripción", datetime(2026, 12, 5, 23, tzinfo=UTC), SETTINGS.uploader,
+                              "es")
+
+    assert client.start_upload(resource, 3_000_000_000, True) == fake.url + SESSION_PATH
 
     [request] = fake.requests
     assert request.query == {"uploadType": ["resumable"], "part": ["snippet,status"], "notifySubscribers": ["true"]}
@@ -235,18 +257,26 @@ def test_start_upload_opens_a_resumable_session(fake, client):
     assert json.loads(request.body) == resource
 
 
+def test_start_upload_tells_youtube_not_to_notify_the_subscribers_when_the_settings_say_so(fake, client):
+    resource = video_resource("t", "d", datetime(2026, 12, 5, 23, tzinfo=UTC), SETTINGS.uploader, "es")
+
+    client.start_upload(resource, 1, False)
+
+    assert fake.requests[0].query["notifySubscribers"] == ["false"]
+
+
 def test_start_upload_raises_the_api_error_reason(fake, client):
     fake.failures.append((400, {"error": {"code": 400, "message": "Bad title", "errors": [{"reason": "invalidTitle"}]}}))
 
     with pytest.raises(YouTubeError) as raised:
-        client.start_upload(video_resource("t", "d", datetime.now(UTC)), 1)
+        client.start_upload(video_resource("t", "d", datetime.now(UTC), SETTINGS.uploader, "es"), 1, True)
 
     assert (raised.value.status, raised.value.reason) == (400, "invalidTitle")
     assert str(raised.value) == "400 invalidTitle: Bad title"
 
 
 def test_upload_sends_the_whole_video(fake, client, video, sleeps):
-    assert client.upload(fake.url + SESSION_PATH, video) == VIDEO_ID
+    assert client.upload(fake.url + SESSION_PATH, video, RETRIES) == VIDEO_ID
 
     assert fake.received == video.read_bytes()
     status, upload = fake.requests
@@ -260,7 +290,7 @@ def test_upload_sends_the_whole_video(fake, client, video, sleeps):
 def test_upload_resumes_after_a_server_error(fake, client, video, sleeps):
     fake.keep = 1024 * 1024
 
-    assert client.upload(fake.url + SESSION_PATH, video) == VIDEO_ID
+    assert client.upload(fake.url + SESSION_PATH, video, RETRIES) == VIDEO_ID
 
     assert fake.received == video.read_bytes()
     resumed = fake.requests[-1]
@@ -273,7 +303,7 @@ def test_upload_resumes_after_a_dropped_connection(fake, client, video, sleeps):
     fake.keep = 2 * 1024 * 1024
     fake.drop_connection = True
 
-    assert client.upload(fake.url + SESSION_PATH, video) == VIDEO_ID
+    assert client.upload(fake.url + SESSION_PATH, video, RETRIES) == VIDEO_ID
 
     assert fake.received == video.read_bytes()
 
@@ -281,7 +311,7 @@ def test_upload_resumes_after_a_dropped_connection(fake, client, video, sleeps):
 def test_upload_resumes_a_session_another_run_started(fake, client, video, sleeps):
     fake.received += video.read_bytes()[:500_000]
 
-    assert client.upload(fake.url + SESSION_PATH, video) == VIDEO_ID
+    assert client.upload(fake.url + SESSION_PATH, video, RETRIES) == VIDEO_ID
 
     assert fake.received == video.read_bytes()
     assert fake.requests[-1].headers["Content-Range"].startswith("bytes 500000-")
@@ -290,7 +320,7 @@ def test_upload_resumes_a_session_another_run_started(fake, client, video, sleep
 def test_upload_returns_the_video_of_a_finished_session_without_sending_it_again(fake, client, video, sleeps):
     fake.complete = True
 
-    assert client.upload(fake.url + SESSION_PATH, video) == VIDEO_ID
+    assert client.upload(fake.url + SESSION_PATH, video, RETRIES) == VIDEO_ID
 
     assert [request.headers["Content-Range"] for request in fake.requests] == [f"bytes */{video.stat().st_size}"]
 
@@ -299,27 +329,37 @@ def test_upload_raises_when_the_session_expired(fake, client, video, sleeps):
     fake.expired = True
 
     with pytest.raises(UploadSessionExpired):
-        client.upload(fake.url + SESSION_PATH, video)
+        client.upload(fake.url + SESSION_PATH, video, RETRIES)
 
 
 def test_upload_does_not_retry_a_client_error(fake, client, video, sleeps):
     fake.failures.append((403, {"error": {"code": 403, "message": "Quota", "errors": [{"reason": "quotaExceeded"}]}}))
 
     with pytest.raises(YouTubeError) as raised:
-        client.upload(fake.url + SESSION_PATH, video)
+        client.upload(fake.url + SESSION_PATH, video, RETRIES)
 
     assert raised.value.reason == "quotaExceeded"
     assert len(fake.requests) == 1
 
 
+def test_upload_retries_as_many_times_as_it_is_told(fake, client, video, sleeps):
+    fake.failures.extend([(503, {})] * 3)
+
+    with pytest.raises(UploadIncomplete, match="after 2 retries"):
+        client.upload(fake.url + SESSION_PATH, video, 2)
+
+    assert len(fake.requests) == 3
+    assert len(sleeps) == 2
+
+
 def test_upload_gives_up_after_the_last_retry(fake, client, video, sleeps):
-    fake.failures.extend([(503, {})] * (youtube.MAX_RETRIES + 1))
+    fake.failures.extend([(503, {})] * (RETRIES + 1))
 
     with pytest.raises(UploadIncomplete):
-        client.upload(fake.url + SESSION_PATH, video)
+        client.upload(fake.url + SESSION_PATH, video, RETRIES)
 
-    assert len(fake.requests) == youtube.MAX_RETRIES + 1
-    assert len(sleeps) == youtube.MAX_RETRIES
+    assert len(fake.requests) == RETRIES + 1
+    assert len(sleeps) == RETRIES
     assert fake.received == b""
 
 

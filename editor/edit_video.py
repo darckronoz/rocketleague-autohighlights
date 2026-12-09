@@ -14,6 +14,7 @@ from playwright.sync_api import Error as BrowserError
 from autohighlights_common.jobs import JobExit, exit_job, exit_on_error, parse_job_arguments, require_env
 from autohighlights_common.matches import Match, MatchFolder, MatchRepository, MatchStatus
 from autohighlights_common.media import MediaError, VideoInfo, exit_unless_match_fault, probe
+from autohighlights_common.settings import EditorJobSettings
 
 from hud import BOOST_SUFFIX, hud_stream, read_boost_timeline
 from media import EditFailed, add_overlays
@@ -48,20 +49,21 @@ def check_free_space(folder: Path, needed: int) -> None:
                                 f"Editing this match needs {needed / 1024**3:.1f} GB.")
 
 
-def edit(match: Match, source: Path, boost: Path, edits_dir: Path, work_dir: Path) -> Edit:
+def edit(match: Match, source: Path, boost: Path, edits_dir: Path, work_dir: Path, settings: EditorJobSettings) -> Edit:
     if not match.players:
         raise EditFailed("It was rendered before the renderer stored the replay's players, which the intro needs. "
                          "Set it back to 'ready' to download and render it again.")
     # The overlay frames and the edited video together take less than the rendered video. The HUD is never stored.
     check_free_space(edits_dir, source.stat().st_size)
     rendered = probe(source)
-    timeline = read_boost_timeline(boost, match.players, rendered.seconds)
-    with OverlayRenderer() as overlays:
+    timeline = read_boost_timeline(boost, match.players, rendered.seconds, settings.editor.min_demolished_seconds)
+    with OverlayRenderer(settings.channel.language, settings.editor.texts) as overlays:
         intro = overlays.render("intro", page_query(match.players), rendered, work_dir / "intro")
         outro = overlays.render("outro", [], rendered, work_dir / "outro")
         sprites = overlays.render_hud(page_query(match.players), rendered)
     partial = work_dir / source.name
-    add_overlays(source, rendered, hud_stream(sprites, timeline, match.players, rendered), intro, outro, partial)
+    hud = hud_stream(sprites, timeline, match.players, rendered)
+    add_overlays(source, rendered, hud, intro, outro, partial, settings.editor)
     edited = probe(partial)
     video = edits_dir / source.name
     partial.replace(video)
@@ -70,6 +72,7 @@ def edit(match: Match, source: Path, boost: Path, edits_dir: Path, work_dir: Pat
 
 def main() -> None:
     check = parse_job_arguments(__doc__).check
+    settings = EditorJobSettings.from_env()
     renders_dir = Path(require_env("RENDERS_DIR"))
     edits_dir = Path(require_env("EDITS_DIR"))
 
@@ -86,7 +89,7 @@ def main() -> None:
             source = renders_dir / f"{match.ballchasing_id}{VIDEO_SUFFIX}"
             boost = renders_dir / f"{match.ballchasing_id}{BOOST_SUFFIX}"
             if not source.is_file():
-                exit_job(JobExit.SETUP, f"Rendered video not found: {source}. Check RENDERS_HOST_DIR, "
+                exit_job(JobExit.SETUP, f"Rendered video not found: {source}. Check folders.renders in settings.toml, "
                                         f"or set match {match.id} back to 'downloaded' to render it again.")
             # Cleared first: a killed run leaves its work files, and the match is claimed again on the next run.
             work_dir = edits_dir / PARTIAL_DIR_NAME / str(match.ballchasing_id)
@@ -95,7 +98,7 @@ def main() -> None:
 
             started = time.monotonic()
             try:
-                result = edit(match, source, boost, edits_dir, work_dir)
+                result = edit(match, source, boost, edits_dir, work_dir, settings)
             except (EditFailed, MediaError) as error:
                 if isinstance(error, MediaError):
                     exit_unless_match_fault(error)

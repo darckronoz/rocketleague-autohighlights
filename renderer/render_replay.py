@@ -12,37 +12,30 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import websocket
-from dotenv import load_dotenv
 from obsws_python.error import OBSSDKError
 
 from autohighlights_common.jobs import (
+    ORCHESTRATOR_HINT,
     JobExit,
     exit_job,
     exit_on_error,
     parse_job_arguments,
-    resolve_host_dir,
+    require_env,
     use_published_db,
 )
 from autohighlights_common.matches import Match, MatchFolder, MatchPlayer, MatchRepository, MatchStatus, ProPlayer
+from autohighlights_common.settings import RendererJobSettings, RendererSettings
 
 import game_window
 from bakkesmod import RocketLeague
 from boost import BOOST_SUFFIX, video_boost_csv
 from errors import ReplayFailed, ReplayRejected, SetupError
-from obs import FPS, FrameStats, ObsRecorder
+from obs import FrameStats, ObsRecorder
 from players import choose_pro, match_players
 from pov import POV_SUFFIX, video_pov_csv
 
-RENDERER_DIR = Path(__file__).resolve().parent
-ENV_FILE = RENDERER_DIR.parent / ".env"
-# Used when .env leaves them out. The replays one is also the downloader's compose.yml default.
-DEFAULT_REPLAYS_DIR = "../data/replays"
-DEFAULT_RENDERS_DIR = "../data/renders"
 PARTIAL_DIR_NAME = ".partial"
 VIDEO_SUFFIX = ".mp4"
-MAX_RENDER_ATTEMPTS = 3
-MIN_FREE_DISK_BYTES = 20 * 1024**3
-AUDIO_CHECK_SECONDS = 15
 # Below this share of the recording fps, the game drew too few frames and OBS had to repeat some.
 GAME_FPS_TOLERANCE = 0.95
 
@@ -59,11 +52,11 @@ class Render:
     game_fps: tuple[float, ...]
 
 
-def check_free_space(folder: Path) -> None:
+def check_free_space(folder: Path, settings: RendererSettings) -> None:
     free = shutil.disk_usage(folder).free
-    if free < MIN_FREE_DISK_BYTES:
+    if free < settings.min_free_disk_bytes:
         exit_job(JobExit.SETUP, f"Only {free / 1024**3:.1f} GB free in {folder}. "
-                                f"The renderer needs {MIN_FREE_DISK_BYTES // 1024**3} GB.")
+                                f"The renderer needs {settings.min_free_disk_gb} GB.")
 
 
 def clear_folder(folder: Path) -> None:
@@ -86,7 +79,8 @@ def exit_on_setup_error() -> Iterator[None]:
         exit_job(JobExit.NEEDS_USER, f"Lost the connection to OBS or BakkesMod: {error}")
 
 
-def record(match: Match, replay_path: Path, renders_dir: Path, rocket_league: RocketLeague, obs: ObsRecorder) -> Render:
+def record(match: Match, replay_path: Path, renders_dir: Path, rocket_league: RocketLeague, obs: ObsRecorder,
+           settings: RendererSettings) -> Render:
     partial_dir = renders_dir / PARTIAL_DIR_NAME
     rocket_league.ensure_plugin()
     rocket_league.exit_replay()
@@ -108,11 +102,11 @@ def record(match: Match, replay_path: Path, renders_dir: Path, rocket_league: Ro
             if not game_window.is_focused():
                 raise SetupError("Rocket League lost focus while recording, which mutes its sound. "
                                  "Leave the PC alone while the renderer records.")
-            if not audio.heard and time.monotonic() - released_at > AUDIO_CHECK_SECONDS:
-                raise SetupError(f"OBS got no game sound in the first {AUDIO_CHECK_SECONDS} s. "
+            if not audio.heard and time.monotonic() - released_at > settings.sound_check_seconds:
+                raise SetupError(f"OBS got no game sound in the first {settings.sound_check_seconds} s. "
                                  "Check Rocket League's master and effects volume.")
 
-        game_fps = rocket_league.wait_for_end(check)
+        game_fps = rocket_league.wait_for_end(check, settings.max_replay_seconds)
     seconds = obs.recorded_seconds()
     # The logs are timed back from here, where the video ends.
     stopped_at = time.time()
@@ -134,26 +128,30 @@ def record(match: Match, replay_path: Path, renders_dir: Path, rocket_league: Ro
     return Render(pro, match_players(players, player), video, boost, pov, seconds, frames, game_fps)
 
 
-def render(match: Match, replay_path: Path, renders_dir: Path) -> Render:
+def obs_recorder(settings: RendererSettings) -> ObsRecorder:
+    return ObsRecorder(settings.video_width, settings.video_height, settings.fps)
+
+
+def render(match: Match, replay_path: Path, renders_dir: Path, settings: RendererSettings) -> Render:
     """Record the match's replay. Whatever happens, OBS stops, partial files go and the game leaves the replay."""
     rocket_league = RocketLeague()
-    with ObsRecorder() as obs:
+    with obs_recorder(settings) as obs:
         try:
-            return record(match, replay_path, renders_dir, rocket_league, obs)
+            return record(match, replay_path, renders_dir, rocket_league, obs, settings)
         finally:
             cleanup(obs, rocket_league, renders_dir / PARTIAL_DIR_NAME)
 
 
-def check_ready(renders_dir: Path, partial_dir: Path) -> None:
+def check_ready(renders_dir: Path, partial_dir: Path, settings: RendererSettings) -> None:
     """Make sure a render could start: enough free space, the DB, BakkesMod rcon, the AutoHighlights plugin's version
     in Rocket League, and OBS ready to record the game, which switches OBS to the renderer's profile and scene as a
     render does. Deletes no file and loads no replay."""
-    check_free_space(renders_dir)
+    check_free_space(renders_dir, settings)
     MatchRepository.check_connection()
     rocket_league = RocketLeague()
     rocket_league.check_rcon()
     rocket_league.ensure_plugin()
-    with ObsRecorder() as obs:
+    with obs_recorder(settings) as obs:
         obs.prepare(partial_dir)
     print("Ready:    the DB accepts the settings, the disk has room, and Rocket League with the AutoHighlights plugin "
           "and OBS are ready to record.")
@@ -175,19 +173,21 @@ def cleanup(obs: ObsRecorder, rocket_league: RocketLeague, partial_dir: Path) ->
 
 def main() -> None:
     check = parse_job_arguments(__doc__).check
-    load_dotenv(ENV_FILE)
+    # The orchestrator runs it with its own environment: the renderer's settings and folders from settings.toml, the DB
+    # connection from the .env file, and the DB's published port.
+    settings = RendererJobSettings.from_env().renderer
     use_published_db()
-    replays_dir = resolve_host_dir("REPLAYS_HOST_DIR", DEFAULT_REPLAYS_DIR, RENDERER_DIR)
-    renders_dir = resolve_host_dir("RENDERS_HOST_DIR", DEFAULT_RENDERS_DIR, RENDERER_DIR)
+    replays_dir = Path(require_env("REPLAYS_HOST_DIR", ORCHESTRATOR_HINT))
+    renders_dir = Path(require_env("RENDERS_HOST_DIR", ORCHESTRATOR_HINT))
 
     with exit_on_error(), exit_on_setup_error():
         partial_dir = renders_dir / PARTIAL_DIR_NAME
         partial_dir.mkdir(parents=True, exist_ok=True)
         if check:
-            check_ready(renders_dir, partial_dir)
+            check_ready(renders_dir, partial_dir, settings)
             return
         clear_folder(partial_dir)
-        check_free_space(renders_dir)
+        check_free_space(renders_dir, settings)
 
         with MatchRepository.from_env() as matches, matches.claim_next(MatchStatus.DOWNLOADED) as match:
             if match is None:
@@ -196,19 +196,20 @@ def main() -> None:
 
             replay_path = replays_dir / f"{match.ballchasing_id}.replay"
             if not replay_path.is_file():
-                exit_job(JobExit.SETUP, f"Replay file not found: {replay_path}. Check REPLAYS_HOST_DIR, "
-                                        f"or set match {match.id} back to 'ready' to download it again.")
+                exit_job(JobExit.SETUP, f"Replay file not found: {replay_path}. Check folders.replays in "
+                                        f"settings.toml, or set match {match.id} back to 'ready' to download it "
+                                        "again.")
             failure = None
             started = time.monotonic()
             try:
-                result = render(match, replay_path, renders_dir)
+                result = render(match, replay_path, renders_dir, settings)
             except ReplayRejected as error:
                 failure = f"Render rejected: {error}"
                 matches.mark_failed(match.id, failure)
             except ReplayFailed as error:
                 attempts = matches.add_render_attempt(match.id)
-                failure = f"Render attempt {attempts} of {MAX_RENDER_ATTEMPTS} failed: {error}"
-                if attempts >= MAX_RENDER_ATTEMPTS:
+                failure = f"Render attempt {attempts} of {settings.max_attempts} failed: {error}"
+                if attempts >= settings.max_attempts:
                     matches.mark_failed(match.id, f"Render failed after {attempts} attempts: {error}")
             else:
                 renders = [result.video.name, result.boost.name, result.pov.name]
@@ -225,16 +226,16 @@ def main() -> None:
         print(f"Length:   {result.seconds:.0f} s")
         print(f"Skipped:  {result.frames.render_skipped} of {result.frames.rendered} rendered frames, "
               f"{result.frames.encode_skipped} of {result.frames.encoded} encoded frames")
-        print_game_fps(result.game_fps)
+        print_game_fps(result.game_fps, settings.fps)
         print(f"Run time: {time.monotonic() - started:.0f} s")
 
 
-def print_game_fps(game_fps: tuple[float, ...]) -> None:
+def print_game_fps(game_fps: tuple[float, ...], fps: int) -> None:
     if not game_fps:
         return
     print(f"Game fps: {sum(game_fps) / len(game_fps):.0f} average, {min(game_fps):.0f} lowest")
-    if min(game_fps) < FPS * GAME_FPS_TOLERANCE:
-        print(f"Warning:  Rocket League drew fewer than the {FPS} fps OBS records, so the video repeats frames. "
+    if min(game_fps) < fps * GAME_FPS_TOLERANCE:
+        print(f"Warning:  Rocket League drew fewer than the {fps} fps OBS records, so the video repeats frames. "
               "Raise its frame rate cap.")
 
 

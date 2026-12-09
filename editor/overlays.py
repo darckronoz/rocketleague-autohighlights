@@ -1,7 +1,8 @@
 """Draw the overlay pages in overlays/ with headless Chromium, as transparent images.
 
-A page lays itself out in DESIGN_WIDTH CSS pixels, and is scaled to the video's size. Once its fonts are loaded and
-its text fits, it sets `data-ready` on <html>.
+A page lays itself out in DESIGN_WIDTH CSS pixels, and is scaled to the video's size. Every page gets the channel's
+language and the overlay texts in its query. Once its fonts are loaded and its text fits, it sets `data-ready` on
+<html>.
 
 The intro and the outro are animations, drawn frame by frame: `data-seconds` on <html> says how long they last. All
 their motion is CSS animations that start when the page loads and keep their end state (`animation-fill-mode: both`),
@@ -26,6 +27,7 @@ from playwright.sync_api import Browser, CDPSession, Page, Playwright, sync_play
 
 from autohighlights_common.matches import MatchPlayer
 from autohighlights_common.media import VideoInfo
+from autohighlights_common.settings import OverlayTexts
 
 from media import FRAME_NAME, Box, Overlay
 
@@ -68,6 +70,15 @@ def page_query(players: Sequence[MatchPlayer]) -> list[tuple[str, str]]:
     ]
 
 
+def text_query(language: str, texts: OverlayTexts) -> list[tuple[str, str]]:
+    """The query that gives a page the channel's `language` as lang, and each of `texts` under its name. A list of
+    texts gives one value per item."""
+    query = [("lang", language)]
+    for name, value in texts.model_dump().items():
+        query += [(name, item) for item in value] if isinstance(value, list) else [(name, value)]
+    return query
+
+
 def video_box(rect: Sequence[float], scale: float, even: bool = False) -> Box:
     """The CSS pixel rectangle [x, y, width, height] in video pixels, rounded outwards, to even ones if `even`."""
     step = 2 if even else 1
@@ -94,9 +105,11 @@ class OpenPage:
 
 
 class OverlayRenderer:
-    """A headless Chromium that draws the overlay pages. Use it as a context manager."""
+    """A headless Chromium that draws the overlay pages in the channel's `language`, with `texts`. Use it as a context
+    manager."""
 
-    def __init__(self) -> None:
+    def __init__(self, language: str, texts: OverlayTexts) -> None:
+        self._texts = text_query(language, texts)
         self._playwright: Playwright | None = None
         self._browser: Browser | None = None
 
@@ -122,7 +135,7 @@ class OverlayRenderer:
         height = round(video.height / scale)
         page = self._browser.new_page(viewport={"width": DESIGN_WIDTH, "height": height}, device_scale_factor=scale)
         try:
-            page.goto(f"{(PAGES_DIR / f'{page_name}.html').as_uri()}?{urlencode(query)}")
+            page.goto(f"{(PAGES_DIR / f'{page_name}.html').as_uri()}?{urlencode([*query, *self._texts])}")
             page.wait_for_function("document.documentElement.dataset.ready")
             cdp = page.context.new_cdp_session(page)
             cdp.send("Emulation.setDefaultBackgroundColorOverride", {"color": {"r": 0, "g": 0, "b": 0, "a": 0}})

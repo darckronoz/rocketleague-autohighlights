@@ -1,5 +1,6 @@
 requests==2.34.2
 psycopg[binary]==3.3.9
+pydantic==2.14.4
 google-auth==2.63.3
 google-auth-oauthlib==1.5.0
 tzdata==2026.6

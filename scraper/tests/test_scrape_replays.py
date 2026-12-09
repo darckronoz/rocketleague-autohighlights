@@ -1,5 +1,7 @@
+import json
 from collections.abc import Iterator, Sequence
 from contextlib import nullcontext
+from datetime import datetime, timedelta, timezone
 
 import pytest
 import requests
@@ -8,6 +10,7 @@ from autohighlights_common.ballchasing import API_BASE_URL
 from autohighlights_common.jobs import TOKEN_HINT, JobExit
 from autohighlights_common.matches import MatchRepository, ProPlayer
 
+from ballchasing import iter_recent_pro_replays
 from scrape_replays import check_ready, register_new_replays, scrape_count
 
 
@@ -97,7 +100,7 @@ def test_scrape_count_rejects_anything_but_a_whole_number_of_one_or_more(monkeyp
         scrape_count()
 
     assert exited.value.code == JobExit.SETUP
-    assert capsys.readouterr().err.startswith("Invalid SCRAPE_COUNT")
+    assert capsys.readouterr().err.startswith("SCRAPE_COUNT must be a whole number of 1 or more")
 
 
 class FakeSession:
@@ -139,3 +142,29 @@ def test_check_ready_exits_with_setup_when_ballchasing_refuses_the_token(db, cap
 
     assert exited.value.code == JobExit.SETUP
     assert capsys.readouterr().err.strip().endswith(TOKEN_HINT)
+
+
+class OnePageSession:
+    """A ballchasing session with one page of replays, which keeps what it was asked for."""
+
+    def __init__(self, replays: Sequence[dict]):
+        self.replays = list(replays)
+        self.params: dict | None = None
+
+    def get(self, url: str, params: dict | None = None, timeout: float | None = None) -> requests.Response:
+        self.params = params
+        response = requests.Response()
+        response.status_code = 200
+        response._content = json.dumps({"list": self.replays}).encode()
+        return response
+
+
+def test_iter_recent_pro_replays_asks_for_the_playlist_and_the_days_of_the_settings():
+    session = OnePageSession([replay("a")])
+    started = datetime.now(timezone.utc)
+
+    assert [found["id"] for found in iter_recent_pro_replays(session, "ranked-standard", 3)] == ["a"]
+
+    assert session.params["playlist"] == "ranked-standard"
+    after = datetime.fromisoformat(session.params["replay-date-after"])
+    assert started - timedelta(days=3, seconds=1) <= after <= datetime.now(timezone.utc) - timedelta(days=3)

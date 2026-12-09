@@ -9,6 +9,8 @@ import pytest
 import popups
 from popups import ICON_INFORMATION, ICON_WARNING, SET_FOREGROUND, TOPMOST, Answer, Buttons, ask, tell
 
+MINUTE = timedelta(minutes=1)
+
 
 def shows(monkeypatch, code: str) -> None:
     """Make each box a Python process that runs `code` instead."""
@@ -25,14 +27,14 @@ def test_command_shows_the_box_with_this_file_and_its_style():
 def test_ask_returns_the_button_clicked(monkeypatch, exit_code, answer):
     shows(monkeypatch, f"import sys; sys.exit({exit_code})")
 
-    assert ask("Render it again?", Buttons.CANCEL_TRY_CONTINUE) == answer
+    assert ask("Render it again?", Buttons.CANCEL_TRY_CONTINUE, MINUTE) == answer
 
 
 def test_ask_shows_the_question_in_front_of_every_window(monkeypatch):
     styles = []
     monkeypatch.setattr(popups, "_command", lambda text, style: styles.append(style) or [sys.executable, "-c", "pass"])
 
-    ask("Render them first?", Buttons.YES_NO)
+    ask("Render them first?", Buttons.YES_NO, MINUTE)
 
     assert styles == [Buttons.YES_NO | ICON_WARNING | TOPMOST | SET_FOREGROUND]
 
@@ -48,7 +50,7 @@ def test_ask_returns_none_and_closes_the_box_when_nobody_answers_in_time(monkeyp
 def test_ask_returns_none_when_the_box_cannot_be_shown(monkeypatch):
     monkeypatch.setattr(popups, "_command", lambda text, style: ["autohighlights-no-such-command"])
 
-    assert ask("Anyone there?", Buttons.YES_NO) is None
+    assert ask("Anyone there?", Buttons.YES_NO, MINUTE) is None
 
 
 def test_tell_shows_the_message_without_waiting_for_it(monkeypatch):

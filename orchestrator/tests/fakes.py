@@ -3,6 +3,7 @@
 import logging
 from collections.abc import Callable
 from dataclasses import replace
+from datetime import timedelta
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -11,8 +12,13 @@ from autohighlights_common.matches import MatchProgress, MatchStatus, WaitingMat
 from popups import Answer, Buttons
 from readiness import CHECK
 from run_pipeline import STAGES
+from settings import EXAMPLE_FILE, RunSettings, check_settings, read_settings_file
 from stages import Run
 from steps import Step, StepResult
+
+# settings.toml as copied from settings.example.toml, with every default, and checked.
+EXAMPLE_SETTINGS = read_settings_file(EXAMPLE_FILE)
+SETTINGS = check_settings(EXAMPLE_SETTINGS)
 
 # A fake job run: it changes the matches as the real job would, and returns how it ended.
 Job = Callable[["FakeMatches"], StepResult]
@@ -188,21 +194,28 @@ class FakeUser:
     def __init__(self, *answers: Answer | None):
         self.answers = list(answers)
         self.questions: list[tuple[str, Buttons]] = []
+        # How long each question waited for an answer.
+        self.timeouts: list[timedelta] = []
 
-    def __call__(self, text: str, buttons: Buttons) -> Answer | None:
+    def __call__(self, text: str, buttons: Buttons, timeout: timedelta) -> Answer | None:
         self.questions.append((text, buttons))
+        self.timeouts.append(timeout)
         return self.answers.pop(0) if self.answers else None
 
 
 def fake_run(log: logging.Logger, jobs: FakeJobs, waits: list[float] | None = None, user: FakeUser | None = None,
-             told: list[str] | None = None) -> Run:
-    """A run of the fake jobs on their matches table. It adds each wait to `waits` instead of sleeping, asks `user`,
-    who answers nothing by default, and adds what it tells the user to `told`."""
-    return Run(
+             told: list[str] | None = None, settings: RunSettings = SETTINGS.run) -> Run:
+    """A run of the fake jobs on their matches table, with the run's `settings`. It adds each wait to `waits` instead
+    of sleeping, asks `user`, who answers nothing by default, adds what it tells the user to `told`, and passes the
+    jobs their settings in an environment of its own."""
+    run = Run(
         log,
         open_matches=jobs.matches,
         execute=jobs,
         sleep=(waits if waits is not None else []).append,
         ask=user or FakeUser(),
         tell=(told if told is not None else []).append,
+        environ={},
     )
+    run.settings = settings
+    return run

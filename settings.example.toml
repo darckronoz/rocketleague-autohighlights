@@ -1,0 +1,208 @@
+# The pipeline's settings, which the orchestrator reads before every run and passes to each job.
+# Copy this file to settings.toml at the repo root, then change what you need there. settings.toml must list every
+# setting: a run lists each one that is missing, unknown or invalid, and doesn't start.
+# Secrets (the ballchasing token, the DB password, the YouTube sign-in) and the DB connection go in .env instead.
+
+# How a run of the orchestrator goes.
+[run]
+# How many videos a run puts on YouTube when it is started without --videos. The matches in progress count.
+video_count = 5
+# How many matches each batch takes through each job, from download to upload, one at a time. It sets how many files
+# are on disk at once: about 1.3 to 1.5 GB per minute of replay, for up to two batches.
+batch_size = 5
+# The wait before each retry of a job that failed with a temporary error, such as ballchasing or YouTube not
+# answering. Once they are used up, the run stops. [] stops at the first temporary error.
+retry_waits_seconds = [30, 60, 120]
+# The renderer failing this many matches in a row, or in one run, points to the PC rather than to the matches: the
+# render stage ends, and the run stops once the batch is done.
+render_failures_in_a_row = 2
+render_failures_in_run = 3
+# How long a question in a pop-up waits for an answer before the run goes on without one.
+answer_timeout_minutes = 5
+
+# Where the files go. Absolute, or relative to the repo root. The renderer runs on Windows, so use folders Windows can
+# reach: a relative path inside the repo, or a Windows path in single quotes, which keep its backslashes as they are,
+# such as 'C:\autohighlights\renders'.
+[folders]
+# The downloaded replays, which the renderer reads.
+replays = "data/replays"
+# The renders, with their boost and POV logs. The renderer needs min_free_disk_gb free here.
+renders = "data/renders"
+# The edited videos, which the uploader puts on YouTube.
+edits = "data/edits"
+# The thumbnails.
+thumbnails = "data/thumbnails"
+# The pictures the jobs draw: the metadata job needs the SSL badge (see [metadata] badge). Not in git.
+assets = "data/assets"
+# The orchestrator's daily logs. They are never deleted.
+logs = "data/logs"
+
+[channel]
+# The language of the videos: YouTube's default language for each one, and the language of the overlay pages. The
+# title phrases, the description and the overlay texts below should be in it. A language tag such as es, en or pt-BR.
+language = "es"
+
+# Which replays the scraper registers: the most recent ones with a pro player.
+[scraper]
+# ballchasing's playlist, such as ranked-doubles, ranked-standard or ranked-duels.
+playlist = "ranked-doubles"
+# How far back it looks, by the game's date.
+days_back = 7
+
+# The recording, made with OBS from the pro player's view.
+[renderer]
+# OBS records at this size and frame rate. 16:9, with even sides. Rocket League must run at this size, with its frame
+# rate cap above fps.
+video_width = 2560
+video_height = 1440
+fps = 60
+# A match whose render fails this many times becomes failed.
+max_attempts = 3
+# The renderer doesn't start with less free in the renders folder: a video takes about 0.9 GB per minute.
+min_free_disk_gb = 20
+# Without any game sound for this long after the replay starts, the renderer stops and asks you to check the volume.
+sound_check_seconds = 15
+# A replay still playing after this long counts as stuck.
+max_replay_minutes = 30
+
+# The edit: the boost HUD over the gameplay, the intro and the end card.
+[editor]
+# libx264's quality, from 0 (lossless) to 51: lower is better and bigger. At 2560x1440 60 fps, 20 gives 50 to 80 Mbps,
+# well above what YouTube recommends; 18 gave about 45% more for no visible gain.
+crf = 20
+# libx264's preset, from ultrafast to placebo: slower makes a smaller file of the same quality.
+preset = "medium"
+audio_bitrate_kbps = 192
+# The game sound fades out over this long before the end card.
+audio_fade_seconds = 0.5
+# The HUD fades in as the intro ends, and out as the end card starts, over this long.
+hud_fade_seconds = 0.3
+# A player out of play for at least this long shows as demolished on the HUD: a demolition lasts 3 s. Shorter gaps,
+# such as the few frames of a kickoff, don't.
+min_demolished_seconds = 1.0
+
+# The texts on the intro, the end card and the HUD. A text too long for its place shrinks to fit.
+[editor.texts]
+# The intro: each team's tag.
+blue_team = "AZUL"
+orange_team = "NARANJA"
+# The intro's header. {size} is the number of players per team.
+header = "RANKED {size}V{size}"
+# After the header, the POV player's name in capitals as {name}.
+pov_header = "POV {name}"
+# Next to the POV player's name.
+pov_tag = "POV"
+versus = "VS"
+# The end card's ladder, lowest first: exactly 4. The last one is the top.
+ranks = ["DIAMANTE", "CAMPEÓN", "GRAN CAMPEÓN", "SSL"]
+subscribe_title = "¡SUSCRÍBETE"
+# Under the title. {rank} is the top rank, highlighted.
+promise = "Y SUBIRÁS A {rank}!"
+# The subscribe button, before and after the click.
+subscribe_button = "SUSCRÍBETE"
+subscribed_button = "SUSCRITO"
+# The HUD, in place of the boost of a player without a car.
+demolished = "DEMO"
+
+# The thumbnail, the title and the description.
+[metadata]
+# Each video's title is one of these, with the POV player's name as {name}, exactly once. A player's videos only
+# repeat a phrase once every phrase was used. No < or >: YouTube refuses them.
+title_phrases = [
+    "{name} dominando SSL, no tiene comparación",
+    "Así juega un PRO en SSL: {name}",
+    "{name} en otro nivel: POV de un SSL",
+    "POV: juegas como {name} en SSL",
+    "{name} hace ver fácil el SSL",
+    "Nadie puede parar a {name} en SSL",
+    "{name} humillando en SSL",
+    "El nivel de {name} es de otro planeta",
+    "{name}: mecánicas de PRO en SSL",
+    "Así se juega en SSL, por {name}",
+    "{name} no tiene rival en SSL",
+    "Aprende de los mejores: {name} en SSL",
+    "Lo que hace {name} en SSL es ilegal",
+    "{name} demuestra por qué es PRO",
+    "Juega como un PRO: POV de {name}",
+    "{name} en SSL: puro nivel PRO",
+    "La clase magistral de {name} en SSL",
+    "{name} rompiendo el ranked en SSL",
+    "Así de bueno es {name} en SSL",
+    "{name} no perdona en SSL",
+    "El POV de {name} que todo SSL debe ver",
+    "{name} juega a otro ritmo en SSL",
+    "Velocidad de PRO: {name} en SSL",
+    "{name} haciendo magia en SSL",
+    "Un PRO en ranked: {name} lo destroza",
+    "{name} y el control total del balón",
+    "¿Cómo juega {name} en SSL? Así",
+    "{name} enseñando cómo se juega en SSL",
+    "Esto es SSL de verdad: {name}",
+    "El ranked de {name}: nivel PRO puro",
+    "{name} sin piedad en el ranked 2v2",
+    "{name}, el SSL que todos quieren ser",
+    "Mira jugar a {name}: así es un PRO",
+    "{name} lleva el ranked a otro nivel",
+    "Nivel SSL desbloqueado: {name}",
+    "Partida de {name} en SSL: imperdible",
+    "{name} jugando como si fuera fácil",
+    "Puro talento: {name} en SSL",
+    "{name} manda en el lobby de SSL",
+    "Cuando un PRO juega ranked: {name}",
+]
+# Added to the title when it still fits in YouTube's 100 characters.
+title_tag = " | Rocket League competitivo de alto nivel"
+# Every video's description, up to 5000 bytes. No < or >.
+description = """Rocket League de alto nivel.
+
+Si te gustó la jugada, dale like 👍 y suscríbete 🔔 para ver más partidas de pros y SSL todos los días."""
+# The SSL badge's file name, in the assets folder: a PNG with a transparent background.
+badge = "ssl.png"
+# The thumbnail's size: 16:9, from 640x360 to 1280x720 (YouTube refuses thumbnails over 2 MB).
+thumbnail_width = 1280
+thumbnail_height = 720
+# The thumbnail shows the frame zoomed this much, from 1.43 (which leaves out the boost meter) to 3. From a 2560x1440
+# render, a zoom of 2 or less is never upscaled to 1280x720.
+zoom = 1.5
+
+# The moment the thumbnail shows: the POV player in the air, with the ball in front of their car, just before they hit
+# it. If that never happens, the same on the ground. Distances are in Unreal units, between the centres of the car
+# and the ball: the ball's radius is 93, and a car on the ground is about 17 high.
+[metadata.moment]
+# A hit: the car comes this close to the ball.
+contact_distance = 220.0
+# The moment comes at most this long before the hit.
+hit_window_seconds = 0.5
+# How near and how far the ball may be.
+min_ball_distance = 200.0
+max_ball_distance = 900.0
+# In front of the car: at most this many degrees off the direction its nose points.
+max_front_degrees = 40.0
+# In the air: off the ground and the walls, and at least this high.
+min_air_height = 300.0
+# The car covers at most a sliver of the ball: their centres are at least the ball's radius and this share of the
+# car's apart.
+max_car_over_ball = 0.5
+
+# The upload to YouTube. Each video stays private until its slot, then goes public.
+[uploader]
+# Each video goes public at the first free slot at least min_lead_minutes after its upload starts. Slots are 24-hour
+# times in timezone (an IANA name such as America/Bogota), every day.
+timezone = "America/Bogota"
+slots = ["12:00", "15:00", "18:00", "20:00", "22:00"]
+min_lead_minutes = 120
+# YouTube's category: 20 is Gaming.
+category_id = "20"
+made_for_kids = false
+# Altered or synthetic content, as YouTube asks.
+contains_synthetic_media = false
+# "youtube" (the standard YouTube license) or "creativeCommon".
+license = "youtube"
+embeddable = true
+notify_subscribers = true
+# How many times an upload is retried after a network error or a YouTube server error, waiting longer each time.
+upload_retries = 10
+# How many times the thumbnail is sent when YouTube refuses it as an invalid image, and the wait between tries. After
+# the last, the video goes public with a thumbnail YouTube picks, with a warning.
+thumbnail_tries = 3
+thumbnail_retry_seconds = 5

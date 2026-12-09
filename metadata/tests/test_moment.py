@@ -7,18 +7,24 @@ import math
 
 import pytest
 
+from autohighlights_common.settings import MetadataJobSettings, MomentRules
+from autohighlights_common.testing import example_settings
+
 from errors import MetadataFailed
-from framing import MIN_CROP_TOP
+from framing import MIN_CROP_TOP, Crop
 from moment import (
     COLUMNS,
     Camera,
     Car,
+    Moment,
     Rotation,
     Sample,
     Vector,
     pick_moment,
     read_pov_timeline,
 )
+
+SETTINGS = example_settings(MetadataJobSettings).metadata
 
 ASPECT = 16 / 9
 FOV = 110
@@ -61,6 +67,10 @@ def flight(start: float, *, height: float = AIR_HEIGHT, on_ground: bool = False,
     return samples
 
 
+def pick(samples: list[Sample], rules: MomentRules = SETTINGS.moment, zoom: float = SETTINGS.zoom) -> Moment:
+    return pick_moment(samples, VIDEO_SECONDS, ASPECT, rules, Crop(zoom))
+
+
 def centre(extent) -> tuple[float, float]:
     return (extent.left + extent.right) / 2, (extent.top + extent.bottom) / 2
 
@@ -98,7 +108,7 @@ def test_follows_the_camera_s_yaw_and_pitch():
 
 
 def test_picks_the_flight_just_before_the_hit():
-    moment = pick_moment(flight(10), VIDEO_SECONDS, ASPECT)
+    moment = pick(flight(10))
 
     # The later of the two moments before the hit: the car has climbed towards the ball.
     assert moment.seconds == pytest.approx(10.1)
@@ -109,53 +119,83 @@ def test_picks_the_flight_just_before_the_hit():
 def test_prefers_an_aerial_hit_to_a_ground_hit():
     samples = flight(5, height=GROUND_HEIGHT, on_ground=True) + flight(20)
 
-    assert pick_moment(samples, VIDEO_SECONDS, ASPECT).seconds == pytest.approx(20.1)
+    assert pick(samples).seconds == pytest.approx(20.1)
 
 
 def test_prefers_the_highest_aerial():
     samples = flight(5) + flight(20, height=900) + flight(40)
 
-    assert pick_moment(samples, VIDEO_SECONDS, ASPECT).seconds == pytest.approx(20.1)
+    assert pick(samples).seconds == pytest.approx(20.1)
 
 
 def test_falls_back_to_a_ground_hit():
-    moment = pick_moment(flight(5, height=GROUND_HEIGHT, on_ground=True), VIDEO_SECONDS, ASPECT)
+    moment = pick(flight(5, height=GROUND_HEIGHT, on_ground=True))
 
     assert moment.seconds == pytest.approx(5.1)
     assert not moment.aerial
 
 
 def test_a_low_jump_is_not_an_aerial():
-    assert not pick_moment(flight(5, height=200), VIDEO_SECONDS, ASPECT).aerial
+    assert not pick(flight(5, height=200)).aerial
+
+
+def test_takes_the_height_of_an_aerial_from_the_rules():
+    rules = SETTINGS.moment.model_copy(update={"min_air_height": 150})
+
+    assert pick(flight(5, height=200), rules).aerial
+
+
+def test_takes_how_near_a_hit_is_and_how_long_before_it_the_moment_comes_from_the_rules():
+    # 251 units from the ball at the end: a hit within 260, which is also the highest moment.
+    assert pick(flight(5, reach=0.38), SETTINGS.moment.model_copy(update={"contact_distance": 260})).seconds == (
+        pytest.approx(5.2))
+    with pytest.raises(MetadataFailed):
+        pick(flight(5), SETTINGS.moment.model_copy(update={"hit_window_seconds": 0.05}))
+
+
+def test_takes_how_near_and_how_far_in_front_the_ball_is_from_the_rules():
+    with pytest.raises(MetadataFailed):
+        pick(flight(5), SETTINGS.moment.model_copy(update={"min_ball_distance": 410}))
+    turned = flight(5, rotation=facing(Vector(400, 200, 60)))
+    assert pick(turned).seconds == pytest.approx(5.1)
+    with pytest.raises(MetadataFailed):
+        pick(turned, SETTINGS.moment.model_copy(update={"max_front_degrees": 10}))
+
+
+def test_needs_the_car_and_the_ball_in_the_crop_of_the_zoom():
+    aside = flight(5, ball_from_car=Vector(400, 250, 60))
+    assert pick(aside).seconds == pytest.approx(5.1)
+    with pytest.raises(MetadataFailed):
+        pick(aside, zoom=3)
 
 
 def test_needs_a_hit():
     with pytest.raises(MetadataFailed):
-        pick_moment(flight(5, reach=0.38), VIDEO_SECONDS, ASPECT)
+        pick(flight(5, reach=0.38))
 
 
 def test_needs_the_ball_in_front_of_the_car():
     with pytest.raises(MetadataFailed):
-        pick_moment(flight(5, rotation=Rotation(0, 32768, 0)), VIDEO_SECONDS, ASPECT)
+        pick(flight(5, rotation=Rotation(0, 32768, 0)))
 
 
 def test_needs_the_car_and_the_ball_in_the_thumbnail():
     looking_aside = Camera(Vector(-300, 0, AIR_HEIGHT + 200), Rotation(0, 12000, 0), FOV)
 
     with pytest.raises(MetadataFailed):
-        pick_moment(flight(5, camera=looking_aside), VIDEO_SECONDS, ASPECT)
+        pick(flight(5, camera=looking_aside))
 
 
 def test_needs_the_ball_clear_of_the_car():
     straight_behind = Camera(Vector(-300, 0, AIR_HEIGHT), Rotation(0, 0, 0), FOV)
 
     with pytest.raises(MetadataFailed):
-        pick_moment(flight(5, camera=straight_behind), VIDEO_SECONDS, ASPECT)
+        pick(flight(5, camera=straight_behind))
 
 
 def test_needs_the_moment_in_the_video():
     with pytest.raises(MetadataFailed):
-        pick_moment(flight(-1) + flight(VIDEO_SECONDS), VIDEO_SECONDS, ASPECT)
+        pick(flight(-1) + flight(VIDEO_SECONDS))
 
 
 def test_skips_moments_without_the_car_the_ball_or_the_camera():
@@ -163,7 +203,7 @@ def test_skips_moments_without_the_car_the_ball_or_the_camera():
     samples = [Sample(first.seconds, None, first.ball, first.camera), Sample(second.seconds, second.car, None, None), hit]
 
     with pytest.raises(MetadataFailed):
-        pick_moment(samples, VIDEO_SECONDS, ASPECT)
+        pick(samples)
 
 
 def write_log(path, *rows: str) -> None:

@@ -10,8 +10,13 @@ from pathlib import Path
 import pytest
 
 from autohighlights_common.media import MediaError, probe
+from autohighlights_common.settings import EditorJobSettings
+from autohighlights_common.testing import example_settings
 
-from media import FRAME_NAME, HUD_FADE_SECONDS, Box, HudStream, Overlay, add_overlays
+from media import FRAME_NAME, Box, HudStream, Overlay, add_overlays
+
+SETTINGS = example_settings(EditorJobSettings).editor
+HUD_FADE_SECONDS = SETTINGS.hud_fade_seconds
 
 SIZE = "320x180"
 FPS = 60
@@ -63,7 +68,7 @@ def overlays(tmp_path_factory) -> tuple[Overlay, Overlay]:
 @pytest.fixture(scope="module")
 def edited(source, overlays, tmp_path_factory) -> Path:
     dest = tmp_path_factory.mktemp("edit") / "edited.mp4"
-    add_overlays(source, probe(source), hud(SOURCE_SECONDS * FPS), *overlays, dest)
+    add_overlays(source, probe(source), hud(SOURCE_SECONDS * FPS), *overlays, dest, SETTINGS)
     return dest
 
 
@@ -134,6 +139,20 @@ def test_keeps_the_game_sound_and_silences_the_end_card(edited):
     assert max_volume_db(edited, SOURCE_SECONDS + 0.05, SOURCE_SECONDS + OUTRO_SECONDS) < -60
 
 
+def test_encodes_with_the_quality_preset_and_sound_bitrate_of_the_settings(source, overlays, edited, tmp_path):
+    settings = SETTINGS.model_copy(update={"crf": 40, "preset": "ultrafast", "audio_bitrate_kbps": 64})
+    dest = tmp_path / "edited.mp4"
+
+    add_overlays(source, probe(source), hud(SOURCE_SECONDS * FPS), *overlays, dest, settings)
+
+    # x264 writes the options it encoded with into the video.
+    assert b"crf=40.0" in dest.read_bytes() and b"cabac=0" in dest.read_bytes()
+    assert dest.stat().st_size < edited.stat().st_size
+    sound = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "a", "-show_entries", "stream=bit_rate",
+                            "-of", "csv=p=0", str(dest)], check=True, capture_output=True, text=True).stdout
+    assert int(sound) <= 70_000
+
+
 def test_reports_a_video_ffmpeg_cannot_read(tmp_path):
     broken = tmp_path / "broken.mp4"
     broken.write_text("not a video")
@@ -144,7 +163,7 @@ def test_reports_a_video_ffmpeg_cannot_read(tmp_path):
 
 def test_reports_ffmpeg_failing_while_the_hud_streams(overlays, source, tmp_path):
     with pytest.raises(MediaError, match="ffmpeg exited"):
-        add_overlays(tmp_path / "missing.mp4", probe(source), hud(10**9), *overlays, tmp_path / "edited.mp4")
+        add_overlays(tmp_path / "missing.mp4", probe(source), hud(10**9), *overlays, tmp_path / "edited.mp4", SETTINGS)
 
 
 def test_stops_ffmpeg_when_the_hud_fails(overlays, source, tmp_path):
@@ -153,4 +172,4 @@ def test_stops_ffmpeg_when_the_hud_fails(overlays, source, tmp_path):
         raise RuntimeError("no more HUD")
 
     with pytest.raises(RuntimeError, match="no more HUD"):
-        add_overlays(source, probe(source), HudStream(HUD_BOX, broken()), *overlays, tmp_path / "edited.mp4")
+        add_overlays(source, probe(source), HudStream(HUD_BOX, broken()), *overlays, tmp_path / "edited.mp4", SETTINGS)

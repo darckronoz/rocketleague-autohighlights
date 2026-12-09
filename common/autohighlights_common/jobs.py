@@ -7,7 +7,6 @@ from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from enum import IntEnum
 from http import HTTPStatus
-from pathlib import Path
 from typing import NoReturn
 
 import psycopg
@@ -15,6 +14,11 @@ import requests
 
 # Added to a ballchasing error that says the API token is missing or wrong.
 TOKEN_HINT = "Check BALLCHASING_API_TOKEN in the .env file at the repo root."
+# Added to a missing secret, which the .env file at the repo root holds.
+ENV_FILE_HINT = "Add it to the .env file at the repo root."
+# Added to a missing or invalid value that the orchestrator gives the job, from settings.toml or its own.
+ORCHESTRATOR_HINT = ("The orchestrator sets it from settings.toml at the repo root: run the job through the orchestrator "
+                     "(see orchestrator/README.md).")
 
 
 class JobExit(IntEnum):
@@ -43,10 +47,12 @@ def is_temporary_http_status(status: int) -> bool:
     return status == HTTPStatus.TOO_MANY_REQUESTS or status >= HTTPStatus.INTERNAL_SERVER_ERROR
 
 
-def require_env(name: str) -> str:
+def require_env(name: str, hint: str = ENV_FILE_HINT) -> str:
+    """The environment variable `name`. Exits with JobExit.SETUP if it is not set, with `hint` on where it comes
+    from: the .env file by default, for a secret or the DB connection."""
     value = os.getenv(name, "").strip()
     if not value:
-        exit_job(JobExit.SETUP, f"{name} is not set. Add it to the .env file at the repo root.")
+        exit_job(JobExit.SETUP, f"{name} is not set. {hint}")
     return value
 
 
@@ -68,7 +74,7 @@ def parse_count(name: str, value: str) -> int:
     except ValueError:
         count = 0
     if count < 1:
-        raise ValueError(f"Invalid {name}: {value!r}. Use a whole number of 1 or more.")
+        raise ValueError(f"{name} must be a whole number of 1 or more, not {value!r}.")
     return count
 
 
@@ -86,12 +92,6 @@ def _api_error(response: requests.Response) -> str:
         return str(response.json()["error"])
     except (ValueError, KeyError, TypeError):
         return response.text
-
-
-def resolve_host_dir(env_name: str, default: str, base: Path) -> Path:
-    """A host folder from the environment, or `default`. A relative path is relative to `base`, the job's folder, as
-    Docker Compose resolves the `*_HOST_DIR` paths for the jobs it runs."""
-    return (base / (os.getenv(env_name) or default)).resolve()
 
 
 @contextmanager
@@ -112,3 +112,8 @@ def exit_on_error() -> Iterator[None]:
         exit_job(JobExit.SETUP, f"Database error: {error}")
     except OSError as error:  # after RequestException, which is an OSError
         exit_job(JobExit.SETUP, f"File error: {error}")
+
+
+def counted(count: int, noun: str, plural: str | None = None) -> str:
+    """The count and the noun, plural unless the count is 1: "1 video", "2 videos"."""
+    return f"{count} {noun if count == 1 else plural or noun + 's'}"

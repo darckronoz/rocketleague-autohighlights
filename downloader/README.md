@@ -20,27 +20,27 @@ If there is no `ready` match, it prints a message and exits without error.
 
 ## Setup
 
-1. Fill in `BALLCHASING_API_TOKEN` and the `POSTGRES_*` variables in the `.env` file at the repo root (see `.env.example`). `REPLAYS_HOST_DIR` sets where the replays go on the host. It defaults to `data/replays` at the repo root, which is ignored by git.
-2. Start the DB (see `db/README.md`). The downloader joins its `autohighlights` network.
+1. Fill in `BALLCHASING_API_TOKEN` and the `POSTGRES_*` variables in the `.env` file at the repo root (see `.env.example`). `folders.replays` in `settings.toml` sets where the replays go on the host: `data/replays` at the repo root in the example, which is ignored by git.
+2. The orchestrator starts the DB (see `db/README.md`) before it runs the downloader, which joins its `autohighlights` network.
 
 ## Run
 
-From the `downloader` folder:
+From the `orchestrator` folder on Windows (see [One job](../orchestrator/README.md#one-job)):
 
-```bash
-docker compose --env-file ../.env run --rm --build downloader
+```powershell
+.venv-win\Scripts\python run_pipeline.py --job downloader
 ```
 
 The image installs the shared [`common`](../common/README.md) package.
 
-The [orchestrator](../orchestrator/README.md) runs it the same way, once per match of its batch.
+The [orchestrator](../orchestrator/README.md) runs it once per match of its batch, and passes it the replays folder. It refuses to run without it.
 
 ## Check
 
-To check the setup without downloading anything, from the `downloader` folder:
+To check the setup without downloading anything, from the `orchestrator` folder:
 
-```bash
-docker compose --env-file ../.env run --rm --build downloader python download_replay.py --check
+```powershell
+.venv-win\Scripts\python run_pipeline.py --job downloader --check
 ```
 
 It creates the replays folder if it is missing, connects to the DB and asks ballchasing whether it accepts `BALLCHASING_API_TOKEN`, then prints `Ready:`. A problem ends it with the message and the [exit code](../common/README.md#exit-codes) a run would give. The orchestrator runs this check before each run.

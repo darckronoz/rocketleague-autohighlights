@@ -1,5 +1,10 @@
 // Shared by the overlay pages.
 
+// Every page's query gives the channel's language as lang. The editor's pages also get every text of
+// [editor.texts] in settings.toml, each under its name there; ranks has one value per rank.
+const query = new URLSearchParams(location.search);
+document.documentElement.lang = query.get("lang") ?? "";
+
 // Fill each .burst with sparks. The pseudo-random sequence is seeded, so every render draws the same sparks.
 function fillBursts(seed) {
   let state = seed;

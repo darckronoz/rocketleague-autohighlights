@@ -8,7 +8,7 @@ On each run it:
 
 1. Takes the oldest match with status `downloaded` and locks its row until the run ends. Rows locked by another renderer are skipped.
 2. Leaves any replay Rocket League is in, and switches OBS to its `autohighlights` profile and scene collection.
-3. Loads `<REPLAYS_HOST_DIR>/<ballchasing_id>.replay` paused on its first frame, through the AutoHighlights BakkesMod plugin (`plugin/AutoHighlights.cpp`).
+3. Loads `<folders.replays>/<ballchasing_id>.replay` paused on its first frame, through the AutoHighlights BakkesMod plugin (`plugin/AutoHighlights.cpp`).
 4. Picks the pro to follow, in this order: the MVP, a pro on the winning team, then the first pro. If that pro is not in the replay, it tries the next one.
    - It finds the pro by platform ID: SteamID or Epic account ID.
    - As a last resort it matches the exact name on the same team. ballchasing sometimes changes special characters in names.
@@ -16,7 +16,7 @@ On each run it:
    - The replay controls and name tags are hidden.
    - The scoreboard, the clock and the pro's boost meter stay.
 6. Brings Rocket League to the foreground, starts recording and resumes the replay. From then on, the plugin logs every player's boost, and the followed pro's car, the ball and the camera, on every frame the game draws.
-7. When the replay ends, it stops recording and saves the video as `<RENDERS_HOST_DIR>/<ballchasing_id>.mp4`: 2560x1440, 60 fps, H.264, with game sound. Then it goes back to the main menu.
+7. When the replay ends, it stops recording and saves the video as `<folders.renders>/<ballchasing_id>.mp4`: at the size and frame rate of `[renderer]` in `settings.toml` (2560x1440 at 60 fps in the example), H.264, with game sound. Then it goes back to the main menu.
    - Next to the video it saves the boost log as `<ballchasing_id>.boost.csv`, with the players in `replay_players` order. The editor draws its HUD from it. See the editor's [boost timeline](../editor/README.md#boost-timeline).
    - It also saves the POV log as `<ballchasing_id>.pov.csv`. The metadata job picks the thumbnail's moment from it. See its [POV timeline](../metadata/README.md#pov-timeline).
    - The times of both logs are counted back from the moment the renderer asked OBS to stop, where the video ends. The start of the recording is not used: OBS reports it late, by its encoder's delay (about 0.3 s).
@@ -32,18 +32,18 @@ If there is no `downloaded` match, it prints a message and exits without error.
 | What went wrong | What happens to the match |
 |---|---|
 | **The replay can never be rendered:** none of its pro players is in the replay, or Rocket League reports the file as corrupted | Set to `failed` right away, with the reason in `error` |
-| **The replay did not render, possibly because of the replay itself:** it never started, playback got stuck, the pro's view was lost, or the game stopped responding | `render_attempts` goes up and the match stays `downloaded` for the next run. On the 3rd attempt it is set to `failed` |
+| **The replay did not render, possibly because of the replay itself:** it never started, playback got stuck, the pro's view was lost, or the game stopped responding | `render_attempts` goes up and the match stays `downloaded` for the next run. On its last attempt, `max_attempts` (3 in the example), it is set to `failed` |
 | **The setup is at fault**, not the match | Nothing is written to the DB. The match stays `downloaded` and its attempts don't change. The message says what to fix, and the exit code what kind of fault it is |
 
 Setup faults, by exit code (see [common's exit codes](../common/README.md#exit-codes)):
-- **79** (needs you at the PC): Rocket League, BakkesMod or OBS is not open, crashed or is not set up; the plugin is outdated or wrote no boost or POV log; Rocket League lost focus; OBS got no game sound in the first 15 s. The [orchestrator](../orchestrator/README.md#when-it-needs-you) asks you to fix it, then renders the match again.
-- **78** (setup): less than 20 GB of free disk space (a video takes about 0.9 GB per minute), the replay file is missing, a setting is missing, or a DB or file error.
+- **79** (needs you at the PC): Rocket League, BakkesMod or OBS is not open, crashed or is not set up; the plugin is outdated or wrote no boost or POV log; Rocket League lost focus; OBS got no game sound in the first `sound_check_seconds`. The [orchestrator](../orchestrator/README.md#when-it-needs-you) asks you to fix it, then renders the match again.
+- **78** (setup): less free disk space than `min_free_disk_gb` (a video takes about 0.9 GB per minute), the replay file is missing, a setting is missing, or a DB or file error.
 
 A match the replay itself failed (set to `failed`, or a counted attempt) exits with code 1.
 
 Whatever goes wrong, the renderer stops the OBS recording, deletes the partial video and logs, and leaves the replay.
 
-If the job is killed mid-run, the DB rolls the claim back. Leftover partial files in `<RENDERS_HOST_DIR>/.partial` are deleted at the next start.
+If the job is killed mid-run, the DB rolls the claim back. Leftover partial files in `<folders.renders>/.partial` are deleted at the next start.
 
 ## Setup
 
@@ -58,7 +58,7 @@ Once per PC:
 
 2. **Rocket League** with [BakkesMod](https://bakkesmod.com):
    - **Settings > Audio:** set Music Volume to 0. Videos get game sounds only.
-   - **Settings > Video:** use Windowed or Borderless at 2560x1440, with VSync off and a frame rate cap above 60 (120 or more), so every frame OBS records is a fresh one. Another resolution works, but OBS scales it to 2560x1440, which looks softer.
+   - **Settings > Video:** use Windowed or Borderless at the size of `[renderer]` in `settings.toml` (2560x1440 in the example), with VSync off and a frame rate cap above its `fps` (120 or more for 60), so every frame OBS records is a fresh one. Another resolution works, but OBS scales it, which looks softer.
    - Keep the size of the game's own HUD as it is. The editor places its boost HUD beside the scoreboard as the game draws it now (see the editor's [overlays](../editor/README.md#overlays)).
 3. **The AutoHighlights plugin.** In Visual Studio Installer, add the **Desktop development with C++** workload. Then run:
 
@@ -75,39 +75,37 @@ Once per PC:
      - Encoder: **Hardware (NVENC, H.264)**
 
      OBS doesn't let the WebSocket API change these while it runs, so the renderer only checks them.
-   - On its first run, the renderer creates the `autohighlights` scene collection, with a `game` scene and a `Game Capture` source. On each run it sets the video to 2560x1440 at 60 fps. OBS stays on this profile and scene collection afterwards; switch back to your own from the **Profile** and **Scene Collection** menus.
-5. **`.env`.** Fill in the `POSTGRES_*` variables in the `.env` file at the repo root (see `.env.example`).
-   - The renderer reaches the DB at `127.0.0.1:${POSTGRES_HOST_PORT}`. To use another DB, set `POSTGRES_HOST` and `POSTGRES_PORT`.
-   - `REPLAYS_HOST_DIR` defaults to `../data/replays` and `RENDERS_HOST_DIR` to `../data/renders`. Both are relative to the `renderer` folder and must be paths Windows can reach.
-6. **The DB.** Start it as `db/README.md` describes.
+   - On its first run, the renderer creates the `autohighlights` scene collection, with a `game` scene and a `Game Capture` source. On each run it sets the video to the size and frame rate of `[renderer]`. OBS stays on this profile and scene collection afterwards; switch back to your own from the **Profile** and **Scene Collection** menus.
+5. **`.env`.** Fill in the `POSTGRES_*` variables in the `.env` file at the repo root (see `.env.example`). The renderer reaches the DB at `127.0.0.1:${POSTGRES_HOST_PORT}`. To use another DB, set `POSTGRES_HOST` and `POSTGRES_PORT`.
+6. **`settings.toml`.** Set `[renderer]` (see the [orchestrator's settings](../orchestrator/README.md#settings)). `folders.replays` and `folders.renders` must be folders Windows can reach.
+
+The orchestrator starts the DB (see `db/README.md`) before it runs the renderer, and passes it its settings and folders. It refuses to run without them.
 
 ## Run
 
-Open OBS, then Rocket League with BakkesMod injected, and stay at the main menu. From the `renderer` folder:
+The [orchestrator](../orchestrator/README.md) runs it once per match of its batch, with `.venv-win\Scripts\python.exe`. To run it by itself, open OBS, then Rocket League with BakkesMod injected, and stay at the main menu. Then from the `orchestrator` folder (see [One job](../orchestrator/README.md#one-job)):
 
 ```powershell
-.venv-win\Scripts\python render_replay.py
+.venv-win\Scripts\python run_pipeline.py --job renderer
 ```
-
-The [orchestrator](../orchestrator/README.md) runs it the same way, once per match of its batch.
 
 At the end it prints:
 
 - How many frames OBS skipped. Many skipped frames mean the GPU is too busy. Capping Rocket League's frame rate leaves OBS more headroom.
-- How many frames per second Rocket League drew, on average and at its lowest. If it drew fewer than the 60 fps OBS records, OBS repeats frames and the video stutters, so the renderer prints a warning.
+- How many frames per second Rocket League drew, on average and at its lowest. If it drew fewer than the frames per second OBS records, OBS repeats frames and the video stutters, so the renderer prints a warning.
 - How long the whole run took.
 
 ## Check
 
-To check that a render could start, without rendering anything, from the `renderer` folder:
+To check that a render could start, without rendering anything, from the `orchestrator` folder:
 
 ```powershell
-.venv-win\Scripts\python render_replay.py --check
+.venv-win\Scripts\python run_pipeline.py --job renderer --check
 ```
 
 With the DB up, and Rocket League (BakkesMod injected) and OBS open, it makes sure:
 
-- the renders folder has 20 GB free
+- the renders folder has `min_free_disk_gb` free
 - it can connect to the DB
 - BakkesMod rcon takes its password
 - Rocket League runs the AutoHighlights plugin at the version the renderer needs. It loads the plugin if needed, as a render does.

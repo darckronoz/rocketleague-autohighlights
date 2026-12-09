@@ -4,30 +4,30 @@ One-shot job that gives the video of one `edited` match its YouTube thumbnail, t
 
 On each run it:
 
-1. Loads the SSL badge, `<ASSETS_HOST_DIR>/ssl.png`, and trims the transparent margin around it.
+1. Loads the badge, `<folders.assets>/<badge>`, with `badge` from `[metadata]` in `settings.toml`, and trims the transparent margin around it.
 2. Takes the oldest `edited` match that has no `video_title` yet, and locks its row until the run ends. Rows locked by another metadata job are skipped.
-3. Reads the POV log the renderer saved next to the render, `<RENDERS_HOST_DIR>/<ballchasing_id>.pov.csv`, and picks the thumbnail's moment from it (see [the moment](#the-moment)).
-4. Cuts that frame out of the rendered video, `<RENDERS_HOST_DIR>/<ballchasing_id>.mp4`. The render has no boost HUD or intro on it. The frame is zoomed 1.5 times on the car and the ball, which leaves out the game's scoreboard and boost meter, and scaled to 1280x720.
-5. Draws the thumbnail with headless Chromium: the frame, with the SSL badge and the POV player's name in a band across the top. The page is the editor's `overlays/thumbnail.html`, so it has the videos' look (see the editor's [overlays](../editor/README.md#overlays)).
-6. Saves it as `<THUMBNAILS_HOST_DIR>/<ballchasing_id>.png`. It is drawn in the work folder `<THUMBNAILS_HOST_DIR>/.partial/<ballchasing_id>/` first, then moved there once complete, and the work folder is deleted.
+3. Reads the POV log the renderer saved next to the render, `<folders.renders>/<ballchasing_id>.pov.csv`, and picks the thumbnail's moment from it (see [the moment](#the-moment)).
+4. Cuts that frame out of the rendered video, `<folders.renders>/<ballchasing_id>.mp4`. The render has no boost HUD or intro on it. The frame is zoomed `zoom` times on the car and the ball (1.5 in the example), which leaves out the game's scoreboard and boost meter, and scaled to `thumbnail_width` x `thumbnail_height` (1280x720 in the example).
+5. Draws the thumbnail with headless Chromium, in the channel's language: the frame, with the badge and the POV player's name in a band across the top. The page is the editor's `overlays/thumbnail.html`, so it has the videos' look (see the editor's [overlays](../editor/README.md#overlays)).
+6. Saves it as `<folders.thumbnails>/<ballchasing_id>.png`. It is drawn in the work folder `<folders.thumbnails>/.partial/<ballchasing_id>/` first, then moved there once complete, and the work folder is deleted.
 7. Records the thumbnail in `match_files`, for the [cleaner](../cleaner/README.md), and writes the title and the description in `video_title` and `video_description` (see [the title and description](#the-title-and-description)), then prints the POV player, the moment, the title and how long it took.
 
 If there is no such match, it prints a message and exits without error.
 
 ## The moment
 
-The POV player is in the air, the ball is in front of their car, and they are about to hit it. It is the frame the game drew where all of these hold, and the car is the highest:
+The POV player is in the air, the ball is in front of their car, and they are about to hit it. It is the frame the game drew where all of these hold, and the car is the highest. The numbers are `[metadata.moment]` in `settings.toml`; the ones below are the example's:
 
-- The car is off the ground and the walls, at least 300 units high. A car on the ground is about 17 high.
-- The ball is 200 to 900 units from the car, centre to centre, at most 40 degrees off where the car's nose points.
-- The car comes within 220 units of the ball in the next 0.5 s: it hits it.
-- Seen through the camera, the car and the ball both show whole in the zoomed frame, below the name's band, and the car covers at most a sliver of the ball.
+- The car is off the ground and the walls, at least 300 units high (`min_air_height`). A car on the ground is about 17 high.
+- The ball is 200 to 900 units from the car, centre to centre (`min_ball_distance`, `max_ball_distance`), at most 40 degrees off where the car's nose points (`max_front_degrees`).
+- The car comes within 220 units of the ball (`contact_distance`) in the next 0.5 s (`hit_window_seconds`): it hits it.
+- Seen through the camera, the car and the ball both show whole in the zoomed frame, below the name's band, and the car covers at most a sliver of the ball (`max_car_over_ball`).
 
 If the player never does that in the air, the same rules without the first one pick a hit on the ground or a wall.
 
 The zoomed frame is centred across, which leaves out the boost meter. It slides up or down, between the bottom of the scoreboard and the bottom of the frame, to where there is as much room above the car and the ball as below them.
 
-The thresholds are at the top of `moment.py`. The zoomed frame and the band are in `framing.py`.
+The zoomed frame and the band are in `framing.py`.
 
 ### POV timeline
 
@@ -45,17 +45,11 @@ The job projects the car and the ball through the camera to see where they show 
 
 ## The title and description
 
-The title is a phrase from the bank in `phrases.py` with the POV player's in-game name, the name the video's intro shows. For example, "SirRex dominando SSL, no tiene comparación". ` | Rocket League competitivo de alto nivel` is added when the title stays within YouTube's 100 characters. That is always the case for names of up to 22 characters.
+The title is one of `title_phrases` in `[metadata]` of `settings.toml`, with the POV player's in-game name as `{name}`, the name the video's intro shows. For example, "SirRex dominando SSL, no tiene comparación". `title_tag`, such as ` | Rocket League competitivo de alto nivel`, is added when the title stays within YouTube's 100 characters. With the example's phrases, that is always the case for names of up to 22 characters.
 
 A player does not get a phrase they already had until they have had them all. `<` and `>` are dropped from the name, because YouTube does not allow them.
 
-The description is the same for every video:
-
-```
-Rocket League de alto nivel.
-
-Si te gustó la jugada, dale like 👍 y suscríbete 🔔 para ver más partidas de pros y SSL todos los días.
-```
+The description is `description`, the same for every video.
 
 ## Failures
 
@@ -64,36 +58,36 @@ Si te gustó la jugada, dale like 👍 y suscríbete 🔔 para ver más partidas
 - **ffmpeg or ffprobe cannot read the rendered video**: the match is set to `failed`, with the end of ffmpeg's output in its `error` column.
 - **Anything else**: nothing is written to the DB, so the match stays as it is. The exit code says what kind of error it was (see [common's exit codes](../common/README.md#exit-codes)):
   - **75** (temporary): headless Chromium fails, or ffmpeg was stopped by a signal, such as when memory runs out. The [orchestrator](../orchestrator/README.md) tries again after a wait.
-  - **78** (setup): the rendered video or the SSL badge is missing, the badge is invalid, the disk fills up while ffmpeg writes, a setting is missing, or a disk or DB error.
+  - **78** (setup): the rendered video or the badge is missing, the badge is invalid, the disk fills up while ffmpeg writes, a setting is missing, or a disk or DB error.
 - **The job is killed mid-run**: the DB rolls the claim back. The next run of that match clears its leftover work folder.
 
 ## Setup
 
-1. Fill in the `POSTGRES_*` variables in the `.env` file at the repo root (see `.env.example`). `RENDERS_HOST_DIR` is where the renderer saves its videos and logs. `THUMBNAILS_HOST_DIR` sets where the thumbnails go, and defaults to `data/thumbnails` at the repo root, which is ignored by git.
-2. Put the SSL badge as `ssl.png` in `ASSETS_HOST_DIR`, which defaults to `data/assets` at the repo root. It is a PNG with a transparent background. It is not in git: add a picture you are allowed to use.
-3. Start the DB (see `db/README.md`). The job joins its `autohighlights` network.
+1. Fill in the `POSTGRES_*` variables in the `.env` file at the repo root (see `.env.example`). Set `[metadata]` and `[metadata.moment]` in `settings.toml` (see the [orchestrator's settings](../orchestrator/README.md#settings)). `folders.renders` is where the renderer saves its videos and logs, and `folders.thumbnails` sets where the thumbnails go: `data/thumbnails` at the repo root in the example, which is ignored by git.
+2. Put the SSL badge as `ssl.png`, or the name in `metadata.badge`, in `folders.assets`: `data/assets` at the repo root in the example. It is a PNG with a transparent background. It is not in git: add a picture you are allowed to use.
+3. The orchestrator starts the DB (see `db/README.md`) before it runs the job, which joins its `autohighlights` network.
 
 ## Run
 
-From the `metadata` folder:
+From the `orchestrator` folder on Windows (see [One job](../orchestrator/README.md#one-job)):
 
-```bash
-docker compose --env-file ../.env run --rm --build metadata
+```powershell
+.venv-win\Scripts\python run_pipeline.py --job metadata
 ```
 
-The image installs ffmpeg, Playwright's headless Chromium (with the fonts it needs for names in other scripts) and the shared [`common`](../common/README.md) package. It takes the editor's `overlays` folder as an extra build context, at the same place relative to the job as in the repo. It mounts `RENDERS_HOST_DIR` and `ASSETS_HOST_DIR` read-only.
+The image installs ffmpeg, Playwright's headless Chromium (with the fonts it needs for names in other scripts) and the shared [`common`](../common/README.md) package. It takes the editor's `overlays` folder as an extra build context, at the same place relative to the job as in the repo. It mounts `folders.renders` and `folders.assets` read-only.
 
-The [orchestrator](../orchestrator/README.md) runs it the same way, once per match of its batch.
+The [orchestrator](../orchestrator/README.md) runs it once per match of its batch, and passes it its settings and folders. It refuses to run without them.
 
 ## Check
 
-To check the setup without making any thumbnail, from the `metadata` folder:
+To check the setup without making any thumbnail, from the `orchestrator` folder:
 
-```bash
-docker compose --env-file ../.env run --rm --build metadata python create_metadata.py --check
+```powershell
+.venv-win\Scripts\python run_pipeline.py --job metadata --check
 ```
 
-It makes sure `ssl.png` in `ASSETS_HOST_DIR` is a valid SSL badge, as a run does first, and connects to the DB, then prints `Ready:`. A problem ends it with the message and the [exit code](../common/README.md#exit-codes) a run would give. The orchestrator runs this check before each run.
+It reads its settings, makes sure the badge in `folders.assets` is a valid SSL badge, as a run does first, and connects to the DB, then prints `Ready:`. A problem ends it with the message and the [exit code](../common/README.md#exit-codes) a run would give. The orchestrator runs this check before each run.
 
 ## Tests
 

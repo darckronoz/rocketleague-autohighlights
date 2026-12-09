@@ -4,7 +4,9 @@ from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import datetime, time, timedelta
 from typing import Self
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from zoneinfo import ZoneInfo
+
+from autohighlights_common.settings import UploaderSettings
 
 
 @dataclass(frozen=True)
@@ -16,28 +18,8 @@ class Schedule:
     lead: timedelta
 
     @classmethod
-    def parse(cls, zone: str, slots: str, lead_minutes: str) -> Self:
-        """Build a schedule from settings such as `America/Bogota`, `12:00,15:00,18:00` and `120`.
-
-        Raises ValueError with the reason if a setting is invalid.
-        """
-        try:
-            tz = ZoneInfo(zone)
-        except (ZoneInfoNotFoundError, ValueError):
-            raise ValueError(f"Unknown time zone: {zone!r}. Use an IANA name such as America/Bogota.") from None
-
-        try:
-            times = [time.fromisoformat(slot.strip()) for slot in slots.split(",")]
-        except ValueError:
-            raise ValueError(f"Invalid slots: {slots!r}. Use 24-hour times separated by commas, "
-                             "such as 12:00,15:00,18:00.") from None
-        if len(set(times)) != len(times):
-            raise ValueError(f"Slots appear more than once: {slots!r}.")
-
-        if not lead_minutes.strip().isdigit():
-            raise ValueError(f"Invalid lead time: {lead_minutes!r}. Use a whole number of minutes.")
-
-        return cls(tz, tuple(sorted(times)), timedelta(minutes=int(lead_minutes)))
+    def from_settings(cls, settings: UploaderSettings) -> Self:
+        return cls(settings.zone, settings.slot_times, settings.lead)
 
     def next_free_slot(self, earliest: datetime, taken: Collection[datetime]) -> datetime:
         """The first slot at or after `earliest` that is not in `taken`."""

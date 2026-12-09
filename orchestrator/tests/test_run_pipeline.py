@@ -23,13 +23,17 @@ from fakes import (
 from popups import Answer, Buttons
 from readiness import CHECK
 from run_pipeline import (
+    JOBS,
     STAGES,
     UPLOAD,
     WAITING_LISTED,
     ask_about_waiting,
+    job_run_step,
     log_file,
     open_log,
+    parse_arguments,
     run_batches,
+    run_one_job,
     run_pipeline,
     run_settings,
     run_stopped,
@@ -640,3 +644,101 @@ def test_tell_notices_logs_when_the_pop_up_cannot_be_shown(log, caplog, tmp_path
     tell_notices(run, log_file(tmp_path, DAY))
 
     assert caplog.messages == ["Could not show what needs you in a pop-up: no python.exe"]
+
+
+def test_the_jobs_are_every_job_in_the_order_of_the_pipeline():
+    assert JOBS == ("scraper", "downloader", "renderer", "editor", "metadata", "uploader", "cleaner")
+
+
+@pytest.mark.parametrize("job", ["downloader", "editor", "metadata", "uploader", "cleaner"])
+def test_run_one_job_starts_as_a_run_does_then_runs_only_that_job_once(log, caplog, job):
+    jobs = FakeJobs(FakeMatches(match(MatchStatus.READY)))
+    run = fake_run(log, jobs)
+
+    assert run_one_job(run, EXAMPLE_SETTINGS, job_run_step(job, None, False)) is True
+
+    assert jobs.calls == [*START_CALLS, job]
+    assert run.environ["EDITOR_SETTINGS"]
+    assert run.notices == []
+    assert not any("Not ready" in message or "Everything is ready" in message for message in caplog.messages)
+
+
+def test_run_one_job_runs_the_scraper_for_the_count_given(log):
+    jobs = FakeJobs(FakeMatches(), new_replays=5)
+
+    assert run_one_job(fake_run(log, jobs), EXAMPLE_SETTINGS, job_run_step("scraper", 2, False)) is True
+
+    assert jobs.calls == [*START_CALLS, "scraper"]
+    assert jobs.scraped == [2]
+
+
+def test_run_one_job_with_check_runs_only_that_job_s_check(log, caplog):
+    jobs = FakeJobs(FakeMatches())
+
+    assert run_one_job(fake_run(log, jobs), EXAMPLE_SETTINGS, job_run_step("editor", None, True), True) is True
+
+    assert jobs.calls == [*START_CALLS, f"editor {CHECK}"]
+    assert "Checking the editor." in caplog.messages
+
+
+def test_run_one_job_says_how_the_job_failed_without_trying_it_again(log, caplog):
+    jobs = FakeJobs(FakeMatches(match(MatchStatus.RENDERED)),
+                    editor=[exits(JobExit.TEMPORARY, "Headless Chromium could not draw the overlays.")])
+    run = fake_run(log, jobs)
+
+    assert run_one_job(run, EXAMPLE_SETTINGS, job_run_step("editor", None, False)) is False
+
+    assert jobs.calls == [*START_CALLS, "editor"]
+    stopped = "editor exited with code 75: Headless Chromium could not draw the overlays."
+    assert run.notices == [f"The job stopped: {stopped}"]
+    assert caplog.messages[-1] == f"Job stopped: {stopped}"
+
+
+def test_run_one_job_runs_nothing_while_another_run_is_in_progress(log):
+    jobs = FakeJobs(FakeMatches(locked=True))
+    run = fake_run(log, jobs)
+
+    assert run_one_job(run, EXAMPLE_SETTINGS, job_run_step("cleaner", None, False)) is False
+
+    assert jobs.calls == START_CALLS
+    assert run.notices == ["The job stopped: another orchestrator run is in progress. Running a job now would get in "
+                           "its way."]
+
+
+def test_run_one_job_runs_nothing_with_an_invalid_setting(log):
+    jobs = FakeJobs(FakeMatches())
+    run = fake_run(log, jobs)
+
+    assert run_one_job(run, settings_with(editor={"crf": 60}), job_run_step("editor", None, False)) is False
+
+    assert jobs.calls == []
+    assert run.notices[0] == "The job stopped: 1 setting is invalid. Fix it, then try again."
+
+
+def test_job_run_step_describes_a_stage_job_s_run_for_the_next_match():
+    assert job_run_step("metadata", None, False).description == "Making the thumbnail and title for the next match"
+    assert job_run_step("renderer", None, True).command[-1] == CHECK
+
+
+def test_parse_arguments_reads_a_job_and_the_scraper_s_count():
+    arguments = parse_arguments(["--job", "scraper", "--count", "3"])
+
+    assert (arguments.job, arguments.count, arguments.check) == ("scraper", 3, False)
+    assert parse_arguments(["--job", "scraper", "--check"]).count is None
+
+
+@pytest.mark.parametrize(("argv", "error"), [
+    (["--job", "scraper"], "--job scraper needs --count N, how many new replays to register."),
+    (["--job", "scraper", "--count", "0"], "--count must be a whole number of 1 or more, not '0'."),
+    (["--job", "editor", "--count", "3"], "--count only goes with --job scraper, without --check."),
+    (["--job", "scraper", "--check", "--count", "3"], "--count only goes with --job scraper, without --check."),
+    (["--count", "3"], "--count only goes with --job scraper, without --check."),
+    (["--job", "editor", "--videos", "3"], "--videos is for a run of the pipeline, not for --job."),
+    (["--job", "obs"], "argument --job: invalid choice: 'obs'"),
+])
+def test_parse_arguments_refuses_arguments_that_do_not_go_together(capsys, argv, error):
+    with pytest.raises(SystemExit) as exited:
+        parse_arguments(argv)
+
+    assert exited.value.code == 2
+    assert error in capsys.readouterr().err

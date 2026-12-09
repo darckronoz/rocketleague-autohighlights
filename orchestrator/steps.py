@@ -49,7 +49,7 @@ def job_step(job: str, description: str, *command: str, **env: str) -> Step:
     """One run of a Docker job, whose folder and compose service are both named `job`. Its image is rebuilt first, so
     it runs the current code. A failed build still prints its error. `command`, if given, runs instead of the image's
     own, as in `python scrape_replays.py --check`. `env` sets variables for this run, over the values the job's
-    compose file reads from .env."""
+    compose file reads from the orchestrator's environment."""
     # The job's output is a pipe, so without PYTHONUNBUFFERED its prints would only arrive when it ends.
     variables = {"PYTHONUNBUFFERED": "1", **env}
     env_args = [arg for name, value in variables.items() for arg in ("-e", f"{name}={value}")]

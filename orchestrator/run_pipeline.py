@@ -3,6 +3,8 @@ migrations, and make sure every job is ready, which is all --check does. Then cl
 matches, and ask about the matches waiting for the user. Then, batch after batch, finish the matches in progress, scrape
 new replays to fill the batch, take it through each job, from download to upload, and clean again.
 
+For developers, --job runs one job once, with the settings of settings.toml, after the same start as a run.
+
 Runs with Windows Python on the PC that runs the jobs, so it can also start the renderer, which drives the game and OBS.
 """
 
@@ -10,8 +12,9 @@ import argparse
 import logging
 import sys
 import time
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
+from dataclasses import replace
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Any, NoReturn
@@ -24,7 +27,7 @@ from autohighlights_common.jobs import counted, parse_count, use_published_db
 from autohighlights_common.matches import MatchRepository, MatchStatus
 
 from popups import Answer, Buttons
-from readiness import check_docker, check_ready
+from readiness import CHECKS, check_docker, check_ready
 from settings import Settings, SettingsError, check_settings, job_environment, logs_folder, read_settings_file
 from stages import (
     Run,
@@ -42,7 +45,7 @@ from stages import (
     waiting_in,
     with_db,
 )
-from steps import REPO_DIR, RunStopped, Step, compose_step, job_step, renderer_step, run_steps
+from steps import REPO_DIR, RunStopped, Step, compose_step, job_step, renderer_step, run_steps, start_step, stopped
 
 ENV_FILE = REPO_DIR / ".env"
 LOG_FORMAT = "%(asctime)s %(message)s"
@@ -68,6 +71,13 @@ STAGES = (
 )
 PROCESSING_CHECK = job_step("uploader", "Checking which uploaded videos YouTube finished processing")
 CLEAN = job_step("cleaner", "Cleaning the files of the uploaded and failed matches")
+SCRAPER = "scraper"
+# The step of one run of each job for --job, as the pipeline runs it, and of its check. The scraper's takes --count.
+JOB_STEPS = {
+    stage.step.name: replace(stage.step, description=f"{stage.step.description} the next match") for stage in STAGES
+} | {CLEAN.name: CLEAN}
+JOB_CHECKS = {step.name: step for step in CHECKS}
+JOBS = tuple(JOB_CHECKS)
 
 
 def scrape_step(count: int) -> Step:
@@ -244,9 +254,12 @@ def run_batches(videos: int, batch_size: int, run: Run) -> None:
         run.notices.append(f"The run put {made} of {counted(videos, 'video')} on YouTube: {short_because}")
 
 
-def mode(check_only: bool) -> str:
-    """What the log and the user call what the orchestrator does: a run, or a check with --check."""
-    return "check" if check_only else "run"
+def mode(check_only: bool, job: str | None = None) -> str:
+    """What the log and the user call what the orchestrator does: a run, a check with --check, or one job's run with
+    --job."""
+    if check_only:
+        return "check"
+    return "job" if job else "run"
 
 
 def use_settings(run: Run, raw_settings: Mapping[str, Any], videos_argument: str | None) -> int:
@@ -259,13 +272,12 @@ def use_settings(run: Run, raw_settings: Mapping[str, Any], videos_argument: str
     return videos
 
 
-def run_pipeline(run: Run, raw_settings: Mapping[str, Any], videos_argument: str | None,
-                 check_only: bool = False) -> bool:
-    """Check the settings as read from settings.toml, make sure Docker runs, start the DB, and unless another run is in
-    progress, make sure every job is ready, then run the batches. `videos_argument` is the --videos argument, if given.
-    With `check_only`, it stops once everything is checked. Returns whether it got through it all. The run lock is
-    released when it returns."""
-    name = mode(check_only)
+def with_run_lock(run: Run, raw_settings: Mapping[str, Any], videos_argument: str | None, name: str,
+                  work: Callable[[int], None], busy: str | None = None) -> bool:
+    """Check the settings as read from settings.toml and `videos_argument`, the --videos argument if given. Make sure
+    Docker runs, start the DB and apply its migrations. Then take the run lock and do `work` with how many videos the
+    run is to put on YouTube. If another run holds the lock, stop because it is `busy`, or leave the jobs to it when
+    there is no `busy` reason. Returns whether it got through it all. The lock is released when it returns."""
     try:
         videos = use_settings(run, raw_settings, videos_argument)
     except SettingsError as error:
@@ -278,19 +290,52 @@ def run_pipeline(run: Run, raw_settings: Mapping[str, Any], videos_argument: str
         run_steps(START, run.log, run.execute)
         with run.open_matches() as matches:
             if not matches.try_lock(RUN_LOCK):
-                if check_only:
-                    return run_stopped(run, "another orchestrator run is in progress. Checking now would get in its "
-                                            "way, such as by finding OBS recording.", name)
+                if busy:
+                    return run_stopped(run, f"another orchestrator run is in progress. {busy}", name)
                 run.log.info("Another orchestrator run is in progress, so this one leaves the jobs to it.")
                 return True
-            check_ready(run)
-            if not check_only:
-                run_batches(videos, run.settings.batch_size, run)
+            work(videos)
     except RunStopped as error:
         return run_stopped(run, str(error), name)
     except psycopg.Error as error:
         return run_stopped(run, f"DB error: {error}", name)
     return True
+
+
+def run_pipeline(run: Run, raw_settings: Mapping[str, Any], videos_argument: str | None,
+                 check_only: bool = False) -> bool:
+    """With the settings checked, Docker running and the DB started, unless another run is in progress, make sure every
+    job is ready, then run the batches. With `check_only`, it stops once everything is checked. Returns whether it got
+    through it all."""
+
+    def work(videos: int) -> None:
+        check_ready(run)
+        if not check_only:
+            run_batches(videos, run.settings.batch_size, run)
+
+    busy = "Checking now would get in its way, such as by finding OBS recording." if check_only else None
+    return with_run_lock(run, raw_settings, videos_argument, mode(check_only), work, busy)
+
+
+def job_run_step(job: str, count: int | None, check_only: bool) -> Step:
+    """The step --job runs: the job's check with `check_only`, else one run of it as the pipeline runs it, which for
+    the scraper registers up to `count` new replays."""
+    if check_only:
+        return JOB_CHECKS[job]
+    return scrape_step(count) if job == SCRAPER else JOB_STEPS[job]
+
+
+def run_one_job(run: Run, raw_settings: Mapping[str, Any], step: Step, check_only: bool = False) -> bool:
+    """For developers: with the settings checked, Docker running and the DB started, unless another run is in progress,
+    run `step` once, without trying it again or asking anything. Returns whether it exited with 0."""
+
+    def work(_: int) -> None:
+        result = start_step(step, run.log, run.execute)
+        if result.exit_code != 0:
+            raise stopped(step, result)
+
+    busy = "Running a job now would get in its way."
+    return with_run_lock(run, raw_settings, None, mode(check_only, step.name), work, busy)
 
 
 def run_stopped(run: Run, reason: str, name: str = "run") -> bool:
@@ -311,7 +356,8 @@ def tell_notices(run: Run, log_path: Path) -> None:
         run.log.warning("Could not show what needs you in a pop-up: %s", error)
 
 
-def parse_arguments() -> argparse.Namespace:
+def parse_arguments(argv: Sequence[str] | None = None) -> argparse.Namespace:
+    """The command line's arguments. Exits with code 2 and says why if they don't go together."""
     parser = argparse.ArgumentParser(description="Run the pipeline until the videos asked for are on YouTube.")
     parser.add_argument(
         "--videos", metavar="N",
@@ -322,7 +368,26 @@ def parse_arguments() -> argparse.Namespace:
         "--check", action="store_true",
         help="only make sure everything is ready to run: Docker, the DB, and each job's settings and services",
     )
-    return parser.parse_args()
+    parser.add_argument(
+        "--job", choices=JOBS,
+        help="for developers: run only this job, once, with the settings of settings.toml, as the pipeline runs it, "
+             "without trying it again; with --check, only its check",
+    )
+    parser.add_argument("--count", metavar="N", help="with --job scraper: how many new replays to register")
+    arguments = parser.parse_args(argv)
+    if arguments.job and arguments.videos is not None:
+        parser.error("--videos is for a run of the pipeline, not for --job.")
+    scraping = arguments.job == SCRAPER and not arguments.check
+    if arguments.count is not None and not scraping:
+        parser.error("--count only goes with --job scraper, without --check.")
+    if scraping:
+        if arguments.count is None:
+            parser.error("--job scraper needs --count N, how many new replays to register.")
+        try:
+            arguments.count = parse_count("--count", arguments.count)
+        except ValueError as error:
+            parser.error(str(error))
+    return arguments
 
 
 def stop_without_log(reason: str, name: str) -> NoReturn:
@@ -341,7 +406,7 @@ def main() -> None:
     load_dotenv(ENV_FILE)
     # Player names are not all in the console's code page, such as when Task Scheduler redirects the output.
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-    name = mode(arguments.check)
+    name = mode(arguments.check, arguments.job)
     try:
         use_published_db()
     except SystemExit:
@@ -361,7 +426,11 @@ def main() -> None:
             run = Run(log)
             log.info("%s started.", name)
             try:
-                succeeded = run_pipeline(run, raw_settings, arguments.videos, arguments.check)
+                if arguments.job:
+                    step = job_run_step(arguments.job, arguments.count, arguments.check)
+                    succeeded = run_one_job(run, raw_settings, step, arguments.check)
+                else:
+                    succeeded = run_pipeline(run, raw_settings, arguments.videos, arguments.check)
             except KeyboardInterrupt:
                 log_summary(run)
                 log.error("%s interrupted.", name)
@@ -369,7 +438,9 @@ def main() -> None:
             log_summary(run)
             if succeeded:
                 log.info("%s finished in %s.", name, timedelta(seconds=round(time.monotonic() - started)))
-            tell_notices(run, log_file(logs_dir, today))
+            # --job is run by hand from a console, which shows what happened.
+            if not arguments.job:
+                tell_notices(run, log_file(logs_dir, today))
     except OSError as error:
         sys.exit(f"Could not write the log in {logs_dir}: {error}")
 

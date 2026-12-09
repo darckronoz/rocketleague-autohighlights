@@ -70,10 +70,17 @@ def test_exit_on_error_sorts_http_errors_by_status(status, code, capsys):
 
 
 def test_exit_on_error_points_at_the_token_when_ballchasing_refuses_it(capsys):
-    code, message = exit_code_and_message(http_error(401, b'{"error":"missing API key"}'), capsys)
+    body = b'{"chat":{"Imp":"Sorry","YOU":"Centering"},"error":"invalid API key","request_id":"B537460D"}'
+
+    code, message = exit_code_and_message(http_error(401, body), capsys)
 
     assert code == JobExit.SETUP
-    assert message == f'ballchasing API error: 401 {{"error":"missing API key"}} {TOKEN_HINT}'
+    assert message == f"ballchasing API error: 401 invalid API key. {TOKEN_HINT}"
+
+
+@pytest.mark.parametrize("body", [b"Too Many Requests", b'{"chat":{}}', b"[]"])
+def test_exit_on_error_shows_the_whole_answer_when_it_has_no_error(body, capsys):
+    assert exit_code_and_message(http_error(429, body), capsys)[1] == f"ballchasing API error: 429 {body.decode()}"
 
 
 @pytest.mark.parametrize("error", [requests.ConnectionError("refused"), requests.Timeout("timed out")])

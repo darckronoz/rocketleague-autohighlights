@@ -80,6 +80,14 @@ def use_published_db() -> None:
         os.environ["POSTGRES_PORT"] = require_env("POSTGRES_HOST_PORT")
 
 
+def _api_error(response: requests.Response) -> str:
+    """What went wrong, as the `error` of ballchasing's JSON answer says, or the whole answer if it has none."""
+    try:
+        return str(response.json()["error"])
+    except (ValueError, KeyError, TypeError):
+        return response.text
+
+
 def resolve_host_dir(env_name: str, default: str, base: Path) -> Path:
     """A host folder from the environment, or `default`. A relative path is relative to `base`, the job's folder, as
     Docker Compose resolves the `*_HOST_DIR` paths for the jobs it runs."""
@@ -94,8 +102,10 @@ def exit_on_error() -> Iterator[None]:
     except requests.HTTPError as error:
         status = error.response.status_code
         code = JobExit.TEMPORARY if is_temporary_http_status(status) else JobExit.SETUP
-        hint = f" {TOKEN_HINT}" if status == HTTPStatus.UNAUTHORIZED else ""
-        exit_job(code, f"ballchasing API error: {status} {error.response.text}{hint}")
+        message = f"ballchasing API error: {status} {_api_error(error.response)}"
+        if status == HTTPStatus.UNAUTHORIZED:
+            message = f"{message.rstrip('.')}. {TOKEN_HINT}"
+        exit_job(code, message)
     except requests.RequestException as error:
         exit_job(JobExit.TEMPORARY, f"Request to ballchasing failed: {error}")
     except psycopg.Error as error:

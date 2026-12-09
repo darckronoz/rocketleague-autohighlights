@@ -7,7 +7,6 @@ from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from enum import IntEnum
 from http import HTTPStatus
-from pathlib import Path
 from typing import NoReturn
 
 import psycopg
@@ -93,12 +92,6 @@ def _api_error(response: requests.Response) -> str:
         return str(response.json()["error"])
     except (ValueError, KeyError, TypeError):
         return response.text
-
-
-def resolve_host_dir(env_name: str, default: str, base: Path) -> Path:
-    """A host folder from the environment, or `default`. A relative path is relative to `base`, the job's folder, as
-    Docker Compose resolves the `*_HOST_DIR` paths for the jobs it runs."""
-    return (base / (os.getenv(env_name) or default)).resolve()
 
 
 @contextmanager

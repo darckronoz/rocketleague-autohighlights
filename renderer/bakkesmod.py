@@ -41,7 +41,6 @@ END_STALL_SECONDS = 3
 STUCK_SECONDS = 10
 STATUS_LOST_SECONDS = 10
 VIEW_LOST_SECONDS = 3
-MAX_PLAYBACK_SECONDS = 30 * 60
 CONSOLE_HINT = "Look for its errors in the BakkesMod console (F6)."
 BUILD_HINT = r"Run renderer\plugin\build.bat, then 'plugin reload autohighlights' in the BakkesMod console (F6)."
 
@@ -191,15 +190,15 @@ class RocketLeague:
     def pov_log(self) -> str:
         return read_log(POV_LOG_FILE, "POV")
 
-    def wait_for_end(self, check: Callable[[], None]) -> tuple[float, ...]:
+    def wait_for_end(self, check: Callable[[], None], max_seconds: int) -> tuple[float, ...]:
         """Block until the replay finishes playing, calling `check` on every poll. Returns the game's frame rate
-        from each status written during playback.
+        from each status written during playback. A replay still playing after `max_seconds` counts as stuck.
 
         The last frames sometimes stop advancing short of num_frames, so a stall near the end also counts
         as the end. A stall earlier means playback is stuck.
         """
         now = time.monotonic()
-        deadline = now + MAX_PLAYBACK_SECONDS
+        deadline = now + max_seconds
         last_frame, last_change, last_seen, view_lost_since = None, now, now, None
         game_fps: dict[float, float] = {}
         while time.monotonic() < deadline:
@@ -235,4 +234,4 @@ class RocketLeague:
                 return tuple(game_fps.values())
             if stalled >= STUCK_SECONDS:
                 raise ReplayFailed(f"Replay playback is stuck at frame {frame} of {total}.")
-        raise ReplayFailed(f"The replay did not end within {MAX_PLAYBACK_SECONDS // 60} minutes.")
+        raise ReplayFailed(f"The replay did not end within {max_seconds // 60} minutes.")

@@ -1,4 +1,5 @@
 import copy
+import shutil
 
 import pytest
 
@@ -6,15 +7,20 @@ from autohighlights_common.settings import JOB_SETTINGS
 
 from fakes import EXAMPLE_SETTINGS, SETTINGS
 from settings import (
+    EXAMPLE_FILE,
     MAX_VARIABLE_LENGTH,
     Settings,
+    SettingsChanged,
     SettingsError,
     check_settings,
+    editable_settings,
     folder_path,
     job_environment,
     logs_folder,
     moved_keys,
     read_settings_file,
+    save_settings,
+    settings_version,
 )
 from steps import REPO_DIR
 
@@ -133,3 +139,140 @@ def test_moved_keys_names_a_setting_that_exists_for_each_moved_key(key):
     section, name = problem.split(" set ")[1].split(" in settings.toml")[0].split(".")
 
     assert name in EXAMPLE_SETTINGS[section]
+
+
+@pytest.fixture
+def settings_file(tmp_path):
+    path = tmp_path / "settings.toml"
+    shutil.copy(EXAMPLE_FILE, path)
+    return path
+
+
+def changed(**sections) -> dict:
+    """The example's settings, checked, with the settings in `sections` changed."""
+    values = SETTINGS.model_dump()
+    for section, settings in sections.items():
+        values[section].update(settings)
+    return values
+
+
+def test_editable_settings_reads_the_file_and_its_version(settings_file):
+    values, version = editable_settings(settings_file)
+
+    assert values == EXAMPLE_SETTINGS
+    assert version == settings_version(settings_file) != ""
+
+
+def test_editable_settings_gives_the_example_s_until_the_file_exists(tmp_path):
+    assert editable_settings(tmp_path / "settings.toml") == (EXAMPLE_SETTINGS, "")
+
+
+def test_editable_settings_refuses_a_file_that_is_not_valid_toml(settings_file):
+    settings_file.write_text("[run\n", encoding="utf-8")
+
+    with pytest.raises(SettingsError, match=r"^settings\.toml is not valid TOML: "):
+        editable_settings(settings_file)
+
+
+def test_saving_the_settings_as_they_are_leaves_the_file_as_it_is(settings_file):
+    content = settings_file.read_bytes()
+    values, version = editable_settings(settings_file)
+
+    assert save_settings(values, version, settings_file) == version
+    assert settings_file.read_bytes() == content
+
+
+def test_saving_rewrites_only_the_settings_that_changed_and_keeps_every_comment(settings_file):
+    before = settings_file.read_text(encoding="utf-8").splitlines()
+    phrases = [*SETTINGS.metadata.title_phrases, "{name} en la final"]
+    values = changed(editor={"crf": 18}, metadata={"title_phrases": phrases, "description": "Uno.\n\nDos."})
+
+    version = save_settings(values, settings_version(settings_file), settings_file)
+
+    after = settings_file.read_text(encoding="utf-8")
+    assert version == settings_version(settings_file)
+    assert check_settings(read_settings_file(settings_file)).model_dump() == values
+    assert [line for line in before if line.startswith("#")] == [
+        line for line in after.splitlines() if line.startswith("#")]
+    assert "crf = 18\n" in after
+    assert '    "Cuando un PRO juega ranked: {name}",\n    "{name} en la final",\n]' in after
+    assert 'description = """Uno.\n\nDos."""' in after
+    assert [line for line in before if line not in after.splitlines()] == [
+        "crf = 20", 'description = """Rocket League de alto nivel.',
+        "Si te gustó la jugada, dale like 👍 y suscríbete 🔔 para ver más partidas de pros y SSL todos los días.\"\"\""]
+
+
+def test_saving_writes_a_float_setting_as_a_float(settings_file):
+    save_settings(changed(editor={"min_demolished_seconds": 2}), settings_version(settings_file), settings_file)
+
+    assert "min_demolished_seconds = 2.0\n" in settings_file.read_text(encoding="utf-8")
+
+
+def test_saving_keeps_a_literal_string_literal(settings_file):
+    text = settings_file.read_text(encoding="utf-8").replace('renders = "data/renders"', r"renders = 'C:\renders'")
+    settings_file.write_text(text, encoding="utf-8")
+
+    save_settings(changed(folders={"renders": r"D:\autohighlights\renders"}), settings_version(settings_file),
+                  settings_file)
+
+    assert r"renders = 'D:\autohighlights\renders'" in settings_file.read_text(encoding="utf-8")
+
+
+def test_saving_keeps_the_file_s_line_endings(settings_file):
+    settings_file.write_bytes(settings_file.read_bytes().replace(b"\n", b"\r\n"))
+
+    save_settings(changed(editor={"crf": 18}), settings_version(settings_file), settings_file)
+
+    content = settings_file.read_bytes()
+    assert b"crf = 18\r\n" in content
+    assert b"\n" not in content.replace(b"\r\n", b"")
+
+
+def test_saving_removes_unknown_settings_and_adds_missing_ones(settings_file):
+    text = settings_file.read_text(encoding="utf-8")
+    text = text.replace("days_back = 7\n", "day_back = 7\n").replace("[metadata.moment]", "[metadata.old]")
+    settings_file.write_text(text, encoding="utf-8")
+
+    save_settings(SETTINGS.model_dump(), settings_version(settings_file), settings_file)
+
+    assert check_settings(read_settings_file(settings_file)) == SETTINGS
+    assert "day_back" not in settings_file.read_text(encoding="utf-8")
+
+
+def test_saving_refuses_invalid_settings_and_leaves_the_file_as_it_is(settings_file):
+    content = settings_file.read_bytes()
+    values = changed(editor={"crf": 60})
+    del values["uploader"]["slots"]
+
+    with pytest.raises(SettingsError) as error:
+        save_settings(values, settings_version(settings_file), settings_file)
+
+    assert error.value.problems == (
+        "editor.crf in settings.toml: Input should be less than or equal to 51.",
+        "uploader.slots in settings.toml: missing. Copy it from settings.example.toml.",
+    )
+    assert settings_file.read_bytes() == content
+
+
+def test_saving_refuses_to_undo_a_change_made_since_the_settings_were_read(settings_file):
+    _, version = editable_settings(settings_file)
+    edited = settings_file.read_text(encoding="utf-8").replace("crf = 20", "crf = 22")
+    settings_file.write_text(edited, encoding="utf-8")
+
+    with pytest.raises(SettingsChanged, match=r"^settings\.toml changed since you loaded it"):
+        save_settings(changed(editor={"preset": "slow"}), version, settings_file)
+
+    assert settings_file.read_text(encoding="utf-8") == edited
+
+
+def test_saving_creates_the_file_from_the_example_with_its_comments(tmp_path):
+    path = tmp_path / "settings.toml"
+    values, version = editable_settings(path)
+
+    assert save_settings(values, version, path) == settings_version(path)
+    assert path.read_bytes() == EXAMPLE_FILE.read_bytes()
+
+
+def test_saving_refuses_to_create_a_file_created_since_the_settings_were_read(tmp_path, settings_file):
+    with pytest.raises(SettingsChanged):
+        save_settings(SETTINGS.model_dump(), "", settings_file)

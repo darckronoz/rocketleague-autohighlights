@@ -2,4 +2,5 @@ psycopg[binary]==3.3.9
 pydantic==2.14.4
 python-dotenv==1.2.4
 requests==2.34.2
+tomlkit==0.15.3
 tzdata==2026.6

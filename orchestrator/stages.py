@@ -22,6 +22,7 @@ from autohighlights_common.matches import MatchProgress, MatchRepository, MatchS
 import popups
 from popups import Answer, Ask, Buttons, Tell
 from settings import RunSettings
+from status import Progress
 from steps import RunStep, RunStopped, Step, StepResult, run_step, start_step, stopped
 
 OpenMatches = Callable[[], MatchRepository]
@@ -86,8 +87,9 @@ class StageResult:
 
 @dataclass
 class Run:
-    """One run of the pipeline: what it runs the jobs, uses the DB, waits, reaches the user and passes the jobs their
-    settings with, which the tests replace with fakes, its settings, and what it found so far."""
+    """One run of the pipeline: what it runs the jobs, uses the DB, waits, reaches the user, passes the jobs their
+    settings and tells the UI what it does with, which the tests replace with fakes, its settings, and what it found so
+    far."""
 
     log: logging.Logger
     open_matches: OpenMatches = MatchRepository.from_env
@@ -99,6 +101,8 @@ class Run:
     environ: MutableMapping[str, str] = field(default_factory=lambda: os.environ)
     # The keys of the .env file, to refuse those that settings.toml replaced.
     dotenv_keys: Collection[str] = ()
+    # What the run is doing, for the UI, once it holds the run lock.
+    progress: Progress = field(default_factory=Progress)
     # Set once settings.toml is checked, before any step runs.
     settings: RunSettings = field(init=False)
     results: list[StageResult] = field(default_factory=list)

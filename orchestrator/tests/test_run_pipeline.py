@@ -41,6 +41,7 @@ from run_pipeline import (
 )
 from settings import SettingsError
 from stages import Run
+from status import Progress, read_status, status_file
 from steps import REPO_DIR, RunStopped, StepResult
 
 DAY = date(2026, 12, 5)
@@ -508,6 +509,70 @@ def test_run_pipeline_check_only_does_not_check_while_another_run_is_in_progress
     assert jobs.calls == START_CALLS
     assert run.notices == ["The check stopped: another orchestrator run is in progress. Checking now would get in its "
                            "way, such as by finding OBS recording."]
+
+
+def tracked_run(log, jobs: FakeJobs, path) -> tuple[Run, list]:
+    """A run of the fake jobs that keeps its status in `path`, and the name of each step it runs with the status the
+    UI reads as it starts."""
+    seen = []
+
+    def observed(step, step_log):
+        seen.append((step.name, read_status(path)))
+        return jobs(step, step_log)
+
+    run = fake_run(log, jobs)
+    run.progress = Progress(path, log)
+    run.execute = run.progress.track_steps(observed)
+    return run, seen
+
+
+def test_run_pipeline_keeps_the_status_for_the_ui_while_it_holds_the_run_lock(log, tmp_path):
+    path = status_file(tmp_path)
+    run, seen = tracked_run(log, FakeJobs(FakeMatches(), new_replays=1), path)
+
+    assert run_pipeline(run, EXAMPLE_SETTINGS, "1") is True
+
+    assert seen[:len(START_CALLS)] == [(name, None) for name in START_CALLS]
+    name, first = seen[len(START_CALLS)]
+    assert (name, first.mode, first.videos, first.videos_made, first.batch, first.step) == (
+        "scraper", "run", 1, 0, None, "Checking the scraper")
+    name, last = seen[-1]
+    assert (name, last.batch, last.videos_made, last.step) == (
+        "cleaner", 1, 1, "Cleaning the files of the uploaded and failed matches")
+    assert not path.exists()
+
+
+def test_run_pipeline_removes_the_status_when_the_run_stops(log, tmp_path):
+    path = status_file(tmp_path)
+    jobs = FakeJobs(FakeMatches(), checks={"renderer": [exits(JobExit.NEEDS_USER, OBS_CLOSED)]})
+    run, seen = tracked_run(log, jobs, path)
+
+    assert run_pipeline(run, EXAMPLE_SETTINGS, "1") is False
+
+    assert seen[-1][1].step == "Checking the cleaner"
+    assert not path.exists()
+
+
+def test_run_pipeline_leaves_the_status_of_another_run_in_progress_alone(log, tmp_path):
+    path = status_file(tmp_path)
+    path.write_text("another run's status", encoding="utf-8")
+    run, seen = tracked_run(log, FakeJobs(FakeMatches(locked=True)), path)
+
+    assert run_pipeline(run, EXAMPLE_SETTINGS, "1") is True
+
+    assert path.read_text(encoding="utf-8") == "another run's status"
+
+
+@pytest.mark.parametrize(("check_only", "mode"), [(False, "job"), (True, "check")])
+def test_run_one_job_says_in_the_status_which_job_it_runs(log, tmp_path, check_only, mode):
+    path = status_file(tmp_path)
+    run, seen = tracked_run(log, FakeJobs(FakeMatches()), path)
+
+    assert run_one_job(run, EXAMPLE_SETTINGS, job_run_step("editor", None, check_only), check_only) is True
+
+    name, during = seen[-1]
+    assert (name, during.mode, during.job, during.videos) == ("editor", mode, "editor", None)
+    assert not path.exists()
 
 
 def waiting_matches(count: int) -> FakeMatches:

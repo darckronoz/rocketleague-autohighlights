@@ -9,7 +9,7 @@ orchestrator what to do.
 import logging
 import os
 import time
-from collections.abc import Callable, Iterable, MutableMapping
+from collections.abc import Callable, Collection, Iterable, MutableMapping
 from dataclasses import dataclass, field, replace
 from datetime import timedelta
 from uuid import UUID
@@ -97,6 +97,8 @@ class Run:
     tell: Tell = popups.tell
     # The steps inherit it, so the jobs read their settings from it.
     environ: MutableMapping[str, str] = field(default_factory=lambda: os.environ)
+    # The keys of the .env file, to refuse those that settings.toml replaced.
+    dotenv_keys: Collection[str] = ()
     # Set once settings.toml is checked, before any step runs.
     settings: RunSettings = field(init=False)
     results: list[StageResult] = field(default_factory=list)

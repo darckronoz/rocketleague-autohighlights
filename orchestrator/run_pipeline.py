@@ -12,7 +12,7 @@ import argparse
 import logging
 import sys
 import time
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import replace
 from datetime import date, timedelta
@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any, NoReturn
 
 import psycopg
-from dotenv import load_dotenv
+from dotenv import dotenv_values, load_dotenv
 
 import popups
 from autohighlights_common.jobs import counted, parse_count, use_published_db
@@ -28,7 +28,16 @@ from autohighlights_common.matches import MatchRepository, MatchStatus
 
 from popups import Answer, Buttons
 from readiness import CHECKS, check_docker, check_ready
-from settings import Settings, SettingsError, check_settings, job_environment, logs_folder, read_settings_file
+from settings import (
+    ENV_FILE,
+    Settings,
+    SettingsError,
+    check_settings,
+    job_environment,
+    logs_folder,
+    moved_keys,
+    read_settings_file,
+)
 from stages import (
     Run,
     Stage,
@@ -45,9 +54,8 @@ from stages import (
     waiting_in,
     with_db,
 )
-from steps import REPO_DIR, RunStopped, Step, compose_step, job_step, renderer_step, run_steps, start_step, stopped
+from steps import RunStopped, Step, compose_step, job_step, renderer_step, run_steps, start_step, stopped
 
-ENV_FILE = REPO_DIR / ".env"
 LOG_FORMAT = "%(asctime)s %(message)s"
 LOG_DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
 INTERRUPTED_EXIT_CODE = 130
@@ -85,10 +93,12 @@ def scrape_step(count: int) -> Step:
     return job_step("scraper", f"Scraping {counted(count, 'new replay')}", SCRAPE_COUNT=str(count))
 
 
-def run_settings(raw: Mapping[str, Any], videos_argument: str | None) -> tuple[Settings, int]:
+def run_settings(raw: Mapping[str, Any], videos_argument: str | None,
+                 dotenv_keys: Collection[str] = ()) -> tuple[Settings, int]:
     """The settings as read from settings.toml, checked, and how many videos the run is to put on YouTube: the
-    --videos argument if given, else run.video_count. Raises SettingsError with every problem found in both."""
-    problems: list[str] = []
+    --videos argument if given, else run.video_count. Raises SettingsError with every problem found in both, and with
+    each of `dotenv_keys`, the .env file's keys, that settings.toml replaced."""
+    problems = moved_keys(dotenv_keys)
     try:
         settings = check_settings(raw)
     except SettingsError as error:
@@ -266,7 +276,7 @@ def use_settings(run: Run, raw_settings: Mapping[str, Any], videos_argument: str
     """Check the settings as read from settings.toml, and the --videos argument if given. The run takes its own, and
     passes the jobs theirs through the environment it runs them with. Returns how many videos the run is to put on
     YouTube. Raises SettingsError with every problem found."""
-    settings, videos = run_settings(raw_settings, videos_argument)
+    settings, videos = run_settings(raw_settings, videos_argument, run.dotenv_keys)
     run.settings = settings.run
     run.environ.update(job_environment(settings))
     return videos
@@ -423,7 +433,7 @@ def main() -> None:
 
     try:
         with open_log(logs_dir, today) as log:
-            run = Run(log)
+            run = Run(log, dotenv_keys=tuple(dotenv_values(ENV_FILE)))
             log.info("%s started.", name)
             try:
                 if arguments.job:

@@ -393,6 +393,21 @@ def test_run_pipeline_stops_before_any_step_listing_every_invalid_setting(log, c
     assert caplog.messages[-1] == "Run stopped: 4 settings are invalid. Fix each one, then try again."
 
 
+def test_run_pipeline_stops_before_any_step_while_env_holds_a_key_settings_toml_replaced(log):
+    jobs = FakeJobs(FakeMatches())
+    run = fake_run(log, jobs)
+    run.dotenv_keys = ("BALLCHASING_API_TOKEN", "RENDERS_HOST_DIR", "POSTGRES_HOST_PORT")
+
+    assert run_pipeline(run, EXAMPLE_SETTINGS, None) is False
+
+    assert jobs.calls == []
+    assert run.notices == [
+        "The run stopped: 1 setting is invalid. Fix it, then try again.",
+        "Invalid setting: RENDERS_HOST_DIR in .env is no longer read: set folders.renders in settings.toml instead. "
+        "Remove it from .env.",
+    ]
+
+
 def test_run_pipeline_takes_the_run_settings_and_passes_the_jobs_theirs(log):
     raw = settings_with(run={"batch_size": 2, "answer_timeout_minutes": 1}, editor={"crf": 18})
     jobs = FakeJobs(FakeMatches())

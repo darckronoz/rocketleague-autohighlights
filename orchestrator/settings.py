@@ -2,7 +2,7 @@
 passes to the jobs. The orchestrator is their only source: the jobs have no defaults of their own."""
 
 import tomllib
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from datetime import timedelta
 from pathlib import Path
 from typing import Annotated, Any
@@ -26,6 +26,8 @@ from steps import REPO_DIR
 
 SETTINGS_FILE = REPO_DIR / "settings.toml"
 EXAMPLE_FILE = REPO_DIR / "settings.example.toml"
+# Secrets and the DB connection. The orchestrator loads it into the environment it runs the jobs with.
+ENV_FILE = REPO_DIR / ".env"
 # What a problem with a setting says, in place of pydantic's message, for the problems most likely in a file edited by
 # hand.
 MESSAGES = {
@@ -78,6 +80,28 @@ class FolderSettings(Section):
 
     def path(self, name: str) -> Path:
         return folder_path(getattr(self, name))
+
+
+# Keys the .env file held before settings.toml, and what replaced each one. A run refuses them, so an old value is
+# never ignored without a word.
+MOVED_KEYS = {
+    "VIDEO_COUNT": "set run.video_count in settings.toml instead",
+    "BATCH_SIZE": "set run.batch_size in settings.toml instead",
+    "SCRAPE_COUNT": "the orchestrator asks the scraper for what each batch needs, or --count with --job scraper",
+    **{
+        f"{name.upper()}_HOST_DIR": f"set folders.{name} in settings.toml instead"
+        for name in FolderSettings.model_fields
+    },
+    "UPLOAD_TIMEZONE": "set uploader.timezone in settings.toml instead",
+    "UPLOAD_SLOTS": "set uploader.slots in settings.toml instead",
+    "UPLOAD_MIN_LEAD_MINUTES": "set uploader.min_lead_minutes in settings.toml instead",
+}
+
+
+def moved_keys(dotenv_keys: Iterable[str]) -> list[str]:
+    """A problem for each of `dotenv_keys`, the keys of the .env file, that settings.toml replaced."""
+    return [f"{key} in .env is no longer read: {MOVED_KEYS[key]}. Remove it from .env."
+            for key in dotenv_keys if key in MOVED_KEYS]
 
 
 class Settings(Section):
@@ -144,8 +168,9 @@ def job_environment(settings: Settings) -> dict[str, str]:
 
 def job_variables(settings: Settings) -> dict[str, str]:
     """Each job's settings, as the JSON of the sections it reads, by the variable the job reads them from."""
+    sections = {name: getattr(settings, name) for name in Settings.model_fields}
     return {
-        model.ENV: model.model_validate({name: getattr(settings, name) for name in model.model_fields}).model_dump_json()
+        model.ENV: model.model_validate({name: sections[name] for name in model.model_fields}).model_dump_json()
         for model in JOB_SETTINGS
     }
 

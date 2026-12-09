@@ -13,6 +13,7 @@ from settings import (
     folder_path,
     job_environment,
     logs_folder,
+    moved_keys,
     read_settings_file,
 )
 from steps import REPO_DIR
@@ -110,3 +111,25 @@ def test_job_environment_passes_each_job_the_sections_it_reads(monkeypatch):
 def test_the_run_settings_give_the_waits_as_durations():
     assert [wait.total_seconds() for wait in SETTINGS.run.retry_waits] == [30, 60, 120]
     assert SETTINGS.run.answer_timeout.total_seconds() == 300
+
+
+def test_moved_keys_says_where_each_key_settings_toml_replaced_went():
+    keys = ["BALLCHASING_API_TOKEN", "RENDERS_HOST_DIR", "POSTGRES_HOST_PORT", "UPLOAD_SLOTS", "SCRAPE_COUNT"]
+
+    assert moved_keys(keys) == [
+        "RENDERS_HOST_DIR in .env is no longer read: set folders.renders in settings.toml instead. "
+        "Remove it from .env.",
+        "UPLOAD_SLOTS in .env is no longer read: set uploader.slots in settings.toml instead. Remove it from .env.",
+        "SCRAPE_COUNT in .env is no longer read: the orchestrator asks the scraper for what each batch needs, or "
+        "--count with --job scraper. Remove it from .env.",
+    ]
+
+
+@pytest.mark.parametrize("key", ["VIDEO_COUNT", "BATCH_SIZE", "REPLAYS_HOST_DIR", "EDITS_HOST_DIR",
+                                 "THUMBNAILS_HOST_DIR", "ASSETS_HOST_DIR", "LOGS_HOST_DIR", "UPLOAD_TIMEZONE",
+                                 "UPLOAD_MIN_LEAD_MINUTES"])
+def test_moved_keys_names_a_setting_that_exists_for_each_moved_key(key):
+    [problem] = moved_keys([key])
+    section, name = problem.split(" set ")[1].split(" in settings.toml")[0].split(".")
+
+    assert name in EXAMPLE_SETTINGS[section]

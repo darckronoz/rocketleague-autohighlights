@@ -9,10 +9,10 @@ On each run it:
    - `processed`: sets the match to `uploaded`.
    - still processing: leaves it for a later run.
    - `failed`, `rejected` or `deleted` (YouTube no longer has it): sets the match to `failed` with YouTube's reason in `error`, and frees its slot. Its files stay.
-3. Takes the oldest `edited` match that has a `video_title` and a `video_description` and whose thumbnail is not set yet. Those come from the [metadata job](../metadata/README.md), with the thumbnail; a match without them waits. A match whose upload already started comes first. If its thumbnail, `<THUMBNAILS_HOST_DIR>/<ballchasing_id>.png`, is missing, it exits with an error before uploading anything.
+3. Takes the oldest `edited` match that has a `video_title` and a `video_description` and whose thumbnail is not set yet. Those come from the [metadata job](../metadata/README.md), with the thumbnail; a match without them waits. A match whose upload already started comes first. If its thumbnail, `<folders.thumbnails>/<ballchasing_id>.png`, is missing, it exits with an error before uploading anything.
 4. Picks the publish slot: the first free one at least `min_lead_minutes` after now. The slots are the times in `slots`, every day, in `timezone`. These are `[uploader]` in `settings.toml`; the example has 120 minutes, `12:00`, `15:00`, `18:00`, `20:00` and `22:00`, and `America/Bogota`. There is no limit on how far ahead: a backlog fills the following days and weeks. The lead time covers the upload and YouTube's HD processing. YouTube publishes a video whose time has already passed straight away.
 5. Opens a YouTube resumable upload session with the title, the description and the publish time. It saves the session and the slot in `upload_session_uri` and `publish_at` before sending any bytes.
-6. Uploads `<EDITS_HOST_DIR>/<ballchasing_id>.mp4` in one request and prints every 10% sent. Server errors and dropped connections are retried up to `upload_retries` times (10 in the example) with exponential backoff, each time from the byte YouTube says it has.
+6. Uploads `<folders.edits>/<ballchasing_id>.mp4` in one request and prints every 10% sent. Server errors and dropped connections are retried up to `upload_retries` times (10 in the example) with exponential backoff, each time from the byte YouTube says it has.
 7. Saves the video's ID in `youtube_video_id` as soon as YouTube returns it, so the match is never uploaded twice.
 8. Sets the thumbnail the metadata job made for the match, and sets `thumbnail_set`. The match stays `edited` while YouTube processes the video, until a later run's step 2.
 9. Prints the video's link, its publish time and how long it took.
@@ -53,8 +53,8 @@ An upload costs 1 unit of the project's upload quota (100 a day), setting the th
 
 ## Setup
 
-1. Fill in the `POSTGRES_*` variables in the `.env` file at the repo root (see `.env.example`). `EDITS_HOST_DIR` is where the editor saves its videos, and `THUMBNAILS_HOST_DIR` where the metadata job saves its thumbnails.
-2. Start the DB (see `db/README.md`). The uploader joins its `autohighlights` network.
+1. Fill in the `POSTGRES_*` variables in the `.env` file at the repo root (see `.env.example`). `folders.edits` in `settings.toml` is where the editor saves its videos, and `folders.thumbnails` where the metadata job saves its thumbnails.
+2. The orchestrator starts the DB (see `db/README.md`) before it runs the uploader, which joins its `autohighlights` network.
 3. In the [Google Cloud console](https://console.cloud.google.com/), with the Google account that owns the channel:
    1. Create a project and enable **YouTube Data API v3** in it.
    2. Set up the OAuth consent screen (Google Auth Platform) with the **External** audience, then **publish the app** so its status is **In production**. In Testing, the refresh token stops working after 7 days. The app does not need Google's verification to upload to your own channel. Sign-in shows a "Google hasn't verified this app" warning, which you can continue past.
@@ -73,22 +73,22 @@ An upload costs 1 unit of the project's upload quota (100 a day), setting the th
 
 ## Run
 
-From the `uploader` folder:
+From the `orchestrator` folder on Windows (see [One job](../orchestrator/README.md#one-job)):
 
-```bash
-docker compose --env-file ../.env run --rm --build uploader
+```powershell
+.venv-win\Scripts\python run_pipeline.py --job uploader
 ```
 
-The image installs `google-auth`, `google-auth-oauthlib` (for `authorize.py`) and the shared [`common`](../common/README.md) package. It mounts `EDITS_HOST_DIR` and `THUMBNAILS_HOST_DIR` read-only.
+The image installs `google-auth`, `google-auth-oauthlib` (for `authorize.py`) and the shared [`common`](../common/README.md) package. It mounts `folders.edits` and `folders.thumbnails` read-only.
 
-The [orchestrator](../orchestrator/README.md) runs it the same way, once per match of its batch. It also runs it at the start and at the end of each run when videos wait on YouTube's processing and none waits to be uploaded, so it marks `uploaded` the ones YouTube has finished and the cleaner can delete their files.
+The [orchestrator](../orchestrator/README.md) runs it once per match of its batch, and passes it its settings and folders. It refuses to run without them. It also runs it at the start of each run and after each batch when videos wait on YouTube's processing and none waits to be uploaded, so it marks `uploaded` the ones YouTube has finished and the cleaner can delete their files.
 
 ## Check
 
-To check the setup without uploading anything, from the `uploader` folder:
+To check the setup without uploading anything, from the `orchestrator` folder:
 
-```bash
-docker compose --env-file ../.env run --rm --build uploader python upload_video.py --check
+```powershell
+.venv-win\Scripts\python run_pipeline.py --job uploader --check
 ```
 
 It reads its settings, connects to the DB, and signs in to YouTube: it gets a new access token with `YOUTUBE_REFRESH_TOKEN`, which uses none of the API quota, and makes sure the sign-in grants both `youtube.upload` and `youtube.readonly`. Then it prints `Ready:`. A problem ends it with the message and the [exit code](../common/README.md#exit-codes) a run would give, such as `YouTube sign-in failed` (see [Failures](#failures)). The orchestrator runs this check before each run.

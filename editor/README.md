@@ -5,8 +5,8 @@ One-shot job that puts a boost HUD, an intro and an outro on the video of one `r
 On each run it:
 
 1. Takes the oldest match with status `rendered` and locks its row until the run ends. Rows locked by another editor are skipped.
-2. Reads `<RENDERS_HOST_DIR>/<ballchasing_id>.mp4`, the boost timeline the renderer saved next to it as `<ballchasing_id>.boost.csv`, and the replay's players that the renderer stored in `replay_players`.
-3. Draws the two overlays with headless Chromium, one transparent PNG per video frame, in `<EDITS_HOST_DIR>/.partial/<ballchasing_id>/`. Their texts are `[editor.texts]` in `settings.toml`, in the channel's language; the ones below are the example's:
+2. Reads `<folders.renders>/<ballchasing_id>.mp4`, the boost timeline the renderer saved next to it as `<ballchasing_id>.boost.csv`, and the replay's players that the renderer stored in `replay_players`.
+3. Draws the two overlays with headless Chromium, one transparent PNG per video frame, in `<folders.edits>/.partial/<ballchasing_id>/`. Their texts are `[editor.texts]` in `settings.toml`, in the channel's language; the ones below are the example's:
    - **Intro** (4.5 s, over the kickoff). Two see-through slabs, blue and orange, slam together on a diagonal seam. The players' names come out of the seam, with the POV player marked, and a "VS" is stamped on it. A header reads `RANKED 2V2 / POV <PRO>`. Then everything collapses into the seam.
    - **Outro** (5 s end card). A rank bar climbs DIAMANTE → CAMPEÓN → GRAN CAMPEÓN → SSL and bursts. Then "¡SUSCRÍBETE Y SUBIRÁS A SSL!" lands, and a cursor clicks the SUSCRÍBETE button, which turns into SUSCRITO.
 4. Draws the **boost HUD** with headless Chromium, in pieces kept in memory: its plates once, then each player's row at every boost value. The HUD has one dark see-through plate per team on each side of the game's scoreboard, blue on the left and orange on the right. Each row shows a player's name, their boost from 0 to 100 and a thin bar in the team's colours. The POV player's name and boost are gold. While a player is demolished, their row dims and reads DEMO.
@@ -16,10 +16,10 @@ On each run it:
    - The last frame is held for 5 s, dimmed, with the outro drawn over it. The game sound fades out over the last 0.5 s of gameplay, so the end card is silent.
    - Video: H.264 (libx264) at the render's size and frame rate, with the `crf` and `preset` of `[editor]` in `settings.toml`. With the example's CRF 20 and preset medium, at 2560x1440 60 fps, that is 50 to 80 Mbps depending on the arena, about 0.4 to 0.6 GB per minute. Audio: AAC at `audio_bitrate_kbps`.
    - The fades last `hud_fade_seconds` and `audio_fade_seconds`.
-6. Saves it as `<EDITS_HOST_DIR>/<ballchasing_id>.mp4`. It is written in the work folder first and moved there once complete. Then it deletes the work folder.
+6. Saves it as `<folders.edits>/<ballchasing_id>.mp4`. It is written in the work folder first and moved there once complete. Then it deletes the work folder.
 7. Records the edited video in `match_files`, for the [cleaner](../cleaner/README.md), and sets the match to `edited`, then prints the POV, the length before and after, and how long it took.
 
-The rendered video and its boost timeline stay in `RENDERS_HOST_DIR`.
+The rendered video and its boost timeline stay in `folders.renders`.
 
 If there is no `rendered` match, it prints a message and exits without error.
 
@@ -44,30 +44,30 @@ The renderer saves every player's boost, about 240 times a second, in `<ballchas
 
 ## Setup
 
-1. Fill in the `POSTGRES_*` variables in the `.env` file at the repo root (see `.env.example`). `RENDERS_HOST_DIR` is where the renderer saves its videos. `EDITS_HOST_DIR` sets where the edited videos go. It defaults to `data/edits` at the repo root, which is ignored by git.
-2. Start the DB (see `db/README.md`). The editor joins its `autohighlights` network.
+1. Fill in the `POSTGRES_*` variables in the `.env` file at the repo root (see `.env.example`). Set `[editor]` and `[editor.texts]` in `settings.toml` (see the [orchestrator's settings](../orchestrator/README.md#settings)). `folders.renders` is where the renderer saves its videos, and `folders.edits` sets where the edited videos go: `data/edits` at the repo root in the example, which is ignored by git.
+2. The orchestrator starts the DB (see `db/README.md`) before it runs the editor, which joins its `autohighlights` network.
 
 ## Run
 
-From the `editor` folder:
+From the `orchestrator` folder on Windows (see [One job](../orchestrator/README.md#one-job)):
 
-```bash
-docker compose --env-file ../.env run --rm --build editor
+```powershell
+.venv-win\Scripts\python run_pipeline.py --job editor
 ```
 
 The image installs ffmpeg, Playwright's headless Chromium (with the fonts it needs for names in other scripts) and the shared [`common`](../common/README.md) package.
 
-The [orchestrator](../orchestrator/README.md) runs it the same way, once per match of its batch.
+The [orchestrator](../orchestrator/README.md) runs it once per match of its batch, and passes it its settings and folders. It refuses to run without them.
 
 ## Check
 
-To check the setup without editing anything, from the `editor` folder:
+To check the setup without editing anything, from the `orchestrator` folder:
 
-```bash
-docker compose --env-file ../.env run --rm --build editor python edit_video.py --check
+```powershell
+.venv-win\Scripts\python run_pipeline.py --job editor --check
 ```
 
-`--build` builds the image first, with ffmpeg and Chromium. The check then connects to the DB and prints `Ready:`. A problem ends it with the message and the [exit code](../common/README.md#exit-codes) a run would give. The orchestrator runs this check before each run.
+It builds the image first, with ffmpeg and Chromium. The check then reads its settings, connects to the DB and prints `Ready:`. A problem ends it with the message and the [exit code](../common/README.md#exit-codes) a run would give. The orchestrator runs this check before each run.
 
 ## Overlays
 

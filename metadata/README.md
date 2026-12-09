@@ -4,12 +4,12 @@ One-shot job that gives the video of one `edited` match its YouTube thumbnail, t
 
 On each run it:
 
-1. Loads the badge, `<ASSETS_HOST_DIR>/<badge>`, with `badge` from `[metadata]` in `settings.toml`, and trims the transparent margin around it.
+1. Loads the badge, `<folders.assets>/<badge>`, with `badge` from `[metadata]` in `settings.toml`, and trims the transparent margin around it.
 2. Takes the oldest `edited` match that has no `video_title` yet, and locks its row until the run ends. Rows locked by another metadata job are skipped.
-3. Reads the POV log the renderer saved next to the render, `<RENDERS_HOST_DIR>/<ballchasing_id>.pov.csv`, and picks the thumbnail's moment from it (see [the moment](#the-moment)).
-4. Cuts that frame out of the rendered video, `<RENDERS_HOST_DIR>/<ballchasing_id>.mp4`. The render has no boost HUD or intro on it. The frame is zoomed `zoom` times on the car and the ball (1.5 in the example), which leaves out the game's scoreboard and boost meter, and scaled to `thumbnail_width` x `thumbnail_height` (1280x720 in the example).
+3. Reads the POV log the renderer saved next to the render, `<folders.renders>/<ballchasing_id>.pov.csv`, and picks the thumbnail's moment from it (see [the moment](#the-moment)).
+4. Cuts that frame out of the rendered video, `<folders.renders>/<ballchasing_id>.mp4`. The render has no boost HUD or intro on it. The frame is zoomed `zoom` times on the car and the ball (1.5 in the example), which leaves out the game's scoreboard and boost meter, and scaled to `thumbnail_width` x `thumbnail_height` (1280x720 in the example).
 5. Draws the thumbnail with headless Chromium, in the channel's language: the frame, with the badge and the POV player's name in a band across the top. The page is the editor's `overlays/thumbnail.html`, so it has the videos' look (see the editor's [overlays](../editor/README.md#overlays)).
-6. Saves it as `<THUMBNAILS_HOST_DIR>/<ballchasing_id>.png`. It is drawn in the work folder `<THUMBNAILS_HOST_DIR>/.partial/<ballchasing_id>/` first, then moved there once complete, and the work folder is deleted.
+6. Saves it as `<folders.thumbnails>/<ballchasing_id>.png`. It is drawn in the work folder `<folders.thumbnails>/.partial/<ballchasing_id>/` first, then moved there once complete, and the work folder is deleted.
 7. Records the thumbnail in `match_files`, for the [cleaner](../cleaner/README.md), and writes the title and the description in `video_title` and `video_description` (see [the title and description](#the-title-and-description)), then prints the POV player, the moment, the title and how long it took.
 
 If there is no such match, it prints a message and exits without error.
@@ -63,31 +63,31 @@ The description is `description`, the same for every video.
 
 ## Setup
 
-1. Fill in the `POSTGRES_*` variables in the `.env` file at the repo root (see `.env.example`). `RENDERS_HOST_DIR` is where the renderer saves its videos and logs. `THUMBNAILS_HOST_DIR` sets where the thumbnails go, and defaults to `data/thumbnails` at the repo root, which is ignored by git.
-2. Put the SSL badge as `ssl.png` in `ASSETS_HOST_DIR`, which defaults to `data/assets` at the repo root. It is a PNG with a transparent background. It is not in git: add a picture you are allowed to use.
-3. Start the DB (see `db/README.md`). The job joins its `autohighlights` network.
+1. Fill in the `POSTGRES_*` variables in the `.env` file at the repo root (see `.env.example`). Set `[metadata]` and `[metadata.moment]` in `settings.toml` (see the [orchestrator's settings](../orchestrator/README.md#settings)). `folders.renders` is where the renderer saves its videos and logs, and `folders.thumbnails` sets where the thumbnails go: `data/thumbnails` at the repo root in the example, which is ignored by git.
+2. Put the SSL badge as `ssl.png`, or the name in `metadata.badge`, in `folders.assets`: `data/assets` at the repo root in the example. It is a PNG with a transparent background. It is not in git: add a picture you are allowed to use.
+3. The orchestrator starts the DB (see `db/README.md`) before it runs the job, which joins its `autohighlights` network.
 
 ## Run
 
-From the `metadata` folder:
+From the `orchestrator` folder on Windows (see [One job](../orchestrator/README.md#one-job)):
 
-```bash
-docker compose --env-file ../.env run --rm --build metadata
+```powershell
+.venv-win\Scripts\python run_pipeline.py --job metadata
 ```
 
-The image installs ffmpeg, Playwright's headless Chromium (with the fonts it needs for names in other scripts) and the shared [`common`](../common/README.md) package. It takes the editor's `overlays` folder as an extra build context, at the same place relative to the job as in the repo. It mounts `RENDERS_HOST_DIR` and `ASSETS_HOST_DIR` read-only.
+The image installs ffmpeg, Playwright's headless Chromium (with the fonts it needs for names in other scripts) and the shared [`common`](../common/README.md) package. It takes the editor's `overlays` folder as an extra build context, at the same place relative to the job as in the repo. It mounts `folders.renders` and `folders.assets` read-only.
 
-The [orchestrator](../orchestrator/README.md) runs it the same way, once per match of its batch.
+The [orchestrator](../orchestrator/README.md) runs it once per match of its batch, and passes it its settings and folders. It refuses to run without them.
 
 ## Check
 
-To check the setup without making any thumbnail, from the `metadata` folder:
+To check the setup without making any thumbnail, from the `orchestrator` folder:
 
-```bash
-docker compose --env-file ../.env run --rm --build metadata python create_metadata.py --check
+```powershell
+.venv-win\Scripts\python run_pipeline.py --job metadata --check
 ```
 
-It makes sure `ssl.png` in `ASSETS_HOST_DIR` is a valid SSL badge, as a run does first, and connects to the DB, then prints `Ready:`. A problem ends it with the message and the [exit code](../common/README.md#exit-codes) a run would give. The orchestrator runs this check before each run.
+It reads its settings, makes sure the badge in `folders.assets` is a valid SSL badge, as a run does first, and connects to the DB, then prints `Ready:`. A problem ends it with the message and the [exit code](../common/README.md#exit-codes) a run would give. The orchestrator runs this check before each run.
 
 ## Tests
 

@@ -6,11 +6,12 @@
   Query (repeat blue/orange once per player, in display order; pov is optional; boost is optional, one per row in the
   same order, blue first, and -1 shows a demolished player):
     blue=TempoH&blue=Joyo&orange=Atow&orange=Arsenal&pov=Atow&boost=78&boost=21&boost=-1&boost=100
+  and the texts (see overlay.js).
 
   setBoost(row, value) shows a row's boost. The editor draws every row at every value, and builds the HUD of each
   video frame from those pieces, so a row must draw nothing outside its own box.
 -->
-<html lang="es">
+<html>
 <head>
 <meta charset="utf-8">
 <link rel="stylesheet" href="overlay.css">
@@ -50,8 +51,7 @@
 <div class="plate orange" id="orange"></div>
 <script src="overlay.js"></script>
 <script>
-  const DEMOLISHED = -1, KICKOFF_BOOST = 33, MIN_NAME_SIZE = 16;
-  const query = new URLSearchParams(location.search);
+  const DEMOLISHED = -1, KICKOFF_BOOST = 33, MIN_NAME_SIZE = 16, MIN_DEMOLISHED_SIZE = 10;
   const pov = query.get("pov");
 
   function addRow(team, name) {
@@ -67,7 +67,10 @@
     const row = document.querySelectorAll(".row")[index];
     const demolished = value === DEMOLISHED;
     row.classList.toggle("demo", demolished);
-    row.querySelector(".value").textContent = demolished ? "DEMO" : value;
+    const label = row.querySelector(".value");
+    label.style.fontSize = "";
+    label.textContent = demolished ? query.get("demolished") : value;
+    if (demolished) fitWidth(label, label.clientWidth, MIN_DEMOLISHED_SIZE);
     row.querySelector(".bar > i").style.setProperty("--boost", demolished ? 0 : value);
   }
 

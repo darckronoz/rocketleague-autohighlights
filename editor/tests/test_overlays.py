@@ -2,16 +2,31 @@
 ffmpeg on the PATH."""
 
 import subprocess
+from collections.abc import Iterator
+from contextlib import contextmanager
 from fractions import Fraction
 from pathlib import Path
 
 import pytest
+from playwright.sync_api import Page
 
 from autohighlights_common.matches import MatchPlayer
 from autohighlights_common.media import VideoInfo
+from autohighlights_common.settings import EditorJobSettings, OverlayTexts
+from autohighlights_common.testing import example_settings
 
 from media import FRAME_NAME
-from overlays import BOOST_VALUES, DEMOLISHED, OverlayRenderer, display_order, page_query
+from overlays import (
+    BOOST_VALUES,
+    DEMOLISHED,
+    DESIGN_WIDTH,
+    SEEK_ANIMATIONS,
+    SET_EVERY_ROW,
+    OverlayRenderer,
+    display_order,
+    page_query,
+    text_query,
+)
 
 # Small and at 30 fps, to keep the tests quick. The pages scale to any 16:9 size.
 VIDEO = VideoInfo(seconds=60, fps=Fraction(30), width=320, height=180)
@@ -27,6 +42,29 @@ PLAYERS = (
     MatchPlayer("Joyo", "blue"),
     MatchPlayer("Arsenal✟", "orange"),
 )
+SETTINGS = example_settings(EditorJobSettings)
+LANGUAGE = SETTINGS.channel.language
+TEXTS = SETTINGS.editor.texts
+ENGLISH = OverlayTexts(
+    blue_team="BLUE", orange_team="ORANGE", header="{size}S RANKED", pov_header="WATCHING {name}", pov_tag="YOU",
+    versus="VERSUS", ranks=["DIAMOND", "CHAMP", "GRAND CHAMP", "LEGEND"], subscribe_title="SUBSCRIBE",
+    promise="TO REACH {rank} TOO", subscribe_button="JOIN", subscribed_button="JOINED", demolished="GONE!",
+)
+LONG = ENGLISH.model_copy(update={
+    "blue_team": "THE BLUE TEAM OF TODAY, TOMORROW AND ALWAYS",
+    "orange_team": "THE ORANGE TEAM OF TODAY, TOMORROW AND ALWAYS",
+    "versus": "AGAINST",
+    "ranks": ["DIAMOND III", "CHAMPION III", "GRAND CHAMPION III", "SUPERSONIC LEGEND"],
+    "subscribe_title": "SUBSCRIBE TO THE CHANNEL RIGHT NOW", "promise": "AND YOU TOO WILL REACH {rank} IN NO TIME",
+    "subscribe_button": "SUBSCRIBE TO THE CHANNEL", "subscribed_button": "SUBSCRIBED TO THE CHANNEL",
+})
+# The room the intro keeps between its texts and the sides of the screen.
+EDGE_GAP = 70
+TEXTS_OF = "selector => [...document.querySelectorAll(selector)].map(element => element.textContent)"
+# Each element's width as laid out, before any animation's transform, its content's and its own inner width, and its font
+# size in px.
+STYLE_OF = """selector => [...document.querySelectorAll(selector)].map(element =>
+  [element.offsetWidth, element.scrollWidth, element.clientWidth, parseFloat(getComputedStyle(element).fontSize)])"""
 
 
 def alpha(frame: Path) -> bytes:
@@ -48,8 +86,15 @@ def size(frame: Path) -> tuple[int, int]:
 
 @pytest.fixture(scope="module")
 def renderer():
-    with OverlayRenderer() as renderer:
+    with OverlayRenderer(LANGUAGE, TEXTS) as renderer:
         yield renderer
+
+
+@contextmanager
+def page_with(texts: OverlayTexts, name: str, query: list[tuple[str, str]]) -> Iterator[Page]:
+    """overlays/<name>.html with `query`, drawn in English with `texts`."""
+    with OverlayRenderer("en", texts) as renderer, renderer._open(name, query, VIDEO) as page:
+        yield page.page
 
 
 @pytest.fixture(scope="module")
@@ -83,6 +128,65 @@ def test_display_order_is_blue_then_orange_in_game_order():
 
 def test_page_query_without_a_pov():
     assert page_query([MatchPlayer("TempoH", "blue")]) == [("blue", "TempoH")]
+
+
+def test_text_query_gives_the_language_then_each_text_under_its_name_and_one_value_per_rank():
+    query = text_query("en", ENGLISH)
+
+    assert query[0] == ("lang", "en")
+    assert {name for name, _ in query[1:]} == set(OverlayTexts.model_fields)
+    assert [value for name, value in query if name == "ranks"] == ENGLISH.ranks
+    assert ("promise", "TO REACH {rank} TOO") in query
+
+
+def test_intro_shows_the_texts_and_language_given():
+    with page_with(ENGLISH, "intro", page_query(PLAYERS)) as page:
+        assert page.evaluate("document.documentElement.lang") == "en"
+        assert page.evaluate(TEXTS_OF, ".tag") == ["BLUE", "ORANGE"]
+        assert page.evaluate(TEXTS_OF, ".pov") == ["YOU"]
+        assert page.evaluate(TEXTS_OF, ".plate span") == ["VERSUS"]
+        assert page.evaluate(TEXTS_OF, "#header span") == ["2S RANKED / WATCHING ATOW"]
+
+
+def test_outro_shows_the_texts_given_with_the_top_rank_in_the_promise():
+    with page_with(ENGLISH, "outro", []) as page:
+        assert page.evaluate(TEXTS_OF, ".tier") == ENGLISH.ranks
+        assert page.evaluate(TEXTS_OF, ".shout") == ["SUBSCRIBE"]
+        assert page.evaluate(TEXTS_OF, ".promise") == ["TO REACH LEGEND TOO"]
+        assert page.evaluate(TEXTS_OF, ".promise b") == ["LEGEND"]
+        assert page.evaluate(TEXTS_OF, ".face .label") == ["JOIN", "JOINED"]
+
+
+def test_hud_shows_the_demolished_text_shrunk_to_fit_and_numbers_at_their_size():
+    with page_with(ENGLISH, "hud", page_query(PLAYERS)) as page:
+        page.evaluate(SET_EVERY_ROW, DEMOLISHED)
+        assert page.evaluate(TEXTS_OF, ".value") == ["GONE!"] * len(PLAYERS)
+        for _, scroll_width, client_width, font_size in page.evaluate(STYLE_OF, ".value"):
+            assert scroll_width <= client_width and font_size < 16
+
+        page.evaluate(SET_EVERY_ROW, 50)
+        assert [font_size for *_, font_size in page.evaluate(STYLE_OF, ".value")] == [24] * len(PLAYERS)
+
+
+def test_intro_shrinks_long_tags_and_versus_to_fit():
+    with page_with(LONG, "intro", page_query(PLAYERS)) as page:
+        page.evaluate(SEEK_ANIMATIONS, 2000)
+        assert all(font_size < 30 for *_, font_size in page.evaluate(STYLE_OF, ".tag > span"))
+        blue, orange = page.evaluate("[...document.querySelectorAll('.tag')].map(tag => tag.getBoundingClientRect())")
+        assert blue["left"] >= EDGE_GAP and orange["right"] <= DESIGN_WIDTH - EDGE_GAP
+        [(width, _, _, font_size)] = page.evaluate(STYLE_OF, ".plate span")
+        assert width <= page.evaluate("document.querySelector('.plate').clientWidth") and font_size < 150
+
+
+def test_outro_shrinks_long_ranks_title_promise_and_buttons_to_fit():
+    with page_with(LONG, "outro", []) as page:
+        ranks = page.evaluate(STYLE_OF, ".tier")
+        assert all(width <= 300 for width, *_ in ranks[:3]) and ranks[3][0] <= 230
+        assert all(width <= 1760 for width, *_ in page.evaluate(STYLE_OF, ".shout > span, .promise > span"))
+        for face in page.evaluate(STYLE_OF, ".face"):
+            assert face[0] == 500
+        for width, *_ in page.evaluate(STYLE_OF, ".face .label"):
+            assert width < 500 - 42 - 22
 
 
 @pytest.mark.parametrize("name, seconds", [("intro", INTRO_SECONDS), ("outro", OUTRO_SECONDS)])

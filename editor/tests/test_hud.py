@@ -17,6 +17,7 @@ PLAYERS = (MatchPlayer("Orange, Jr.", "orange"), MatchPlayer("Blue", "blue"))
 TIMELINE = BoostTimeline(seconds=(0.5, 1.0, 1.5), values=((33, 33), (20, 33), (DEMOLISHED, 100)))
 ROW_SIZE = 2
 VIDEO_SECONDS = 2.0
+MIN_DEMOLISHED_SECONDS = 1.0
 
 
 def write(tmp_path, text: str):
@@ -28,7 +29,7 @@ def write(tmp_path, text: str):
 def test_reads_the_renderers_timeline_onto_the_video(tmp_path):
     path = write(tmp_path, 'seconds_to_end,"Orange, Jr.",Blue\n-1.5000,33,33\n-1.0000,20,33\n-0.5000,-1,100\n')
 
-    assert read_boost_timeline(path, PLAYERS, VIDEO_SECONDS) == TIMELINE
+    assert read_boost_timeline(path, PLAYERS, VIDEO_SECONDS, MIN_DEMOLISHED_SECONDS) == TIMELINE
 
 
 @pytest.mark.parametrize("text, problem", [
@@ -44,7 +45,7 @@ def test_rejects_a_missing_or_broken_timeline(tmp_path, text, problem):
     path = tmp_path / "missing.boost.csv" if text is None else write(tmp_path, text)
 
     with pytest.raises(EditFailed, match=problem):
-        read_boost_timeline(path, PLAYERS, VIDEO_SECONDS)
+        read_boost_timeline(path, PLAYERS, VIDEO_SECONDS, MIN_DEMOLISHED_SECONDS)
 
 
 def test_rejects_a_timeline_that_is_not_utf_8(tmp_path):
@@ -52,18 +53,24 @@ def test_rejects_a_timeline_that_is_not_utf_8(tmp_path):
     path.write_bytes(b"seconds_to_end,\xff\xfe\n-1.5,33,33\n")
 
     with pytest.raises(EditFailed, match="is not a UTF-8 CSV file"):
-        read_boost_timeline(path, PLAYERS, VIDEO_SECONDS)
+        read_boost_timeline(path, PLAYERS, VIDEO_SECONDS, MIN_DEMOLISHED_SECONDS)
+
+
+SHORT_GAPS = BoostTimeline(
+    seconds=(0.0, 0.05, 1.0, 1.05, 2.0, 3.5, 4.0),
+    values=((-1, 10), (40, 10), (40, -1), (35, 10), (35, -1), (35, 33), (35, -1)),
+)
 
 
 def test_short_moments_out_of_play_keep_the_boost_and_demolitions_stay():
-    timeline = BoostTimeline(
-        seconds=(0.0, 0.05, 1.0, 1.05, 2.0, 3.5, 4.0),
-        values=((-1, 10), (40, 10), (40, -1), (35, 10), (35, -1), (35, 33), (35, -1)),
-    )
-
-    assert without_short_gaps(timeline).values == (
+    assert without_short_gaps(SHORT_GAPS, MIN_DEMOLISHED_SECONDS).values == (
         (40, 10), (40, 10), (40, 10), (35, 10), (35, -1), (35, 33), (35, -1),
     )
+
+
+def test_a_moment_out_of_play_counts_as_a_demolition_from_the_time_the_settings_give():
+    assert without_short_gaps(SHORT_GAPS, 0.05) == SHORT_GAPS
+    assert without_short_gaps(SHORT_GAPS, 2.0).values[4] == (35, 10)
 
 
 def test_each_frame_holds_the_last_sample_and_the_first_one_holds_before_it():

@@ -67,7 +67,8 @@ max_replay_minutes = 30
 
 # The edit: the boost HUD over the gameplay, the intro and the end card.
 [editor]
-# libx264's quality, from 0 (lossless) to 51: lower is better and bigger. At 2560x1440 60 fps, 20 gives 50 to 80 Mbps.
+# libx264's quality, from 0 (lossless) to 51: lower is better and bigger. At 2560x1440 60 fps, 20 gives 50 to 80 Mbps,
+# well above what YouTube recommends; 18 gave about 45% more for no visible gain.
 crf = 20
 # libx264's preset, from ultrafast to placebo: slower makes a smaller file of the same quality.
 preset = "medium"
@@ -76,7 +77,8 @@ audio_bitrate_kbps = 192
 audio_fade_seconds = 0.5
 # The HUD fades in as the intro ends, and out as the end card starts, over this long.
 hud_fade_seconds = 0.3
-# A player out of play for at least this long shows as demolished on the HUD. Shorter gaps, such as kickoffs, don't.
+# A player out of play for at least this long shows as demolished on the HUD: a demolition lasts 3 s. Shorter gaps,
+# such as the few frames of a kickoff, don't.
 min_demolished_seconds = 1.0
 
 # The texts on the intro, the end card and the HUD. A text too long for its place shrinks to fit.

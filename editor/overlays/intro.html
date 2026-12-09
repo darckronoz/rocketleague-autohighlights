@@ -3,10 +3,10 @@
   Intro drawn over the kickoff: two see-through slabs slam together on a diagonal seam, the players' names come
   out of the seam, a "VS" is stamped on it, then everything collapses into the seam.
 
-  Query (repeat blue/orange once per player, in display order):
+  Query (repeat blue/orange once per player, in display order), and the texts (see overlay.js):
     blue=TempoH&blue=Joyo&orange=Atow&orange=Arsenal&pov=Atow
 -->
-<html lang="es" data-seconds="4.5">
+<html data-seconds="4.5">
 <head>
 <meta charset="utf-8">
 <link rel="stylesheet" href="overlay.css">
@@ -73,7 +73,7 @@
   .blue .team { right: 80px; bottom: 266px; align-items: flex-end; --block: var(--blue-hi); --glow: rgba(0, 194, 255, .75); }
   .orange .team { left: 150px; top: 270px; align-items: flex-start; --block: var(--orange-hi); --glow: rgba(255, 140, 0, .75); }
   .tag > span {
-    display: block; padding: 3px 22px 3px 24px; font-weight: 600; font-size: 30px; letter-spacing: 9px;
+    display: block; padding: 3px 22px 3px 24px; font-weight: 600; font-size: 30px; letter-spacing: 9px; white-space: nowrap;
     clip-path: polygon(9px 0, 100% 0, calc(100% - 9px) 100%, 0 100%);
   }
   .blue .tag > span { background: linear-gradient(90deg, var(--blue), var(--blue-hi)); }
@@ -110,7 +110,7 @@
     100% { transform: skewX(calc(-1 * var(--seam-angle))) scale(1); }
   }
   .plate span {
-    font-weight: 900; font-style: italic; font-size: 150px; line-height: 1; color: var(--gold);
+    font-weight: 900; font-style: italic; font-size: 150px; line-height: 1; color: var(--gold); white-space: nowrap;
     transform: skewX(var(--seam-angle)) translateY(4px);
     -webkit-text-stroke: 5px rgb(var(--ink)); paint-order: stroke fill;
     animation: chroma .6s .6s ease-out;
@@ -141,13 +141,13 @@
   <div class="burst" style="left: 960px; top: 540px; --at: .32s" data-sparks="24"></div>
   <div class="burst" style="left: 1063px; top: 170px; --at: .36s; --spark: var(--blue-hi)" data-sparks="12"></div>
   <div class="burst" style="left: 860px; top: 900px; --at: .38s; --spark: var(--orange-hi)" data-sparks="12"></div>
-  <div id="vs-out"><div class="flare"></div><div class="plate"><span>VS</span></div></div>
+  <div id="vs-out"><div class="flare"></div><div class="plate"><span></span></div></div>
   <div id="header"><div class="reveal" style="--at: .75s; --block: var(--gold)"><span></span></div></div>
 </div>
 <script src="overlay.js"></script>
 <script>
   const SEAM_TOP_X = 1110, SEAM_SLOPE = 300 / 1080;  // the seam moves this many px left per px down
-  const TEXT_GAP = 70, EDGE_GAP = 70;
+  const TEXT_GAP = 70, EDGE_GAP = 70, VS_MARGIN = 10, MIN_NAME_SIZE = 24, MIN_TAG_SIZE = 16;
   // Lines level with the VS plate (centred on y = 540) keep further from the seam, so the plate never covers them.
   const VS_CLEARANCE = 150, VS_REACH = 190;
   const seamX = y => SEAM_TOP_X - SEAM_SLOPE * y;
@@ -159,7 +159,6 @@
     return { x, y, width: element.offsetWidth, height: element.offsetHeight };
   };
 
-  const query = new URLSearchParams(location.search);
   const pov = query.get("pov");
   const teams = { blue: query.getAll("blue"), orange: query.getAll("orange") };
   const size = Math.max(teams.blue.length, teams.orange.length, 1);
@@ -174,7 +173,12 @@
       const text = document.createElement("b");
       text.textContent = name;
       line.appendChild(text);
-      if (name === pov) line.insertAdjacentHTML("beforeend", '<i class="pov">POV</i>');
+      if (name === pov) {
+        const tag = document.createElement("i");
+        tag.className = "pov";
+        tag.textContent = query.get("pov_tag");
+        line.appendChild(tag);
+      }
       return line;
     });
     const chip = document.createElement("div");
@@ -189,26 +193,34 @@
     }
   }
 
-  // Each line's inner edge follows the seam, and a long name shrinks to fit between the seam and the screen edge.
+  // Each line's inner edge follows the seam, and a long name or tag shrinks to fit between the seam and the screen edge.
   function alongSeam(team) {
     for (const line of document.getElementById(team).children) {
       const box = layoutBox(line), centre = box.y + box.height / 2, seam = seamX(centre), gap = gapAt(centre);
       const room = team === "blue" ? seam - gap - EDGE_GAP : 1920 - EDGE_GAP - seam - gap;
-      if (line.classList.contains("name")) fitWidth(line.firstChild, room - (line.offsetWidth - line.firstChild.offsetWidth));
+      const minSize = line.classList.contains("tag") ? MIN_TAG_SIZE : MIN_NAME_SIZE;
+      fitWidth(line.firstChild, room - (line.offsetWidth - line.firstChild.offsetWidth), minSize);
       const fitted = layoutBox(line);
       if (team === "blue") line.style.marginRight = `${fitted.x + fitted.width - (seam - gap)}px`;
       else line.style.marginLeft = `${seam + gap - fitted.x}px`;
     }
   }
 
-  buildTeam("blue", "AZUL", .42);
-  buildTeam("orange", "NARANJA", .46);
+  buildTeam("blue", query.get("blue_team"), .42);
+  buildTeam("orange", query.get("orange_team"), .46);
+  const versus = document.querySelector(".plate span");
+  versus.textContent = query.get("versus");
   const header = document.querySelector("#header span");
-  header.textContent = `RANKED ${size}V${size}`;
+  header.textContent = query.get("header").replaceAll("{size}", size);
   if (pov) header.insertAdjacentHTML("beforeend", " <em>/</em> ");
-  if (pov) header.append(`POV ${pov.toUpperCase()}`);
+  if (pov) header.append(query.get("pov_header").replaceAll("{name}", () => pov.toUpperCase()));
   fillBursts(7);
-  whenFontsReady(() => { alongSeam("blue"); alongSeam("orange"); fitWidth(header, 1500); });
+  whenFontsReady(() => {
+    alongSeam("blue");
+    alongSeam("orange");
+    fitWidth(header, 1500);
+    fitWidth(versus, versus.parentElement.clientWidth - 2 * VS_MARGIN);
+  });
 </script>
 </body>
 </html>

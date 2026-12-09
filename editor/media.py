@@ -9,17 +9,8 @@ from fractions import Fraction
 from pathlib import Path
 
 from autohighlights_common.media import VideoInfo, failure
+from autohighlights_common.settings import EditorSettings
 
-# libx264 quality. At 2560x1440 60 fps, CRF 20 gave 50 to 80 Mbps depending on the arena, well above YouTube's
-# recommended upload bitrate, and encodes at about the video's own speed with the medium preset. CRF 18 gave about 45%
-# more for no visible gain.
-VIDEO_CRF = "20"
-VIDEO_PRESET = "medium"
-AUDIO_BITRATE = "192k"
-# The game sound fades out over the last moment of gameplay, so the end card starts silent without a cut.
-AUDIO_FADE_SECONDS = 0.5
-# The HUD fades in as the intro collapses at its end, and fades out as the end card starts.
-HUD_FADE_SECONDS = 0.3
 # printf-style name of an overlay's frames, numbered from 0.
 FRAME_NAME = "%05d.png"
 
@@ -86,35 +77,38 @@ def hud_input(hud: HudStream, fps: Fraction) -> list[str]:
             "-framerate", str(fps), "-i", "pipe:0"]
 
 
-def add_overlays(source: Path, info: VideoInfo, hud: HudStream, intro: Overlay, outro: Overlay, dest: Path) -> None:
+def add_overlays(source: Path, info: VideoInfo, hud: HudStream, intro: Overlay, outro: Overlay, dest: Path,
+                 settings: EditorSettings) -> None:
     """Write `source` to `dest` with `hud` drawn over the gameplay and `intro` over its start, then an end card: its
-    last frame held for as long as `outro` lasts, with `outro` drawn over it. The HUD shows from the end of the intro
-    until the end card. The game sound fades out as the end card starts, which is silent.
+    last frame held for as long as `outro` lasts, with `outro` drawn over it. The HUD fades in as the intro ends and
+    out as the end card starts. The game sound fades out before the end card, which is silent, so it starts without a
+    cut. The fades, the encoding and the sound's bitrate are the editor's `settings`.
     """
     end = info.seconds
     total = end + outro.seconds
     # The overlays are RGBA. The renders are BT.709 (OBS's default), so the overlays are converted with that matrix
     # too, or their colours would shift.
     to_video_colours = "scale=out_color_matrix=bt709:out_range=tv,format=yuva420p"
-    fade = f"d={HUD_FADE_SECONDS}:alpha=1"
+    hud_fade, audio_fade = settings.hud_fade_seconds, settings.audio_fade_seconds
+    fade = f"d={hud_fade}:alpha=1"
     graph = ";".join([
         f"[0:v]tpad=stop_mode=clone:stop_duration={outro.seconds:.6f}[held]",
         # The HUD's last frame stays long enough to fade out over the end card.
-        f"[3:v]tpad=stop_mode=clone:stop_duration={2 * HUD_FADE_SECONDS},{to_video_colours},"
-        f"fade=t=in:st={max(intro.seconds - HUD_FADE_SECONDS, 0):.6f}:{fade},fade=t=out:st={end:.6f}:{fade}[hud]",
+        f"[3:v]tpad=stop_mode=clone:stop_duration={2 * hud_fade},{to_video_colours},"
+        f"fade=t=in:st={max(intro.seconds - hud_fade, 0):.6f}:{fade},fade=t=out:st={end:.6f}:{fade}[hud]",
         f"[1:v]{to_video_colours}[intro]",
         f"[2:v]{to_video_colours},setpts=PTS+{end:.6f}/TB[outro]",
         f"[held][hud]overlay=x={hud.box.x}:y={hud.box.y}:eof_action=pass[hudded]",
         "[hudded][intro]overlay=eof_action=pass[introduced]",
         "[introduced][outro]overlay=eof_action=pass[v]",
-        f"[0:a]afade=t=out:st={max(end - AUDIO_FADE_SECONDS, 0):.6f}:d={AUDIO_FADE_SECONDS},"
+        f"[0:a]afade=t=out:st={max(end - audio_fade, 0):.6f}:d={audio_fade},"
         f"apad=whole_dur={total:.6f},atrim=end={total:.6f}[a]",
     ])
     run_with_input([
         "ffmpeg", "-nostdin", "-v", "error", "-y",
         "-i", str(source), *overlay_input(intro, info.fps), *overlay_input(outro, info.fps), *hud_input(hud, info.fps),
         "-filter_complex", graph, "-map", "[v]", "-map", "[a]",
-        "-c:v", "libx264", "-preset", VIDEO_PRESET, "-crf", VIDEO_CRF, "-pix_fmt", "yuv420p",
-        "-c:a", "aac", "-b:a", AUDIO_BITRATE,
+        "-c:v", "libx264", "-preset", settings.preset, "-crf", str(settings.crf), "-pix_fmt", "yuv420p",
+        "-c:a", "aac", "-b:a", f"{settings.audio_bitrate_kbps}k",
         "-movflags", "+faststart", "-f", "mp4", str(dest),
     ], hud.frames)

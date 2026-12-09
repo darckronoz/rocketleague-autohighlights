@@ -13,11 +13,10 @@ services:
       POSTGRES_DB: ${POSTGRES_DB:?POSTGRES_DB is not set}
       YOUTUBE_CLIENT_ID: ${YOUTUBE_CLIENT_ID:?YOUTUBE_CLIENT_ID is not set}
       YOUTUBE_CLIENT_SECRET: ${YOUTUBE_CLIENT_SECRET:?YOUTUBE_CLIENT_SECRET is not set}
-      # Optional here: authorize.py runs before there is one. upload_video.py requires it.
-      YOUTUBE_REFRESH_TOKEN: ${YOUTUBE_REFRESH_TOKEN:-}
-      UPLOAD_TIMEZONE: ${UPLOAD_TIMEZONE:-America/Bogota}
-      UPLOAD_SLOTS: ${UPLOAD_SLOTS:-12:00,15:00,18:00,20:00,22:00}
-      UPLOAD_MIN_LEAD_MINUTES: ${UPLOAD_MIN_LEAD_MINUTES:-120}
+      # compose.authorize.yml gets it.
+      YOUTUBE_REFRESH_TOKEN: ${YOUTUBE_REFRESH_TOKEN:?YOUTUBE_REFRESH_TOKEN is not set. Sign in with authorize.py first (see README.md)}
+      # The orchestrator sets it from settings.toml.
+      UPLOADER_SETTINGS: ${UPLOADER_SETTINGS:?UPLOADER_SETTINGS is not set. Run the uploader through the orchestrator}
       EDITS_DIR: /data/edits
       THUMBNAILS_DIR: /data/thumbnails
     volumes:

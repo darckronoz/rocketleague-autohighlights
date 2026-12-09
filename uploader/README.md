@@ -10,34 +10,34 @@ On each run it:
    - still processing: leaves it for a later run.
    - `failed`, `rejected` or `deleted` (YouTube no longer has it): sets the match to `failed` with YouTube's reason in `error`, and frees its slot. Its files stay.
 3. Takes the oldest `edited` match that has a `video_title` and a `video_description` and whose thumbnail is not set yet. Those come from the [metadata job](../metadata/README.md), with the thumbnail; a match without them waits. A match whose upload already started comes first. If its thumbnail, `<THUMBNAILS_HOST_DIR>/<ballchasing_id>.png`, is missing, it exits with an error before uploading anything.
-4. Picks the publish slot: the first free one at least `UPLOAD_MIN_LEAD_MINUTES` (default 120) after now. The slots are the times in `UPLOAD_SLOTS` (default `12:00,15:00,18:00,20:00,22:00`), every day, in `UPLOAD_TIMEZONE` (default `America/Bogota`). There is no limit on how far ahead: a backlog fills the following days and weeks. The lead time covers the upload and YouTube's HD processing. YouTube publishes a video whose time has already passed straight away.
+4. Picks the publish slot: the first free one at least `min_lead_minutes` after now. The slots are the times in `slots`, every day, in `timezone`. These are `[uploader]` in `settings.toml`; the example has 120 minutes, `12:00`, `15:00`, `18:00`, `20:00` and `22:00`, and `America/Bogota`. There is no limit on how far ahead: a backlog fills the following days and weeks. The lead time covers the upload and YouTube's HD processing. YouTube publishes a video whose time has already passed straight away.
 5. Opens a YouTube resumable upload session with the title, the description and the publish time. It saves the session and the slot in `upload_session_uri` and `publish_at` before sending any bytes.
-6. Uploads `<EDITS_HOST_DIR>/<ballchasing_id>.mp4` in one request and prints every 10% sent. Server errors and dropped connections are retried up to 10 times with exponential backoff, each time from the byte YouTube says it has.
+6. Uploads `<EDITS_HOST_DIR>/<ballchasing_id>.mp4` in one request and prints every 10% sent. Server errors and dropped connections are retried up to `upload_retries` times (10 in the example) with exponential backoff, each time from the byte YouTube says it has.
 7. Saves the video's ID in `youtube_video_id` as soon as YouTube returns it, so the match is never uploaded twice.
 8. Sets the thumbnail the metadata job made for the match, and sets `thumbnail_set`. The match stays `edited` while YouTube processes the video, until a later run's step 2.
 9. Prints the video's link, its publish time and how long it took.
 
 If there is no such match, it prints a message and exits without error, after step 2. If step 2 set any match to `failed`, the job exits with code 1 at the end.
 
-Every video is uploaded with these settings:
+Every video is uploaded with these settings, from `[uploader]` and `[channel]` in `settings.toml` (the example's values shown):
 
-| Setting | Value |
-|---|---|
-| Privacy | `private`, with `publishAt` set to the slot. YouTube makes it public then. |
-| Category | Gaming (20) |
-| Language | `es` |
-| Made for kids | no |
-| Altered or synthetic content | no |
-| License | standard YouTube |
-| Embeddable | yes |
-| Notify subscribers | yes, when it is published |
+| Setting | From | Example |
+|---|---|---|
+| Privacy | always | `private`, with `publishAt` set to the slot. YouTube makes it public then. |
+| Category | `category_id` | Gaming (20) |
+| Language | `channel.language` | `es` |
+| Made for kids | `made_for_kids` | no |
+| Altered or synthetic content | `contains_synthetic_media` | no |
+| License | `license` | standard YouTube |
+| Embeddable | `embeddable` | yes |
+| Notify subscribers | `notify_subscribers` | yes, when it is published |
 
 An upload costs 1 unit of the project's upload quota (100 a day), setting the thumbnail 50 of its 10,000 daily units and each processing check in step 2 1 unit. Both quotas reset at midnight Pacific time.
 
 ## Failures
 
 - **YouTube refuses the title or description** (`invalidTitle`, `invalidDescription`): the match is set to `failed`, with the reason in its `error` column, and its slot is freed. The job exits with code 1. The DB already rejects titles over 100 characters, descriptions over 5000 bytes and `<` or `>` in either.
-- **YouTube refuses the thumbnail image** (`invalidImage`): it tries twice more, 5 s apart. If YouTube still refuses it, the video goes public at its slot with a thumbnail YouTube picks. The reason goes in the match's `warning` column, and the job carries on as if the thumbnail were set.
+- **YouTube refuses the thumbnail image** (`invalidImage`): it tries it `thumbnail_tries` times in all, `thumbnail_retry_seconds` apart (3 times, 5 s apart, in the example). If YouTube still refuses it, the video goes public at its slot with a thumbnail YouTube picks. The reason goes in the match's `warning` column, and the job carries on as if the thumbnail were set.
 - **YouTube no longer has the video when the thumbnail is set** (`videoNotFound`): the match is set to `failed` and its slot is freed. The job exits with code 1.
 - **Any other error**: nothing about it is written to the DB. The next run takes the same match and continues where this one stopped:
   - before the video is complete, it resumes the saved upload session;
@@ -63,11 +63,13 @@ An upload costs 1 unit of the project's upload quota (100 a day), setting the th
 5. Sign in once. From the `uploader` folder:
 
    ```bash
-   docker compose --env-file ../.env run --rm --build -p 127.0.0.1:8080:8080 uploader python authorize.py
+   docker compose -f compose.authorize.yml --env-file ../.env run --rm --build -p 127.0.0.1:8080:8080 authorize
    ```
 
+   `compose.authorize.yml` needs only `YOUTUBE_CLIENT_ID` and `YOUTUBE_CLIENT_SECRET`, and neither the DB nor the settings.
+
    Open the URL it prints, sign in with the channel owner's account, pick the channel, and allow access to upload videos and to view the account. It asks for two scopes: `youtube.upload` to upload videos and set thumbnails, and `youtube.readonly` to check how YouTube's processing of each video went. Then put the `YOUTUBE_REFRESH_TOKEN=...` line it prints in `.env`.
-6. Optionally change `UPLOAD_TIMEZONE`, `UPLOAD_SLOTS` and `UPLOAD_MIN_LEAD_MINUTES` in `.env`.
+6. Optionally change the schedule and the YouTube fields in `[uploader]` of `settings.toml`.
 
 ## Run
 
@@ -89,7 +91,7 @@ To check the setup without uploading anything, from the `uploader` folder:
 docker compose --env-file ../.env run --rm --build uploader python upload_video.py --check
 ```
 
-It reads the upload schedule (`UPLOAD_TIMEZONE`, `UPLOAD_SLOTS`, `UPLOAD_MIN_LEAD_MINUTES`), connects to the DB, and signs in to YouTube: it gets a new access token with `YOUTUBE_REFRESH_TOKEN`, which uses none of the API quota, and makes sure the sign-in grants both `youtube.upload` and `youtube.readonly`. Then it prints `Ready:`. A problem ends it with the message and the [exit code](../common/README.md#exit-codes) a run would give, such as `YouTube sign-in failed` (see [Failures](#failures)). The orchestrator runs this check before each run.
+It reads its settings, connects to the DB, and signs in to YouTube: it gets a new access token with `YOUTUBE_REFRESH_TOKEN`, which uses none of the API quota, and makes sure the sign-in grants both `youtube.upload` and `youtube.readonly`. Then it prints `Ready:`. A problem ends it with the message and the [exit code](../common/README.md#exit-codes) a run would give, such as `YouTube sign-in failed` (see [Failures](#failures)). The orchestrator runs this check before each run.
 
 ## Tests
 

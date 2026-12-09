@@ -1,0 +1,14 @@
+# The one-time YouTube sign-in. It needs only the OAuth client in .env, and prints the refresh token the uploader uses
+# (see README.md).
+name: autohighlights-authorize
+
+services:
+  authorize:
+    build:
+      context: .
+      additional_contexts:
+        common: ../common
+    environment:
+      YOUTUBE_CLIENT_ID: ${YOUTUBE_CLIENT_ID:?YOUTUBE_CLIENT_ID is not set}
+      YOUTUBE_CLIENT_SECRET: ${YOUTUBE_CLIENT_SECRET:?YOUTUBE_CLIENT_SECRET is not set}
+    command: ["python", "authorize.py"]

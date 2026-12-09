@@ -18,6 +18,8 @@ from google.auth.exceptions import RefreshError
 from google.auth.transport.requests import AuthorizedSession, Request
 from google.oauth2.credentials import Credentials
 
+from autohighlights_common.settings import UploaderSettings
+
 # videos.insert and thumbnails.set need the upload scope, and videos.list the read-only one. Nothing else on the
 # channel can be changed.
 UPLOAD_SCOPE = "https://www.googleapis.com/auth/youtube.upload"
@@ -28,12 +30,9 @@ API_URL = "https://www.googleapis.com"
 
 VIDEO_CONTENT_TYPE = "video/mp4"
 THUMBNAIL_CONTENT_TYPE = "image/png"
-GAMING_CATEGORY_ID = "20"
-LANGUAGE = "es"
 
 # Connect and read timeouts. The read timeout also bounds each write of the video's bytes.
 TIMEOUT_SECONDS = (30, 300)
-MAX_RETRIES = 10
 RETRIABLE_STATUSES = {
     HTTPStatus.INTERNAL_SERVER_ERROR,
     HTTPStatus.BAD_GATEWAY,
@@ -131,22 +130,24 @@ def check_sign_in(session: AuthorizedSession) -> None:
         raise RefreshError(f"The sign-in lacks the scope {', '.join(missing)}")
 
 
-def video_resource(title: str, description: str, publish_at: datetime) -> dict:
-    """The video's metadata. It stays private until YouTube publishes it at `publish_at`."""
+def video_resource(title: str, description: str, publish_at: datetime, settings: UploaderSettings,
+                   language: str) -> dict:
+    """The video's metadata, in the channel's `language`. It stays private until YouTube publishes it at
+    `publish_at`."""
     return {
         "snippet": {
             "title": title,
             "description": description,
-            "categoryId": GAMING_CATEGORY_ID,
-            "defaultLanguage": LANGUAGE,
+            "categoryId": settings.category_id,
+            "defaultLanguage": language,
         },
         "status": {
             "privacyStatus": "private",
             "publishAt": publish_at.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
-            "selfDeclaredMadeForKids": False,
-            "containsSyntheticMedia": False,
-            "license": "youtube",
-            "embeddable": True,
+            "selfDeclaredMadeForKids": settings.made_for_kids,
+            "containsSyntheticMedia": settings.contains_synthetic_media,
+            "license": settings.license,
+            "embeddable": settings.embeddable,
         },
     }
 
@@ -156,11 +157,13 @@ class YouTube:
         self._session = session
         self._api_url = api_url
 
-    def start_upload(self, resource: dict, size: int) -> str:
-        """Open an upload session for a video of `size` bytes with this metadata, and return the session's URI."""
+    def start_upload(self, resource: dict, size: int, notify_subscribers: bool) -> str:
+        """Open an upload session for a video of `size` bytes with this metadata, and return the session's URI. YouTube
+        tells the channel's subscribers about the video when it goes public if `notify_subscribers`."""
         response = self._session.post(
             f"{self._api_url}/upload/youtube/v3/videos",
-            params={"uploadType": "resumable", "part": ",".join(resource), "notifySubscribers": "true"},
+            params={"uploadType": "resumable", "part": ",".join(resource),
+                    "notifySubscribers": "true" if notify_subscribers else "false"},
             json=resource,
             headers={
                 "Content-Type": "application/json; charset=UTF-8",
@@ -183,17 +186,18 @@ class YouTube:
         )
         return _upload_status(response)
 
-    def upload(self, session_uri: str, video: Path) -> str:
+    def upload(self, session_uri: str, video: Path, retries: int) -> str:
         """Send the video to the session from where YouTube says it stopped, and return the video's ID.
 
-        Server errors and dropped connections are retried with exponential backoff, resuming each time.
+        Server errors and dropped connections are retried up to `retries` times with exponential backoff, resuming
+        each time.
         """
         size = video.stat().st_size
         failure = ""
-        for retry in range(MAX_RETRIES + 1):
+        for retry in range(retries + 1):
             if retry:
                 wait = random.uniform(0, 2**retry)
-                print(f"Retrying: {failure} Retry {retry} of {MAX_RETRIES} in {wait:.0f} s.", flush=True)
+                print(f"Retrying: {failure} Retry {retry} of {retries} in {wait:.0f} s.", flush=True)
                 time.sleep(wait)
             try:
                 status = self.upload_status(session_uri, size)
@@ -209,7 +213,7 @@ class YouTube:
                 failure = str(error)
             except RETRIABLE_ERRORS as error:
                 failure = str(error)
-        raise UploadIncomplete(f"The upload did not finish after {MAX_RETRIES} retries. {failure}")
+        raise UploadIncomplete(f"The upload did not finish after {retries} retries. {failure}")
 
     def set_thumbnail(self, video_id: str, image: Path) -> None:
         response = self._session.post(

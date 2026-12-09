@@ -8,14 +8,15 @@
    - [x] set a custom amount of videos, so I start the orquestrator and put "I want 50 videos for today" (not in text obviously, as a param) and the orchestrator will run until the 50 videos are ready (`--videos 50`, or `run.video_count` in `settings.toml`; the matches in progress count, see [orchestrator/README.md](orchestrator/README.md#how-many-videos))
    - [x] Be aware that everything is ready to run, it will need to do a health check to DB and now if the .env values are there and working, everything before allowing the user to start a run, so that it only runs if everything is ready (each job checks itself with `--check` before every run, and `run_pipeline.py --check` only checks, see [orchestrator/README.md](orchestrator/README.md#ready-to-run))
    - [ ] All must be possible to set from the orquestrator, so it will need to first to an initial setup and ask for all the needed things to start working also everything that is customizable on the jobs must be done trought here (UI or some local page)
-      - Backend done: every value a job can change is in `settings.toml`, which the orchestrator checks before each run and passes to each job (see [orchestrator/README.md](orchestrator/README.md#settings)). The UI is still to do.
-      - [ ] customize how many videos a day and at what times (`[uploader]` slots, in `settings.toml` for now).
-      - [ ] see the initial bank of phrases and description and be able to customize it aswell (`[metadata]`, in `settings.toml` for now).
+      - Backend done: every value a job can change is in `settings.toml`, which the orchestrator checks before each run and passes to each job (see [orchestrator/README.md](orchestrator/README.md#settings)).
+      - First UI done: a local page edits every setting of `settings.toml`, shows where the run is and the matches per stage, and starts a run for N videos (see [orchestrator/README.md](orchestrator/README.md#ui)). Polish to come.
+      - [ ] customize how many videos a day and at what times (`[uploader]` slots, in the UI's settings).
+      - [ ] see the initial bank of phrases and description and be able to customize it aswell (`[metadata]`, in the UI's settings).
       - [x] change all the output paths (`[folders]`).
 
 IDEAS:
-- [ ] A monitoring page or some monitoring tool, where all the logs or a UI of what the full thing is doing.
-- [ ] be able to see the current amount of in progress matches (this will also be usefull if some of the steps can be done not in line one after the other but async or by batches).
+- [ ] A monitoring page or some monitoring tool, where all the logs or a UI of what the full thing is doing. (First version: the UI shows what the run is doing, without the logs yet.)
+- [ ] be able to see the current amount of in progress matches (this will also be usefull if some of the steps can be done not in line one after the other but async or by batches). (First version: the UI's matches per stage.)
 - [ ] have a render queue (as the renderer is the only thing that needs to run on focus and with OBS and the game open, in the future we could have the orquestrator on mode download only, it will only download a custom amount and leave ready to render, then at a specific time start only rendering and it renders everything, and then run the other steps until the upload), just so that the orquestrator can do other things while the PC is in use and use the not use time of the PC (off hours) to only render.
 
 JOBS:

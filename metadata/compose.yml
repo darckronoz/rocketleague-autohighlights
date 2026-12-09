@@ -18,9 +18,9 @@ services:
       THUMBNAILS_DIR: /data/thumbnails
       ASSETS_DIR: /data/assets
     volumes:
-      - ${RENDERS_HOST_DIR:-../data/renders}:/data/renders:ro
-      - ${THUMBNAILS_HOST_DIR:-../data/thumbnails}:/data/thumbnails
-      - ${ASSETS_HOST_DIR:-../data/assets}:/data/assets:ro
+      - ${RENDERS_HOST_DIR:?RENDERS_HOST_DIR is not set. The orchestrator sets it from settings.toml}:/data/renders:ro
+      - ${THUMBNAILS_HOST_DIR:?THUMBNAILS_HOST_DIR is not set. The orchestrator sets it from settings.toml}:/data/thumbnails
+      - ${ASSETS_HOST_DIR:?ASSETS_HOST_DIR is not set. The orchestrator sets it from settings.toml}:/data/assets:ro
 
 networks:
   default:

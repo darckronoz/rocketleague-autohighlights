@@ -16,10 +16,10 @@ services:
       EDITS_DIR: /data/edits
       THUMBNAILS_DIR: /data/thumbnails
     volumes:
-      - ${REPLAYS_HOST_DIR:-../data/replays}:/data/replays
-      - ${RENDERS_HOST_DIR:-../data/renders}:/data/renders
-      - ${EDITS_HOST_DIR:-../data/edits}:/data/edits
-      - ${THUMBNAILS_HOST_DIR:-../data/thumbnails}:/data/thumbnails
+      - ${REPLAYS_HOST_DIR:?REPLAYS_HOST_DIR is not set. The orchestrator sets it from settings.toml}:/data/replays
+      - ${RENDERS_HOST_DIR:?RENDERS_HOST_DIR is not set. The orchestrator sets it from settings.toml}:/data/renders
+      - ${EDITS_HOST_DIR:?EDITS_HOST_DIR is not set. The orchestrator sets it from settings.toml}:/data/edits
+      - ${THUMBNAILS_HOST_DIR:?THUMBNAILS_HOST_DIR is not set. The orchestrator sets it from settings.toml}:/data/thumbnails
 
 networks:
   default:

@@ -14,7 +14,7 @@ services:
       POSTGRES_DB: ${POSTGRES_DB:?POSTGRES_DB is not set}
       REPLAYS_DIR: /data/replays
     volumes:
-      - ${REPLAYS_HOST_DIR:-../data/replays}:/data/replays
+      - ${REPLAYS_HOST_DIR:?REPLAYS_HOST_DIR is not set. The orchestrator sets it from settings.toml}:/data/replays
 
 networks:
   default:

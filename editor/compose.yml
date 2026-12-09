@@ -16,8 +16,8 @@ services:
       RENDERS_DIR: /data/renders
       EDITS_DIR: /data/edits
     volumes:
-      - ${RENDERS_HOST_DIR:-../data/renders}:/data/renders:ro
-      - ${EDITS_HOST_DIR:-../data/edits}:/data/edits
+      - ${RENDERS_HOST_DIR:?RENDERS_HOST_DIR is not set. The orchestrator sets it from settings.toml}:/data/renders:ro
+      - ${EDITS_HOST_DIR:?EDITS_HOST_DIR is not set. The orchestrator sets it from settings.toml}:/data/edits
 
 networks:
   default:

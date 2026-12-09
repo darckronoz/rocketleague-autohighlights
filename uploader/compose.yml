@@ -20,8 +20,8 @@ services:
       EDITS_DIR: /data/edits
       THUMBNAILS_DIR: /data/thumbnails
     volumes:
-      - ${EDITS_HOST_DIR:-../data/edits}:/data/edits:ro
-      - ${THUMBNAILS_HOST_DIR:-../data/thumbnails}:/data/thumbnails:ro
+      - ${EDITS_HOST_DIR:?EDITS_HOST_DIR is not set. The orchestrator sets it from settings.toml}:/data/edits:ro
+      - ${THUMBNAILS_HOST_DIR:?THUMBNAILS_HOST_DIR is not set. The orchestrator sets it from settings.toml}:/data/thumbnails:ro
 
 networks:
   default:

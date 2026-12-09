@@ -1,20 +1,23 @@
-"""Register the most recent untracked ranked doubles pro replays from ballchasing.com as ready matches."""
+"""Register the most recent untracked pro replays of a playlist from ballchasing.com as ready matches."""
 
 from collections.abc import Iterable
 
 import requests
 
 from autohighlights_common.ballchasing import create_session, ping
-from autohighlights_common.jobs import JobExit, exit_job, exit_on_error, parse_count, parse_job_arguments, require_env
-from autohighlights_common.matches import MatchRepository
-
-from ballchasing import (
-    DAYS_BACK,
-    PLAYLIST,
-    download_url,
-    iter_recent_pro_replays,
-    pro_players,
+from autohighlights_common.jobs import (
+    ORCHESTRATOR_HINT,
+    JobExit,
+    exit_job,
+    exit_on_error,
+    parse_count,
+    parse_job_arguments,
+    require_env,
 )
+from autohighlights_common.matches import MatchRepository
+from autohighlights_common.settings import ScraperJobSettings
+
+from ballchasing import download_url, iter_recent_pro_replays, pro_players
 
 REPLAY_PAGE_URL = "https://ballchasing.com/replay"
 
@@ -22,7 +25,7 @@ REPLAY_PAGE_URL = "https://ballchasing.com/replay"
 def scrape_count() -> int:
     """How many new replays a run registers, from SCRAPE_COUNT."""
     try:
-        return parse_count("SCRAPE_COUNT", require_env("SCRAPE_COUNT"))
+        return parse_count("SCRAPE_COUNT", require_env("SCRAPE_COUNT", ORCHESTRATOR_HINT))
     except ValueError as error:
         exit_job(JobExit.SETUP, str(error))
 
@@ -64,6 +67,7 @@ def check_ready(session: requests.Session) -> None:
 
 def main() -> None:
     check = parse_job_arguments(__doc__).check
+    settings = ScraperJobSettings.from_env().scraper
     session = create_session(require_env("BALLCHASING_API_TOKEN"))
     if check:
         check_ready(session)
@@ -72,14 +76,16 @@ def main() -> None:
     repository = MatchRepository.from_env()
 
     with exit_on_error(), repository as matches:
-        registered = register_new_replays(iter_recent_pro_replays(session), matches, count)
+        replays = iter_recent_pro_replays(session, settings.playlist, settings.days_back)
+        registered = register_new_replays(replays, matches, count)
 
+    window = f"{settings.playlist} pro replays in the last {settings.days_back} days"
     if registered == count:
         print(f"Registered: {registered} new {'replay' if registered == 1 else 'replays'}.")
     elif registered:
-        print(f"Registered {registered} of {count}: no more new {PLAYLIST} pro replays in the last {DAYS_BACK} days.")
+        print(f"Registered {registered} of {count}: no more new {window}.")
     else:
-        print(f"No new {PLAYLIST} pro replays in the last {DAYS_BACK} days.")
+        print(f"No new {window}.")
 
 
 if __name__ == "__main__":

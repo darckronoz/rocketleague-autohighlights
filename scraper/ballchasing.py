@@ -1,4 +1,4 @@
-"""ballchasing.com API helpers to find recent ranked doubles replays with pro players."""
+"""ballchasing.com API helpers to find recent replays with pro players."""
 
 from collections.abc import Iterator
 from datetime import datetime, timedelta, timezone
@@ -8,18 +8,16 @@ import requests
 from autohighlights_common.ballchasing import API_BASE_URL, TIMEOUT_SECONDS
 from autohighlights_common.matches import ProPlayer
 
-PLAYLIST = "ranked-doubles"
-DAYS_BACK = 7
 PAGE_SIZE = 200
 TEAMS = ("blue", "orange")
 
 
-def iter_recent_pro_replays(session: requests.Session) -> Iterator[dict]:
-    """Yield the last DAYS_BACK days of PLAYLIST replays with a pro player, newest first."""
-    replay_date_after = datetime.now(timezone.utc) - timedelta(days=DAYS_BACK)
+def iter_recent_pro_replays(session: requests.Session, playlist: str, days_back: int) -> Iterator[dict]:
+    """Yield the last `days_back` days of `playlist` replays with a pro player, newest first."""
+    replay_date_after = datetime.now(timezone.utc) - timedelta(days=days_back)
     url: str | None = f"{API_BASE_URL}/replays"
     params: dict | None = {
-        "playlist": PLAYLIST,
+        "playlist": playlist,
         "pro": "true",
         "replay-date-after": replay_date_after.isoformat(timespec="seconds"),
         "sort-by": "replay-date",

@@ -70,7 +70,7 @@ To only check, without starting a run, from the `orchestrator` folder:
 .venv-win\Scripts\python run_pipeline.py --check
 ```
 
-It goes through the same steps as a run, up to the jobs' checks: it also starts the DB and applies pending migrations. Then it logs `Everything is ready to run.` and exits with code 0, or lists what is not ready, in the log and in a pop-up, and exits with code 1. It doesn't check while a run is in progress, which would find OBS recording: it says so and exits with code 1. Use it after setting up the PC or editing `settings.toml` or `.env`, and before leaving a scheduled run to itself.
+It goes through the same steps as a run, up to the jobs' checks: it also starts the DB and applies pending migrations. Then it logs `Everything is ready to run.` and exits with code 0, or lists what is not ready, in the log and in a pop-up, and exits with code 1. It doesn't check while a run is in progress, which would find OBS recording: it says so and exits with code 1. Use it after setting up the PC or editing `settings.toml` or `.env`, and before leaving a scheduled run to itself. The page's **Check** button runs it too (see [UI](#ui)).
 
 ### How many videos
 
@@ -285,7 +285,7 @@ The jobs are `scraper`, `downloader`, `renderer`, `editor`, `metadata`, `uploade
 
 ## UI
 
-A page on this PC to watch the orchestrator, edit `settings.toml` and start a run. With Docker Desktop running, from the `orchestrator` folder:
+A page on this PC to watch the orchestrator, check that everything is ready, edit `settings.toml` and start a run. With Docker Desktop running, from the `orchestrator` folder:
 
 ```powershell
 .venv-win\Scripts\python ui_server.py
@@ -295,11 +295,25 @@ Then open <http://127.0.0.1:8765>. `--port N` serves it on another port. It answ
 
 The page shows:
 
+- **Check**: whether everything was ready at the last check from the page, with the **Check** button.
 - **Run**: whether a run, a check (`--check`) or a job (`--job`) is in progress, wherever it was started: the page, a console or Task Scheduler. For one in progress: when it started, and the step it started last, such as `Rendering match 2 of 5: <id>`, with how long ago. For a run, also its batch, and the videos on YouTube so far of the videos asked for. When a pop-up waits for your answer, the page shows its question: answer it in the pop-up on the desktop. The page refreshes every 3 s.
 - **Matches**: how many matches wait for each stage, counted as the run counts them, how many YouTube is still processing, and how many are uploaded, cleaned, waiting for you and failed.
 - **Settings**: every setting of `settings.toml`, by section. A list, such as `metadata.title_phrases` or `uploader.slots`, takes one item per line.
 
 **Start** runs `run_pipeline.py --videos N`, with N the number in the box, which is `run.video_count` at first. It first checks the settings and `.env` as the run does, and lists what is wrong instead of starting. It is disabled while a run, check or job is in progress. Then the run goes as it does from a console: it makes sure everything is ready, its questions and its end pop-up show on the desktop, and it writes the day's log. It runs in the background, without a console window, so it opens no window that would take the focus from Rocket League, and it goes on when you stop the page or close its console. Opened again, the page shows it.
+
+**Check** runs `run_pipeline.py --check` (see [Ready to run](#ready-to-run)) in the background, as Start runs a run, and is disabled at the same times. Its pop-up still shows on the desktop when something is not ready. Then the indicator says:
+
+- **Not checked**: no check from the page ended since the page's server started.
+- **Checking**: the check is in progress.
+- **Ready**, in green, with when: the last check passed.
+- **Needs attention**, in orange, with each problem found:
+  - the last check found something not ready: the same `Not ready:` lines as its pop-up. Fix them, then check again.
+  - or, once a check passed, a run started from the page stopped, with why, or failed a match, with each one: check again to see what is wrong.
+
+The indicator lasts as long as the page's server runs: stopping it forgets it, and the page starts again at Not checked. Only checks and runs started from the page change it, and a run changes it only once a check passed, so before that a run that fails leaves it at Not checked. A run that goes well leaves it as it is. Start doesn't depend on it: a run makes sure everything is ready itself before it takes a match.
+
+The page learns how a check or run ended from the file it gives it with `--result FILE`, in the temporary folder: whether it got through it all, what its end pop-up says, and each match that failed. The page reads it at the end and removes it.
 
 Until the run takes the run lock, the page says it is starting: the run checks the settings, Docker and the DB. If it stops there, such as when Docker is not running, the page goes back to idle, and the pop-up at the end says why.
 

@@ -9,7 +9,7 @@
    - [x] Be aware that everything is ready to run, it will need to do a health check to DB and now if the .env values are there and working, everything before allowing the user to start a run, so that it only runs if everything is ready (each job checks itself with `--check` before every run, and `run_pipeline.py --check` only checks, see [orchestrator/README.md](orchestrator/README.md#ready-to-run))
    - [ ] All must be possible to set from the orquestrator, so it will need to first to an initial setup and ask for all the needed things to start working also everything that is customizable on the jobs must be done trought here (UI or some local page)
       - Backend done: every value a job can change is in `settings.toml`, which the orchestrator checks before each run and passes to each job (see [orchestrator/README.md](orchestrator/README.md#settings)).
-      - First UI done: a local page edits every setting of `settings.toml`, shows where the run is and the matches per stage, and starts a run for N videos (see [orchestrator/README.md](orchestrator/README.md#ui)). Polish to come.
+      - First UI done: a local page edits every setting of `settings.toml`, shows where the run is and the matches per stage, checks that everything is ready with an indicator for the session, and starts a run for N videos (see [orchestrator/README.md](orchestrator/README.md#ui)). Polish to come.
       - [ ] customize how many videos a day and at what times (`[uploader]` slots, in the UI's settings).
       - [ ] see the initial bank of phrases and description and be able to customize it aswell (`[metadata]`, in the UI's settings).
       - [x] change all the output paths (`[folders]`).

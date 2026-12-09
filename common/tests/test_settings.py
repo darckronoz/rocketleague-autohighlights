@@ -1,7 +1,6 @@
 import json
 import tomllib
 from datetime import time, timedelta
-from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
@@ -21,8 +20,9 @@ from autohighlights_common.settings import (
     check_placeholders,
     describe_errors,
 )
+from autohighlights_common.testing import EXAMPLE_FILE, example_settings
 
-EXAMPLE = tomllib.loads((Path(__file__).resolve().parents[2] / "settings.example.toml").read_text(encoding="utf-8"))
+EXAMPLE = tomllib.loads(EXAMPLE_FILE.read_text(encoding="utf-8"))
 
 
 def example(section: str) -> dict:
@@ -196,12 +196,12 @@ def test_the_uploader_settings_refuse_what_youtube_or_the_schedule_cannot_use(ch
     assert problems(UploaderSettings, example("uploader") | change) == [error]
 
 
-def test_a_job_reads_its_settings_back_from_the_json_the_orchestrator_passes(monkeypatch):
-    settings = EditorJobSettings(channel=ChannelSettings.model_validate(EXAMPLE["channel"]),
-                                 editor=EditorSettings.model_validate(EXAMPLE["editor"]))
-    monkeypatch.setenv("EDITOR_SETTINGS", settings.model_dump_json())
+@pytest.mark.parametrize("model", JOB_SETTINGS)
+def test_a_job_reads_its_settings_back_from_the_json_the_orchestrator_passes(monkeypatch, model):
+    settings = example_settings(model)
+    monkeypatch.setenv(model.ENV, settings.model_dump_json())
 
-    assert EditorJobSettings.from_env() == settings
+    assert model.from_env() == settings
 
 
 def test_a_job_exits_with_setup_when_its_settings_are_missing(monkeypatch, capsys):

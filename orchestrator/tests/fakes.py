@@ -50,6 +50,15 @@ class FakeMatches:
     def try_lock(self, name: str) -> bool:
         return not self.locked
 
+    def lock_held(self, name: str) -> bool:
+        return self.locked
+
+    def count_by_status(self) -> dict[MatchStatus, int]:
+        counts = {status: 0 for status in MatchStatus}
+        for row in self.rows.values():
+            counts[row.status] += 1
+        return counts
+
     def next_match(self, status: MatchStatus, without_title: bool = False) -> SimpleNamespace | None:
         waiting = self._waiting_in(status, without_title)
         return SimpleNamespace(id=waiting[0]) if waiting else None

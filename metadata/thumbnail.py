@@ -1,4 +1,4 @@
-"""Draw the thumbnail: the moment's frame from the render, zoomed on the action, with the SSL badge and the POV player's
+"""Draw the thumbnail: the moment's frame from the render, zoomed on the action, with the badge and the POV player's
 name drawn over it by the editor's thumbnail.html, in headless Chromium."""
 
 from pathlib import Path
@@ -8,8 +8,9 @@ from PIL import Image
 from playwright.sync_api import sync_playwright
 
 from autohighlights_common.media import MediaError, VideoInfo, run
+from autohighlights_common.settings import MetadataSettings
 
-from framing import CROP_HEIGHT, CROP_LEFT, CROP_WIDTH, THUMBNAIL_HEIGHT, THUMBNAIL_WIDTH
+from framing import Crop
 
 # The page is in the editor's overlays, with the pages it shares its look with. The image keeps the repo's layout.
 PAGE = Path(__file__).resolve().parent.parent / "editor" / "overlays" / "thumbnail.html"
@@ -18,16 +19,19 @@ DESIGN_WIDTH = 1920
 DESIGN_HEIGHT = 1080
 
 
-def extract_frame(render: Path, video: VideoInfo, seconds: float, crop_top: float, out: Path) -> None:
-    """Save the frame of `render` at `seconds` as a thumbnail-sized PNG: the part of it the thumbnail shows, whose
-    top is `crop_top` of the way down."""
-    width, height = round(CROP_WIDTH * video.width), round(CROP_HEIGHT * video.height)
-    left, top = round(CROP_LEFT * video.width), min(round(crop_top * video.height), video.height - height)
+def extract_frame(render: Path, video: VideoInfo, seconds: float, crop_top: float, settings: MetadataSettings,
+                  out: Path) -> None:
+    """Save the frame of `render` at `seconds` as a PNG of the thumbnail's size in `settings`: the part of it the
+    thumbnail shows, whose top is `crop_top` of the way down."""
+    crop = Crop(settings.zoom)
+    width, height = round(crop.size * video.width), round(crop.size * video.height)
+    left, top = round(crop.left * video.width), min(round(crop_top * video.height), video.height - height)
     run([
         "ffmpeg", "-nostdin", "-v", "error", "-y", "-ss", f"{seconds:.6f}", "-i", str(render), "-frames:v", "1",
         # The renders are BT.709 (OBS's default), so their colours are read with that matrix.
         "-vf", f"crop={width}:{height}:{left}:{top},"
-               f"scale={THUMBNAIL_WIDTH}:{THUMBNAIL_HEIGHT}:flags=lanczos:in_color_matrix=bt709:in_range=tv",
+               f"scale={settings.thumbnail_width}:{settings.thumbnail_height}:flags=lanczos:in_color_matrix=bt709:"
+               "in_range=tv",
         str(out),
     ])
     if not out.is_file():
@@ -45,15 +49,17 @@ def trimmed_badge(badge: Path) -> Image.Image:
     return image.crop(edges)
 
 
-def draw_thumbnail(frame: Path, badge: Path, name: str, out: Path) -> None:
-    """Draw thumbnail.html with `frame`, `badge` and `name` as a THUMBNAIL_WIDTH x THUMBNAIL_HEIGHT PNG at `out`."""
-    query = urlencode({"frame": frame.resolve().as_uri(), "badge": badge.resolve().as_uri(), "name": name})
+def draw_thumbnail(frame: Path, badge: Path, name: str, language: str, width: int, out: Path) -> None:
+    """Draw thumbnail.html in `language` with `frame`, `badge` and `name` as a PNG `width` pixels wide, and 16:9, at
+    `out`."""
+    query = urlencode({"frame": frame.resolve().as_uri(), "badge": badge.resolve().as_uri(), "name": name,
+                       "lang": language})
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch()
         try:
             page = browser.new_page(
                 viewport={"width": DESIGN_WIDTH, "height": DESIGN_HEIGHT},
-                device_scale_factor=THUMBNAIL_WIDTH / DESIGN_WIDTH,
+                device_scale_factor=width / DESIGN_WIDTH,
             )
             page.goto(f"{PAGE.as_uri()}?{query}")
             page.wait_for_function("document.documentElement.dataset.ready")

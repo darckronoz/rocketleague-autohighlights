@@ -15,15 +15,16 @@ from playwright.sync_api import Error as BrowserError
 from autohighlights_common.jobs import JobExit, exit_job, exit_on_error, parse_job_arguments, require_env
 from autohighlights_common.matches import Match, MatchFolder, MatchPlayer, MatchRepository, MatchStatus
 from autohighlights_common.media import MediaError, exit_unless_match_fault, probe
+from autohighlights_common.settings import MetadataJobSettings
 
 from errors import MetadataFailed
+from framing import Crop
 from moment import POV_SUFFIX, RENDER_AGAIN, Moment, pick_moment, read_pov_timeline
-from phrases import DESCRIPTION, choose_title, clean_name
+from phrases import choose_title, clean_name
 from thumbnail import draw_thumbnail, extract_frame, trimmed_badge
 
 VIDEO_SUFFIX = ".mp4"
 THUMBNAIL_SUFFIX = ".png"
-BADGE_NAME = "ssl.png"
 # Work files of a match go in <THUMBNAILS_DIR>/.partial/<ballchasing_id>/.
 PARTIAL_DIR_NAME = ".partial"
 
@@ -48,12 +49,12 @@ def exit_on_browser_error() -> Iterator[None]:
 
 def load_badge(path: Path) -> Image.Image:
     if not path.is_file():
-        exit_job(JobExit.SETUP, f"SSL badge not found: {path}. Put {BADGE_NAME} in ASSETS_HOST_DIR "
-                                "(see metadata/README.md).")
+        exit_job(JobExit.SETUP, f"Badge not found: {path}. Put {path.name} in folders.assets, or set metadata.badge to "
+                                "the badge's file name there, in settings.toml (see metadata/README.md).")
     try:
         return trimmed_badge(path)
     except ValueError as error:
-        exit_job(JobExit.SETUP, f"Invalid SSL badge: {error}")
+        exit_job(JobExit.SETUP, f"Invalid badge: {error}")
 
 
 def pov_name(players: Sequence[MatchPlayer]) -> str:
@@ -64,17 +65,18 @@ def pov_name(players: Sequence[MatchPlayer]) -> str:
 
 
 def create(match: Match, render: Path, badge: Image.Image, used_titles: Collection[str], work_dir: Path,
-           thumbnails_dir: Path) -> Metadata:
+           thumbnails_dir: Path, settings: MetadataJobSettings) -> Metadata:
+    metadata = settings.metadata
     name = pov_name(match.players)
     # Chosen first: a name no title fits fails the match before any thumbnail is saved.
-    title = choose_title(name, used_titles)
+    title = choose_title(name, used_titles, metadata.title_phrases, metadata.title_tag)
     video = probe(render)
     samples = read_pov_timeline(render.with_name(f"{match.ballchasing_id}{POV_SUFFIX}"), video.seconds)
-    moment = pick_moment(samples, video.seconds, video.width / video.height)
+    moment = pick_moment(samples, video.seconds, video.width / video.height, metadata.moment, Crop(metadata.zoom))
     frame, badge_file, partial = work_dir / "frame.png", work_dir / "badge.png", work_dir / "thumbnail.png"
-    extract_frame(render, video, moment.seconds, moment.crop_top, frame)
+    extract_frame(render, video, moment.seconds, moment.crop_top, metadata, frame)
     badge.save(badge_file)
-    draw_thumbnail(frame, badge_file, name, partial)
+    draw_thumbnail(frame, badge_file, name, settings.channel.language, metadata.thumbnail_width, partial)
     thumbnail = thumbnails_dir / f"{match.ballchasing_id}{THUMBNAIL_SUFFIX}"
     partial.replace(thumbnail)
     return Metadata(name, moment, thumbnail, title)
@@ -87,15 +89,16 @@ def describe(moment: Moment) -> str:
 
 def main() -> None:
     check = parse_job_arguments(__doc__).check
+    settings = MetadataJobSettings.from_env()
     renders_dir = Path(require_env("RENDERS_DIR"))
     thumbnails_dir = Path(require_env("THUMBNAILS_DIR"))
     assets_dir = Path(require_env("ASSETS_DIR"))
 
     with exit_on_error(), exit_on_browser_error():
-        badge = load_badge(assets_dir / BADGE_NAME)
+        badge = load_badge(assets_dir / settings.metadata.badge)
         if check:
             MatchRepository.check_connection()
-            print(f"Ready:     the DB accepts the settings, and {BADGE_NAME} is a valid SSL badge.")
+            print(f"Ready:     the DB accepts the settings, and {settings.metadata.badge} is a valid badge.")
             return
         with MatchRepository.from_env() as matches, matches.claim_next(MatchStatus.EDITED, without_title=True) as match:
             if match is None:
@@ -104,7 +107,7 @@ def main() -> None:
 
             render = renders_dir / f"{match.ballchasing_id}{VIDEO_SUFFIX}"
             if not render.is_file():
-                exit_job(JobExit.SETUP, f"Rendered video not found: {render}. Check RENDERS_HOST_DIR, "
+                exit_job(JobExit.SETUP, f"Rendered video not found: {render}. Check folders.renders in settings.toml, "
                                         f"or set match {match.id} back to 'downloaded' to render it again.")
             # Cleared first: a killed run leaves its work files, and the match is claimed again on the next run.
             work_dir = thumbnails_dir / PARTIAL_DIR_NAME / str(match.ballchasing_id)
@@ -113,7 +116,7 @@ def main() -> None:
 
             started = time.monotonic()
             try:
-                result = create(match, render, badge, matches.video_titles(), work_dir, thumbnails_dir)
+                result = create(match, render, badge, matches.video_titles(), work_dir, thumbnails_dir, settings)
             except (MetadataFailed, MediaError) as error:
                 if isinstance(error, MediaError):
                     exit_unless_match_fault(error)
@@ -122,7 +125,7 @@ def main() -> None:
             else:
                 failure = None
                 matches.add_files(match.id, MatchFolder.THUMBNAILS, [result.thumbnail.name])
-                matches.set_metadata(match.id, result.title, DESCRIPTION)
+                matches.set_metadata(match.id, result.title, settings.metadata.description)
             finally:
                 shutil.rmtree(work_dir, ignore_errors=True)
 

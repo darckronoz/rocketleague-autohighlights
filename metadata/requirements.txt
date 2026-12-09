@@ -1,2 +1,4 @@
 playwright==1.65.3
 pillow==13.0.0
+pydantic==2.14.4
+tzdata==2026.6

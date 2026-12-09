@@ -7,8 +7,10 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from autohighlights_common.settings import MomentRules
+
 from errors import MetadataFailed
-from framing import Extent, crop_top
+from framing import Crop, Extent, crop_top
 
 # The renderer saves the timeline next to the render as <ballchasing_id><POV_SUFFIX>.
 POV_SUFFIX = ".pov.csv"
@@ -25,23 +27,10 @@ RENDER_AGAIN = "Set the match back to 'ready' to download and render it again."
 # Rotations are in UnrealRot: 65536 per turn.
 RADIANS_PER_UNREAL_ROTATION = 2 * math.pi / 65536
 
-# Distances are in Unreal units, between the centres of the car and the ball.
+# In Unreal units.
 BALL_RADIUS = 93
 # Around the car's centre, a sphere that holds what the camera shows of it: about half a car's length.
 CAR_RADIUS = 60
-# A hit: the car comes this close to the ball.
-CONTACT_DISTANCE = 220
-# The moment comes at most this long before the hit.
-HIT_WINDOW_SECONDS = 0.5
-MIN_BALL_DISTANCE = 200
-MAX_BALL_DISTANCE = 900
-# In front of the car: at most this angle off the direction its nose points.
-MAX_FRONT_DEGREES = 40
-# In the air: off the ground and the walls, and this high. A car on the ground is about 17 high.
-MIN_AIR_HEIGHT = 300
-# On the thumbnail, the car covers at most a sliver of the ball: their centres are at least the ball's radius and this
-# share of the car's apart.
-MAX_CAR_OVER_BALL = 0.5
 
 
 @dataclass(frozen=True)
@@ -110,9 +99,9 @@ class Car:
     on_ground: bool
     on_wall: bool
 
-    @property
-    def airborne(self) -> bool:
-        return not self.on_ground and not self.on_wall and self.location.z >= MIN_AIR_HEIGHT
+    def airborne(self, min_height: float) -> bool:
+        """Off the ground and the walls, and at least `min_height` high."""
+        return not self.on_ground and not self.on_wall and self.location.z >= min_height
 
 
 @dataclass(frozen=True)
@@ -182,60 +171,64 @@ def numbers(values: Sequence[str]) -> list[float] | None:
     return [float(value) for value in values]
 
 
-def pick_moment(samples: Sequence[Sample], video_seconds: float, aspect: float) -> Moment:
-    """The moment for the thumbnail of a video `video_seconds` long whose width is `aspect` times its height.
+def pick_moment(samples: Sequence[Sample], video_seconds: float, aspect: float, rules: MomentRules,
+                crop: Crop) -> Moment:
+    """The moment for the thumbnail of a video `video_seconds` long whose width is `aspect` times its height, by
+    `rules`, which the thumbnail shows through `crop`.
 
     Among the moments that frame a hit, the POV player in the air with the car as high as it gets, then the ball
     nearest. If they never are in the air, the same on the ground or a wall.
     """
     framed = [
-        (sample, top) for sample, hit_at in zip(samples, next_hits(samples))
-        if 0 <= sample.seconds < video_seconds and hit_at - sample.seconds <= HIT_WINDOW_SECONDS
-        and (top := framing(sample, aspect)) is not None
+        (sample, top) for sample, hit_at in zip(samples, next_hits(samples, rules.contact_distance))
+        if 0 <= sample.seconds < video_seconds and hit_at - sample.seconds <= rules.hit_window_seconds
+        and (top := framing(sample, aspect, rules, crop)) is not None
     ]
-    aerial = [(sample, top) for sample, top in framed if sample.car.airborne]
+    aerial = [(sample, top) for sample, top in framed if sample.car.airborne(rules.min_air_height)]
     best = max(aerial or framed, key=lambda pair: (pair[0].car.location.z, -ball_distance(pair[0])), default=None)
     if best is None:
         raise MetadataFailed("The POV player never hits the ball with it in front of their car and in the thumbnail.")
     sample, top = best
-    return Moment(sample.seconds, sample.car.airborne, top)
+    return Moment(sample.seconds, sample.car.airborne(rules.min_air_height), top)
 
 
 def ball_distance(sample: Sample) -> float:
     return (sample.ball - sample.car.location).length()
 
 
-def next_hits(samples: Sequence[Sample]) -> list[float]:
-    """For each sample, the time of the first sample from it on where the car hits the ball, or infinity."""
+def next_hits(samples: Sequence[Sample], contact_distance: float) -> list[float]:
+    """For each sample, the time of the first sample from it on where the car comes within `contact_distance` of the
+    ball, or infinity."""
     hits, next_hit = [], math.inf
     for sample in reversed(samples):
-        if sample.car and sample.ball and ball_distance(sample) <= CONTACT_DISTANCE:
+        if sample.car and sample.ball and ball_distance(sample) <= contact_distance:
             next_hit = sample.seconds
         hits.append(next_hit)
     return hits[::-1]
 
 
-def framing(sample: Sample, aspect: float) -> float | None:
-    """If the ball is near and in front of the car, and the thumbnail can show both whole without the car hiding the
-    ball: where the thumbnail's top goes in the frame. Otherwise None."""
+def framing(sample: Sample, aspect: float, rules: MomentRules, crop: Crop) -> float | None:
+    """If the ball is near and in front of the car, and `crop` can show both whole without the car hiding the ball:
+    where its top goes in the frame. Otherwise None."""
     car, ball, camera = sample.car, sample.ball, sample.camera
     if car is None or ball is None or camera is None:
         return None
     to_ball = ball - car.location
     distance = to_ball.length()
-    if not MIN_BALL_DISTANCE <= distance <= MAX_BALL_DISTANCE:
+    if not rules.min_ball_distance <= distance <= rules.max_ball_distance:
         return None
-    if to_ball.dot(car.rotation.axes()[0]) < distance * math.cos(math.radians(MAX_FRONT_DEGREES)):
+    if to_ball.dot(car.rotation.axes()[0]) < distance * math.cos(math.radians(rules.max_front_degrees)):
         return None
     car_box, ball_box = camera.project(car.location, CAR_RADIUS, aspect), camera.project(ball, BALL_RADIUS, aspect)
-    if car_box is None or ball_box is None or covers(car_box, ball_box, aspect):
+    if car_box is None or ball_box is None or covers(car_box, ball_box, aspect, rules.max_car_over_ball):
         return None
-    return crop_top([car_box, ball_box])
+    return crop_top([car_box, ball_box], crop)
 
 
-def covers(car: Extent, ball: Extent, aspect: float) -> bool:
-    """Whether the car's box covers more than a sliver of the ball's. Measured in frame widths."""
+def covers(car: Extent, ball: Extent, aspect: float, max_car_over_ball: float) -> bool:
+    """Whether the car's box covers more than a sliver of the ball's: their centres are less than the ball's radius
+    and `max_car_over_ball` of the car's apart. Measured in frame widths."""
     car_radius, ball_radius = (car.right - car.left) / 2, (ball.right - ball.left) / 2
     across = (ball.left + ball.right - car.left - car.right) / 2
     down = (ball.top + ball.bottom - car.top - car.bottom) / 2 / aspect
-    return math.hypot(across, down) < ball_radius + MAX_CAR_OVER_BALL * car_radius
+    return math.hypot(across, down) < ball_radius + max_car_over_ball * car_radius

@@ -6,6 +6,7 @@ from autohighlights_common.jobs import (
     ORCHESTRATOR_HINT,
     TOKEN_HINT,
     JobExit,
+    counted,
     exit_job,
     exit_on_error,
     is_temporary_http_status,
@@ -113,3 +114,13 @@ def test_exit_on_error_treats_db_and_file_errors_as_setup(error, message, capsys
 def test_exit_on_error_lets_other_errors_through():
     with pytest.raises(KeyError), exit_on_error():
         raise KeyError("id")
+
+
+@pytest.mark.parametrize(("count", "noun", "plural", "text"), [
+    (1, "video", None, "1 video"),
+    (2, "video", None, "2 videos"),
+    (0, "match", "matches", "0 matches"),
+    (1, "match", "matches", "1 match"),
+])
+def test_counted_gives_the_noun_plural_unless_the_count_is_1(count, noun, plural, text):
+    assert counted(count, noun, plural) == text

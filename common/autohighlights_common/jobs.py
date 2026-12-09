@@ -112,3 +112,8 @@ def exit_on_error() -> Iterator[None]:
         exit_job(JobExit.SETUP, f"Database error: {error}")
     except OSError as error:  # after RequestException, which is an OSError
         exit_job(JobExit.SETUP, f"File error: {error}")
+
+
+def counted(count: int, noun: str, plural: str | None = None) -> str:
+    """The count and the noun, plural unless the count is 1: "1 video", "2 videos"."""
+    return f"{count} {noun if count == 1 else plural or noun + 's'}"

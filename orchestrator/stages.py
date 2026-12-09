@@ -16,7 +16,7 @@ from uuid import UUID
 
 import psycopg
 
-from autohighlights_common.jobs import JobExit
+from autohighlights_common.jobs import JobExit, counted
 from autohighlights_common.matches import MatchProgress, MatchRepository, MatchStatus
 
 import popups
@@ -153,11 +153,6 @@ def with_db[T](open_matches: OpenMatches, query: Callable[[MatchRepository], T])
             return query(matches)
     except (psycopg.Error, LookupError) as error:
         raise RunStopped(f"DB error: {error}") from error
-
-
-def counted(count: int, noun: str, plural: str | None = None) -> str:
-    """The count and the noun, plural unless the count is 1: "1 video", "2 videos"."""
-    return f"{count} {noun if count == 1 else plural or noun + 's'}"
 
 
 def matches_count(count: int) -> str:

@@ -20,7 +20,7 @@ import psycopg
 from dotenv import load_dotenv
 
 import popups
-from autohighlights_common.jobs import parse_count, use_published_db
+from autohighlights_common.jobs import counted, parse_count, use_published_db
 from autohighlights_common.matches import MatchRepository, MatchStatus
 
 from popups import Answer, Buttons
@@ -32,7 +32,6 @@ from stages import (
     StageResult,
     UPLOADS,
     check_processing,
-    counted,
     describe_wait,
     list_problems,
     log_summary,

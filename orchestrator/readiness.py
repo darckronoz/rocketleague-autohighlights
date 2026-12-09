@@ -3,7 +3,9 @@ of the services it uses. A job checks itself when run with --check, without taki
 
 from collections.abc import Sequence
 
-from stages import Run, counted, list_problems, run_job
+from autohighlights_common.jobs import counted
+
+from stages import Run, list_problems, run_job
 from steps import REPO_DIR, RunStopped, Step, job_step, renderer_step, start_step, stopped
 
 CHECK = "--check"

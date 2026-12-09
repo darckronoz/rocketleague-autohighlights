@@ -116,6 +116,10 @@ class RocketLeague:
         finally:
             connection.close()
 
+    def check_rcon(self) -> None:
+        """Connect to BakkesMod rcon and sign in, as every command does. Raises SetupError if it can't."""
+        self.send()
+
     def status(self) -> dict:
         status = read_status()
         if status is None:

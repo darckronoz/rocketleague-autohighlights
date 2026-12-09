@@ -6,7 +6,7 @@
    - [x] Initial clean-up stage: before a run starts, run the cleaner on the matches finished in earlier runs, so everything is clean before starting.
    - [x] Exception and error handling, in case of an error on any job this will need to be able to retry or continue with the next one if needed
    - [x] set a custom amount of videos, so I start the orquestrator and put "I want 50 videos for today" (not in text obviously, as a param) and the orchestrator will run until the 50 videos are ready (`--videos 50`, or `VIDEO_COUNT`; the matches in progress count, see [orchestrator/README.md](orchestrator/README.md#how-many-videos))
-   - [ ] Be aware that everything is ready to run, it will need to do a health check to DB and now if the .env values are there and working, everything before allowing the user to start a run, so that it only runs if everything is ready.
+   - [x] Be aware that everything is ready to run, it will need to do a health check to DB and now if the .env values are there and working, everything before allowing the user to start a run, so that it only runs if everything is ready (each job checks itself with `--check` before every run, and `run_pipeline.py --check` only checks, see [orchestrator/README.md](orchestrator/README.md#ready-to-run))
    - [ ] All must be possible to set from the orquestrator, so it will need to first to an initial setup and ask for all the needed things to start working also everything that is customizable on the jobs must be done trought here (UI or some local page)
       - [ ] customize how many videos a day and at what times.
       - [ ] see the initial bank of phrases and description and be able to customize it aswell.

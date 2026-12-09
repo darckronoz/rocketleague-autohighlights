@@ -45,23 +45,26 @@ def compose_step(name: str, description: str, job_folder: str, *args: str) -> St
     return Step(name, description, REPO_DIR / job_folder, ("docker", "compose", "--env-file", "../.env", *args))
 
 
-def job_step(job: str, description: str, **env: str) -> Step:
+def job_step(job: str, description: str, *command: str, **env: str) -> Step:
     """One run of a Docker job, whose folder and compose service are both named `job`. Its image is rebuilt first, so
-    it runs the current code. A failed build still prints its error. `env` sets variables for this run, over the
-    values the job's compose file reads from .env."""
+    it runs the current code. A failed build still prints its error. `command`, if given, runs instead of the image's
+    own, as in `python scrape_replays.py --check`. `env` sets variables for this run, over the values the job's
+    compose file reads from .env."""
     # The job's output is a pipe, so without PYTHONUNBUFFERED its prints would only arrive when it ends.
     variables = {"PYTHONUNBUFFERED": "1", **env}
     env_args = [arg for name, value in variables.items() for arg in ("-e", f"{name}={value}")]
-    return compose_step(job, description, job, "run", "--rm", "--build", "--quiet-build", "-T", *env_args, job)
+    return compose_step(job, description, job, "run", "--rm", "--build", "--quiet-build", "-T", *env_args, job,
+                        *command)
 
 
-def renderer_step(description: str) -> Step:
-    """One run of the renderer, with the Windows Python of its own virtual environment, as its README runs it."""
+def renderer_step(description: str, *args: str) -> Step:
+    """One run of the renderer, with the Windows Python of its own virtual environment, as its README runs it. `args`
+    are added to its command line."""
     folder = REPO_DIR / "renderer"
     python = folder / ".venv-win" / "Scripts" / "python.exe"
     # Its output is a pipe: -u sends each line as it is printed, and -X utf8 prints player names in any script instead
     # of failing on those that the console's code page lacks.
-    return Step("renderer", description, folder, (str(python), "-X", "utf8", "-u", "render_replay.py"))
+    return Step("renderer", description, folder, (str(python), "-X", "utf8", "-u", "render_replay.py", *args))
 
 
 def run_step(step: Step, log: logging.Logger) -> StepResult:

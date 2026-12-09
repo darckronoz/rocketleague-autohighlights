@@ -11,7 +11,7 @@ from pathlib import Path
 
 from playwright.sync_api import Error as BrowserError
 
-from autohighlights_common.jobs import JobExit, exit_job, exit_on_error, require_env
+from autohighlights_common.jobs import JobExit, exit_job, exit_on_error, parse_job_arguments, require_env
 from autohighlights_common.matches import Match, MatchFolder, MatchRepository, MatchStatus
 from autohighlights_common.media import MediaError, VideoInfo, exit_unless_match_fault, probe
 
@@ -69,10 +69,15 @@ def edit(match: Match, source: Path, boost: Path, edits_dir: Path, work_dir: Pat
 
 
 def main() -> None:
+    check = parse_job_arguments(__doc__).check
     renders_dir = Path(require_env("RENDERS_DIR"))
     edits_dir = Path(require_env("EDITS_DIR"))
 
     with exit_on_error(), exit_on_browser_error():
+        if check:
+            MatchRepository.check_connection()
+            print("Ready:    the DB accepts the settings.")
+            return
         with MatchRepository.from_env() as matches, matches.claim_next(MatchStatus.RENDERED) as match:
             if match is None:
                 print("No rendered matches to edit.")

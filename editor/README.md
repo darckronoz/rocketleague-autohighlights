@@ -58,6 +58,16 @@ The image installs ffmpeg, Playwright's headless Chromium (with the fonts it nee
 
 The [orchestrator](../orchestrator/README.md) runs it the same way, once per match of its batch.
 
+## Check
+
+To check the setup without editing anything, from the `editor` folder:
+
+```bash
+docker compose --env-file ../.env run --rm --build editor python edit_video.py --check
+```
+
+`--build` builds the image first, with ffmpeg and Chromium. The check then connects to the DB and prints `Ready:`. A problem ends it with the message and the [exit code](../common/README.md#exit-codes) a run would give. The orchestrator runs this check before each run.
+
 ## Overlays
 
 The pages are in `overlays/`: `intro.html`, `outro.html`, `hud.html`, and the shared `overlay.css` and `overlay.js`. They use Barlow Condensed (`overlays/fonts`, SIL Open Font License). `thumbnail.html` is here too, so the thumbnails share the videos' look, but the [metadata job](../metadata/README.md) draws it, not the editor.

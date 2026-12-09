@@ -1,18 +1,20 @@
 # Orchestrator
 
-Runs the whole pipeline, so you start one command instead of each job. You say how many videos you want on YouTube, and the run works in batches until they are there: each batch finishes the matches in progress, scrapes new replays to fill up, takes them through every job, from download to upload, and cleans the files of the uploaded and failed matches.
+Runs the whole pipeline, so you start one command instead of each job. It first makes sure everything is ready, software and settings. You say how many videos you want on YouTube, and the run works in batches until they are there: each batch finishes the matches in progress, scrapes new replays to fill up, takes them through every job, from download to upload, and cleans the files of the uploaded and failed matches.
 
 It runs on **Windows**, with Windows Python, because it also starts the [renderer](../renderer/README.md), which drives Rocket League and OBS on the same PC. It starts the Docker jobs with `docker compose`, from each job's folder, as their READMEs do.
 
 On each run it:
 
-1. Starts the DB if it is down (`docker compose up --detach --wait db` in `db/`), waits until it is healthy, and applies the pending migrations.
-2. Makes sure no other orchestrator run is in progress. If one is, it logs it and exits without running any job.
-3. Cleans up what earlier runs left, with the same two steps it runs after each batch (8 and 9): the uploader marks `uploaded` the earlier videos YouTube has finished processing, then the cleaner deletes their files. So the last batch's files are gone before the new batch is rendered.
-4. If earlier runs set matches aside until you fix what their render needs, asks you whether to put them back in line. See [When it needs you](#when-it-needs-you).
-5. Works out the next batch: as many matches as the videos still to make, up to `BATCH_SIZE` (default 5). It logs `Batch <n>: <made> of <N> videos on YouTube so far.` The matches in progress fill the batch first (see [How many videos](#how-many-videos)).
-6. If the matches in progress don't fill the batch, runs the [scraper](../scraper/README.md) and asks it for the rest (it sets `SCRAPE_COUNT` for that run). The scraper registers them as `ready`. If it registers fewer, ballchasing has no more new replays for now: the run asks it for no more, and finishes the matches it has. Once no match waits for any stage, the run ends with `Nothing waits for any stage.`
-7. Takes the batch through the stages. Each stage runs its job once per match, one match at a time, and moves to the next stage once it got through what the batch needs from it, or no match waits for it:
+1. Makes sure Docker is running (`docker version`).
+2. Starts the DB if it is down (`docker compose up --detach --wait db` in `db/`), waits until it is healthy, and applies the pending migrations.
+3. Makes sure no other orchestrator run is in progress. If one is, it logs it and exits without running any job.
+4. Makes sure each job is ready: it runs each job's own check of its settings and of what it uses, such as ballchasing, YouTube, Rocket League and OBS. If anything is not ready, the run doesn't start. See [Ready to run](#ready-to-run).
+5. Cleans up what earlier runs left, with the same two steps it runs after each batch (10 and 11): the uploader marks `uploaded` the earlier videos YouTube has finished processing, then the cleaner deletes their files. So the last batch's files are gone before the new batch is rendered.
+6. If earlier runs set matches aside until you fix what their render needs, asks you whether to put them back in line. See [When it needs you](#when-it-needs-you).
+7. Works out the next batch: as many matches as the videos still to make, up to `BATCH_SIZE` (default 5). It logs `Batch <n>: <made> of <N> videos on YouTube so far.` The matches in progress fill the batch first (see [How many videos](#how-many-videos)).
+8. If the matches in progress don't fill the batch, runs the [scraper](../scraper/README.md) and asks it for the rest (it sets `SCRAPE_COUNT` for that run). The scraper registers them as `ready`. If it registers fewer, ballchasing has no more new replays for now: the run asks it for no more, and finishes the matches it has. Once no match waits for any stage, the run ends with `Nothing waits for any stage.`
+9. Takes the batch through the stages. Each stage runs its job once per match, one match at a time, and moves to the next stage once it got through what the batch needs from it, or no match waits for it:
 
    | Stage | Job | Takes the oldest match that is |
    |---|---|---|
@@ -23,15 +25,47 @@ On each run it:
    | Upload | [uploader](../uploader/README.md) | `edited`, with a title, not uploaded yet |
 
    Each upload goes public at the next free slot in `UPLOAD_SLOTS` (see the uploader's README). Once YouTube takes no more uploads, the upload stage is skipped for the rest of the run.
-8. Runs the uploader once more if videos wait on YouTube's processing and none waits to be uploaded, so it has nothing to upload. It marks `uploaded` the videos YouTube has finished processing. This step is skipped while uploads are paused. A video of this run that YouTube could not process stops counting toward the videos, so a later batch makes another.
-9. Runs the [cleaner](../cleaner/README.md), which deletes the files of every `uploaded` match, and of every `failed` match. A failed match keeps its status and its error.
-10. Goes back to step 5 until the videos asked for are on YouTube. It starts no more batches once a batch set a match aside for you or paused uploads, and it stops if the renderer failed too many matches (see [How it follows the jobs](#how-it-follows-the-jobs)). Then it logs `Videos on YouTube: <made> of <N>.`
-11. Logs a summary: how many matches each stage got through in the whole run, each match that failed with its error, each match set aside for you with why, each warning, and why uploads were paused.
-12. If something needs you, shows it in a pop-up. See [When it needs you](#when-it-needs-you).
+10. Runs the uploader once more if videos wait on YouTube's processing and none waits to be uploaded, so it has nothing to upload. It marks `uploaded` the videos YouTube has finished processing. This step is skipped while uploads are paused. A video of this run that YouTube could not process stops counting toward the videos, so a later batch makes another.
+11. Runs the [cleaner](../cleaner/README.md), which deletes the files of every `uploaded` match, and of every `failed` match. A failed match keeps its status and its error.
+12. Goes back to step 7 until the videos asked for are on YouTube. It starts no more batches once a batch set a match aside for you or paused uploads, and it stops if the renderer failed too many matches (see [How it follows the jobs](#how-it-follows-the-jobs)). Then it logs `Videos on YouTube: <made> of <N>.`
+13. Logs a summary: how many matches each stage got through in the whole run, each match that failed with its error, each match set aside for you with why, each warning, and why uploads were paused.
+14. If something needs you, shows it in a pop-up. See [When it needs you](#when-it-needs-you).
 
 Each Docker job rebuilds its image before it runs, so it runs the current code.
 
 Each run goes through these steps and exits. To run it on a schedule, start it from Windows Task Scheduler, with `--videos N` as its argument, or `VIDEO_COUNT` in `.env`, and with **Run only when user is logged on** (see [When it needs you](#when-it-needs-you)).
+
+### Ready to run
+
+A run only starts once everything it needs is ready, so it doesn't find a problem hours in, such as a YouTube sign-in that no longer works after a batch of renders. Before it takes any match, it makes sure of:
+
+- its own settings: `--videos` or `VIDEO_COUNT`, and `BATCH_SIZE`. It lists each one that is invalid.
+- Docker: it is running.
+- the DB: it starts, and its migrations apply.
+- each job: the run starts it with `--check`, in the order of the pipeline. The job reads its settings, connects to the DB and reaches what it uses, as it does before it takes a match, then exits without taking one:
+
+  | Job | It also makes sure that |
+  |---|---|
+  | [scraper](../scraper/README.md#check), [downloader](../downloader/README.md#check) | ballchasing accepts `BALLCHASING_API_TOKEN` |
+  | [renderer](../renderer/README.md#check) | the renders folder has 20 GB free, BakkesMod rcon takes its password, Rocket League runs the version of the AutoHighlights plugin the renderer needs, and OBS is open, isn't recording, has the `autohighlights` profile with its output settings, and finds the game window. To check OBS, it switches OBS to that profile and scene collection, as a render does |
+  | [editor](../editor/README.md#check) | its image builds, with ffmpeg and Chromium |
+  | [metadata](../metadata/README.md#check) | `ssl.png` is a valid SSL badge |
+  | [uploader](../uploader/README.md#check) | the upload schedule is valid, and YouTube accepts the sign-in with both scopes the uploader needs. This uses none of the API quota |
+  | [cleaner](../cleaner/README.md#check) | the four data folders are there |
+
+  Every job's check runs, even once one fails. A check that fails with a temporary error, such as ballchasing not answering, runs again after 30 s, 1 min and 2 min, as a job does. Each job's check ends at the first problem it finds, as the job would.
+
+If anything is not ready, the run doesn't start: it takes no match, cleans nothing, and exits with code 1. The log has one `Not ready:` line per problem, with what the job printed, and the pop-up at the end lists them all. Fix them, then start the run again. So Rocket League with BakkesMod, and OBS, must be open when any run starts, a scheduled one too.
+
+The checks take about 15 s. Each job's check also rebuilds the job's image, so after a code change the first run takes longer here, and the job's own runs reuse that image.
+
+To only check, without starting a run, from the `orchestrator` folder:
+
+```powershell
+.venv-win\Scripts\python run_pipeline.py --check
+```
+
+It goes through the same steps as a run, up to the jobs' checks: it also starts the DB and applies pending migrations. Then it logs `Everything is ready to run.` and exits with code 0, or lists what is not ready, in the log and in a pop-up, and exits with code 1. It doesn't check while a run is in progress, which would find OBS recording: it says so and exits with code 1. Use it after setting up the PC or editing `.env`, and before leaving a scheduled run to itself.
 
 ### How many videos
 
@@ -114,24 +148,32 @@ Everything a run prints, its own lines and each job's output, goes to the consol
 
 ```
 2026-12-08 09:00:00 Run started.
+2026-12-08 09:00:00 Checking that Docker is running.
+2026-12-08 09:00:00 [docker] 29.5.3
 2026-12-08 09:00:00 Starting the DB.
 2026-12-08 09:00:01 [db]  Container autohighlights-db-db-1 Healthy
 2026-12-08 09:00:01 Applying the DB migrations.
-2026-12-08 09:00:03 Putting 8 videos on YouTube, in batches of up to 5.
-2026-12-08 09:00:03 Checking which uploaded videos YouTube finished processing.
-2026-12-08 09:00:09 [uploader] Uploaded: 6f0e2d4a-8b1c-4e7f-a3d5-9c2b7e1f4a60 (https://youtu.be/Xk3pQ9vR2aT): YouTube finished processing it.
+2026-12-08 09:00:02 Checking the scraper.
 ...
-2026-12-08 09:00:10 Cleaning the files of the uploaded and failed matches.
+2026-12-08 09:00:04 [scraper] Ready:    the DB and ballchasing accept the settings.
 ...
-2026-12-08 09:00:14 [cleaner] Cleaned:  5 uploaded matches, 31.20 GB freed
-2026-12-08 09:00:14 Batch 1: 0 of 8 videos on YouTube so far.
-2026-12-08 09:00:14 Scraping 3 new replays.
-2026-12-08 09:00:23 [scraper] Registered: 3 new replays.
-2026-12-08 09:00:23 Downloading match 1 of 3: 31a25a88-5ff3-40dd-bb59-504764eed4e3.
-2026-12-08 09:00:27 [downloader] Match:    31a25a88-5ff3-40dd-bb59-504764eed4e3
-2026-12-08 09:00:27 Downloaded: 31a25a88-5ff3-40dd-bb59-504764eed4e3.
+2026-12-08 09:00:16 [cleaner] Ready:    the DB accepts the settings, and the four data folders are there.
+2026-12-08 09:00:16 Everything is ready to run.
+2026-12-08 09:00:16 Putting 8 videos on YouTube, in batches of up to 5.
+2026-12-08 09:00:17 Checking which uploaded videos YouTube finished processing.
+2026-12-08 09:00:23 [uploader] Uploaded: 6f0e2d4a-8b1c-4e7f-a3d5-9c2b7e1f4a60 (https://youtu.be/Xk3pQ9vR2aT): YouTube finished processing it.
 ...
-2026-12-08 09:01:13 Rendering match 1 of 4: 0b7d3f61-2c9e-4a85-b4f0-7e1d6a2c9b38.
+2026-12-08 09:00:24 Cleaning the files of the uploaded and failed matches.
+...
+2026-12-08 09:00:28 [cleaner] Cleaned:  5 uploaded matches, 31.20 GB freed
+2026-12-08 09:00:28 Batch 1: 0 of 8 videos on YouTube so far.
+2026-12-08 09:00:28 Scraping 3 new replays.
+2026-12-08 09:00:37 [scraper] Registered: 3 new replays.
+2026-12-08 09:00:37 Downloading match 1 of 3: 31a25a88-5ff3-40dd-bb59-504764eed4e3.
+2026-12-08 09:00:41 [downloader] Match:    31a25a88-5ff3-40dd-bb59-504764eed4e3
+2026-12-08 09:00:41 Downloaded: 31a25a88-5ff3-40dd-bb59-504764eed4e3.
+...
+2026-12-08 09:01:27 Rendering match 1 of 4: 0b7d3f61-2c9e-4a85-b4f0-7e1d6a2c9b38.
 ...
 2026-12-08 11:20:30 Checking which uploaded videos YouTube finished processing.
 2026-12-08 11:20:36 [uploader] Waiting:  31a25a88-5ff3-40dd-bb59-504764eed4e3 (https://youtu.be/Lm7tV2cW8qE): YouTube is still processing it.
@@ -162,6 +204,7 @@ A run that gets through every step exits with code 0, even if some matches faile
 
 | What went wrong | What happens |
 |---|---|
+| A job's check fails before the run: a setting, a token, the YouTube sign-in, a file, Rocket League, BakkesMod or OBS | `Not ready: <job> exited with code <n>: <its last line>` for each job whose check failed, then `Run stopped: <n> checks failed. Fix what each says, then try again.` No match is taken and nothing is cleaned. See [Ready to run](#ready-to-run). |
 | A job sets its match to `failed` | `Failed: <match>: <error>`. The stage goes on with the next match, and a later batch makes another video in its place. |
 | The renderer fails 2 matches in a row, or 3 in the run | `The renderer stage ends here, and the run stops once the batch is done: the renderer failed 2 matches in a row. Something other than the matches may be at fault: see each one's error in the summary.` The batch's other stages and the clean-up still run, then `Run stopped: the renderer failed ...`. |
 | YouTube could not process a video the run uploaded, as the uploader finds at a later check | `Failed: <match>: YouTube reports the video as <status>. Another video takes its place.` A later batch makes another video. If YouTube fails it after the run, the next run doesn't make up for it. |
@@ -173,11 +216,12 @@ A run that gets through every step exits with code 0, even if some matches faile
 | The uploader's check, at the start of the run or after a batch, fails other than temporarily without changing any video: the YouTube sign-in is refused | `Run stopped: uploader exited with code <n>: <its last line>`. The steps after it don't run, the cleaner included. |
 | The scraper adds fewer replays than asked for: ballchasing has no more new ones | `The scraper added <n> of <m> new replays, so the run asks it for no more: <its last line>`. The run finishes the matches it has, then ends with `Nothing waits for any stage.` The pop-up at the end says how many videos it put on YouTube, with the scraper's last line. Exit code 0. |
 | The DB can't be read | `Run stopped: DB error: ...` |
-| `--videos`, `VIDEO_COUNT` or `BATCH_SIZE` is not a whole number of 1 or more | `Run stopped: Invalid --videos: ...`, `Invalid VIDEO_COUNT: ...` or `Invalid BATCH_SIZE: ...`, before any step runs. |
+| `--videos`, `VIDEO_COUNT` or `BATCH_SIZE` is not a whole number of 1 or more | `Run stopped: Invalid --videos: ...`, `Invalid VIDEO_COUNT: ...` or `Invalid BATCH_SIZE: ...`, with each one that is invalid, before any step runs. |
 | An unknown command-line argument, or `--videos` without a number | It prints the usage and the error, and exits with code 2 before running any step, without a log or a pop-up. |
-| Docker Desktop is not running | The DB step fails, with Docker's error in the log. Start Docker Desktop and run it again. |
-| `docker`, or the renderer's `.venv-win` Python, is missing | `Run stopped: could not run <command>: ...` |
-| Another orchestrator run is in progress | `Another orchestrator run is in progress, so this one leaves the jobs to it.` Exit code 0. |
+| Docker Desktop is not running | `Run stopped: Docker is not running. Start Docker Desktop, then try again. Docker says: <its error>`, before any other step. |
+| `docker` is missing | `Run stopped: could not run docker: ...` |
+| The renderer's `.venv-win` Python is missing | `Not ready: could not run <its path>: ...`, among the problems the checks found. |
+| Another orchestrator run is in progress | `Another orchestrator run is in progress, so this one leaves the jobs to it.` Exit code 0. With `--check`: `Check stopped: another orchestrator run is in progress. ...` Exit code 1. |
 | `POSTGRES_HOST_PORT` is not set | It exits with code 1 before running any step, with the message on the console. |
 | The log folder can't be created or written | It exits with code 1 before running any step. |
 | The pop-up at the end can't be shown | `Could not show what needs you in a pop-up: ...`. The run's exit code doesn't change. |
@@ -205,6 +249,7 @@ Once per PC:
    - The orchestrator doesn't read `SCRAPE_COUNT`: it asks the scraper for what each batch needs.
    - The orchestrator reads the DB at `127.0.0.1:${POSTGRES_HOST_PORT}`, like the renderer.
    - `LOGS_HOST_DIR` sets where the logs go: absolute, or relative to the `orchestrator` folder, like the other `*_HOST_DIR` folders.
+5. **Check it.** With Docker Desktop, OBS and Rocket League with BakkesMod open, run `run_pipeline.py --check` (see [Ready to run](#ready-to-run)). It says what is not ready yet.
 
 ## Run
 
@@ -217,6 +262,8 @@ Once per PC:
    ```
 
    Without `--videos`, it uses `VIDEO_COUNT`. A run with many videos can take many hours: each render lasts as long as its replay.
+
+   It first makes sure everything is ready, and doesn't start if something isn't (see [Ready to run](#ready-to-run)). Add `--check` to only check.
 
 **Leave the PC alone during the render stage.** The renderer brings Rocket League to the foreground for each replay. If the game loses focus, the render stops, and a pop-up asks you what to do (see [When it needs you](#when-it-needs-you)). The other stages don't need the game.
 

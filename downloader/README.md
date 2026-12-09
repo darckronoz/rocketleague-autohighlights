@@ -34,3 +34,13 @@ docker compose --env-file ../.env run --rm --build downloader
 The image installs the shared [`common`](../common/README.md) package.
 
 The [orchestrator](../orchestrator/README.md) runs it the same way, once per match of its batch.
+
+## Check
+
+To check the setup without downloading anything, from the `downloader` folder:
+
+```bash
+docker compose --env-file ../.env run --rm --build downloader python download_replay.py --check
+```
+
+It creates the replays folder if it is missing, connects to the DB and asks ballchasing whether it accepts `BALLCHASING_API_TOKEN`, then prints `Ready:`. A problem ends it with the message and the [exit code](../common/README.md#exit-codes) a run would give. The orchestrator runs this check before each run.

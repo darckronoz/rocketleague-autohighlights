@@ -6,8 +6,8 @@ from pathlib import Path
 
 import requests
 
-from autohighlights_common.ballchasing import TIMEOUT_SECONDS, create_session
-from autohighlights_common.jobs import exit_on_error, require_env
+from autohighlights_common.ballchasing import TIMEOUT_SECONDS, create_session, ping
+from autohighlights_common.jobs import exit_on_error, parse_job_arguments, require_env
 from autohighlights_common.matches import MatchFolder, MatchRepository, MatchStatus
 
 DOWNLOAD_CHUNK_BYTES = 64 * 1024
@@ -34,11 +34,17 @@ def download_file(session: requests.Session, url: str, dest: Path) -> None:
 
 
 def main() -> None:
+    check = parse_job_arguments(__doc__).check
     session = create_session(require_env("BALLCHASING_API_TOKEN"))
     replays_dir = Path(require_env("REPLAYS_DIR"))
 
     with exit_on_error():
         replays_dir.mkdir(parents=True, exist_ok=True)
+        if check:
+            MatchRepository.check_connection()
+            ping(session)
+            print("Ready:    the DB and ballchasing accept the settings.")
+            return
         with MatchRepository.from_env() as matches, matches.claim_next(MatchStatus.READY) as match:
             if match is None:
                 print("No ready matches to download.")

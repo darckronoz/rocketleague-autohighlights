@@ -1,7 +1,7 @@
-"""Run the pipeline until the videos asked for are on YouTube: start the DB and apply its migrations, clean the files
-of the uploaded and failed matches, and ask about the matches waiting for the user. Then, batch after batch, finish the
-matches in progress, scrape new replays to fill the batch, take it through each job, from download to upload, and clean
-again.
+"""Run the pipeline until the videos asked for are on YouTube: make sure Docker runs, start the DB and apply its
+migrations, and make sure every job is ready, which is all --check does. Then clean the files of the uploaded and failed
+matches, and ask about the matches waiting for the user. Then, batch after batch, finish the matches in progress, scrape
+new replays to fill the batch, take it through each job, from download to upload, and clean again.
 
 Runs with Windows Python on the PC that runs the jobs, so it can also start the renderer, which drives the game and OBS.
 """
@@ -11,7 +11,7 @@ import logging
 import os
 import sys
 import time
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from datetime import date, timedelta
 from pathlib import Path
@@ -23,6 +23,7 @@ from autohighlights_common.jobs import parse_count, resolve_host_dir, use_publis
 from autohighlights_common.matches import MatchRepository, MatchStatus
 
 from popups import ANSWER_TIMEOUT, Answer, Buttons
+from readiness import check_docker, check_ready
 from stages import (
     FailureLimit,
     Run,
@@ -85,6 +86,26 @@ def video_count(argument: str | None) -> int:
     if argument is not None:
         return parse_count("--videos", argument)
     return parse_count("VIDEO_COUNT", os.getenv("VIDEO_COUNT") or DEFAULT_VIDEO_COUNT)
+
+
+def run_settings(videos_argument: str | None) -> tuple[int, int]:
+    """How many videos the run is to put on YouTube, as `video_count` says, and how many matches each batch takes, from
+    BATCH_SIZE, else 5. Raises ValueError that says what is wrong with each one that is not a whole number of 1 or
+    more."""
+    wrong = []
+
+    def read(setting: Callable[[], int]) -> int:
+        try:
+            return setting()
+        except ValueError as error:
+            wrong.append(str(error))
+            return 0
+
+    videos = read(lambda: video_count(videos_argument))
+    batch_size = read(lambda: parse_count("BATCH_SIZE", os.getenv("BATCH_SIZE") or DEFAULT_BATCH_SIZE))
+    if wrong:
+        raise ValueError(" ".join(wrong))
+    return videos, batch_size
 
 
 def log_file(folder: Path, day: date) -> Path:
@@ -235,32 +256,46 @@ def run_batches(videos: int, batch_size: int, run: Run) -> None:
         run.notices.append(f"The run put {made} of {counted(videos, 'video')} on YouTube: {short_because}")
 
 
-def run_pipeline(run: Run, videos_argument: str | None) -> bool:
-    """Start the DB, then run the batches unless another run is in progress. `videos_argument` is the --videos
-    argument, if given. Returns whether the run got through it all. The run lock is released when it returns."""
+def mode(check_only: bool) -> str:
+    """What the log and the user call what the orchestrator does: a run, or a check with --check."""
+    return "check" if check_only else "run"
+
+
+def run_pipeline(run: Run, videos_argument: str | None, check_only: bool = False) -> bool:
+    """Check the settings, make sure Docker runs, start the DB, and unless another run is in progress, make sure every
+    job is ready, then run the batches. `videos_argument` is the --videos argument, if given. With `check_only`, it
+    stops once everything is checked. Returns whether it got through it all. The run lock is released when it
+    returns."""
+    name = mode(check_only)
     try:
-        videos = video_count(videos_argument)
-        batch_size = parse_count("BATCH_SIZE", os.getenv("BATCH_SIZE") or DEFAULT_BATCH_SIZE)
+        videos, batch_size = run_settings(videos_argument)
     except ValueError as error:
-        return run_stopped(run, str(error))
+        return run_stopped(run, str(error), name)
     try:
+        check_docker(run)
         run_steps(START, run.log, run.execute)
-        with MatchRepository.from_env() as matches:
+        with run.open_matches() as matches:
             if not matches.try_lock(RUN_LOCK):
+                if check_only:
+                    return run_stopped(run, "another orchestrator run is in progress. Checking now would get in its "
+                                            "way, such as by finding OBS recording.", name)
                 run.log.info("Another orchestrator run is in progress, so this one leaves the jobs to it.")
                 return True
-            run_batches(videos, batch_size, run)
+            check_ready(run)
+            if not check_only:
+                run_batches(videos, batch_size, run)
     except RunStopped as error:
-        return run_stopped(run, str(error))
+        return run_stopped(run, str(error), name)
     except psycopg.Error as error:
-        return run_stopped(run, f"DB error: {error}")
+        return run_stopped(run, f"DB error: {error}", name)
     return True
 
 
-def run_stopped(run: Run, reason: str) -> bool:
-    """Log why the run stopped, and put it first among what to tell the user. Returns False, as the run failed."""
-    run.log.error("Run stopped: %s", reason)
-    run.notices.insert(0, f"The run stopped: {reason}")
+def run_stopped(run: Run, reason: str, name: str = "run") -> bool:
+    """Log why the run, or the check with `name` "check", stopped, and put it first among what to tell the user.
+    Returns False, as it failed."""
+    run.log.error("%s stopped: %s", name.capitalize(), reason)
+    run.notices.insert(0, f"The {name} stopped: {reason}")
     return False
 
 
@@ -281,6 +316,10 @@ def parse_arguments() -> argparse.Namespace:
         help="how many videos to put on YouTube, counting the matches already in progress (default: VIDEO_COUNT in "
              f".env, or {DEFAULT_VIDEO_COUNT})",
     )
+    parser.add_argument(
+        "--check", action="store_true",
+        help="only make sure everything is ready to run: Docker, the DB, and each job's settings and services",
+    )
     return parser.parse_args()
 
 
@@ -297,20 +336,21 @@ def main() -> None:
     logs_dir = resolve_host_dir("LOGS_HOST_DIR", DEFAULT_LOGS_DIR, ORCHESTRATOR_DIR)
     today = date.today()
     started = time.monotonic()
+    name = mode(arguments.check).capitalize()
 
     try:
         with open_log(logs_dir, today) as log:
             run = Run(log)
-            log.info("Run started.")
+            log.info("%s started.", name)
             try:
-                succeeded = run_pipeline(run, arguments.videos)
+                succeeded = run_pipeline(run, arguments.videos, arguments.check)
             except KeyboardInterrupt:
                 log_summary(run)
-                log.error("Run interrupted.")
+                log.error("%s interrupted.", name)
                 sys.exit(INTERRUPTED_EXIT_CODE)
             log_summary(run)
             if succeeded:
-                log.info("Run finished in %s.", timedelta(seconds=round(time.monotonic() - started)))
+                log.info("%s finished in %s.", name, timedelta(seconds=round(time.monotonic() - started)))
             tell_notices(run, log_file(logs_dir, today))
     except OSError as error:
         sys.exit(f"Could not write the log in {logs_dir}: {error}")

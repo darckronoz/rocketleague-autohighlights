@@ -15,7 +15,14 @@ import websocket
 from dotenv import load_dotenv
 from obsws_python.error import OBSSDKError
 
-from autohighlights_common.jobs import JobExit, exit_job, exit_on_error, resolve_host_dir, use_published_db
+from autohighlights_common.jobs import (
+    JobExit,
+    exit_job,
+    exit_on_error,
+    parse_job_arguments,
+    resolve_host_dir,
+    use_published_db,
+)
 from autohighlights_common.matches import Match, MatchFolder, MatchPlayer, MatchRepository, MatchStatus, ProPlayer
 
 import game_window
@@ -137,6 +144,21 @@ def render(match: Match, replay_path: Path, renders_dir: Path) -> Render:
             cleanup(obs, rocket_league, renders_dir / PARTIAL_DIR_NAME)
 
 
+def check_ready(renders_dir: Path, partial_dir: Path) -> None:
+    """Make sure a render could start: enough free space, the DB, BakkesMod rcon, the AutoHighlights plugin's version
+    in Rocket League, and OBS ready to record the game, which switches OBS to the renderer's profile and scene as a
+    render does. Deletes no file and loads no replay."""
+    check_free_space(renders_dir)
+    MatchRepository.check_connection()
+    rocket_league = RocketLeague()
+    rocket_league.check_rcon()
+    rocket_league.ensure_plugin()
+    with ObsRecorder() as obs:
+        obs.prepare(partial_dir)
+    print("Ready:    the DB accepts the settings, the disk has room, and Rocket League with the AutoHighlights plugin "
+          "and OBS are ready to record.")
+
+
 def cleanup(obs: ObsRecorder, rocket_league: RocketLeague, partial_dir: Path) -> None:
     """Best effort: a failure here is reported but must not hide the error that ended the render."""
     steps = (
@@ -152,6 +174,7 @@ def cleanup(obs: ObsRecorder, rocket_league: RocketLeague, partial_dir: Path) ->
 
 
 def main() -> None:
+    check = parse_job_arguments(__doc__).check
     load_dotenv(ENV_FILE)
     use_published_db()
     replays_dir = resolve_host_dir("REPLAYS_HOST_DIR", DEFAULT_REPLAYS_DIR, RENDERER_DIR)
@@ -160,6 +183,9 @@ def main() -> None:
     with exit_on_error(), exit_on_setup_error():
         partial_dir = renders_dir / PARTIAL_DIR_NAME
         partial_dir.mkdir(parents=True, exist_ok=True)
+        if check:
+            check_ready(renders_dir, partial_dir)
+            return
         clear_folder(partial_dir)
         check_free_space(renders_dir)
 

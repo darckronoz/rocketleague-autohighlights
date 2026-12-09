@@ -5,7 +5,7 @@ from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from autohighlights_common.jobs import JobExit, exit_job, exit_on_error, require_env
+from autohighlights_common.jobs import JobExit, exit_job, exit_on_error, parse_job_arguments, require_env
 from autohighlights_common.matches import Match, MatchFile, MatchFolder, MatchRepository, MatchStatus
 
 FOLDER_ENV = {
@@ -124,8 +124,14 @@ def report(match: Match, cleanup: Cleanup, failed: bool) -> None:
 
 
 def main() -> None:
+    check = parse_job_arguments(__doc__).check
     folders = load_folders()
 
+    if check:
+        with exit_on_error():
+            MatchRepository.check_connection()
+        print("Ready:    the DB accepts the settings, and the four data folders are there.")
+        return
     with exit_on_error(), MatchRepository.from_env() as matches:
         # Taken before deleting anything: this run's deletions can empty a folder.
         empty = empty_folders(folders)

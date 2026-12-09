@@ -9,6 +9,7 @@ from uuid import uuid4
 from autohighlights_common.matches import MatchProgress, MatchStatus, WaitingMatch
 
 from popups import Answer, Buttons
+from readiness import CHECK
 from run_pipeline import STAGES
 from stages import Run
 from steps import Step, StepResult
@@ -23,12 +24,13 @@ def match(status: MatchStatus, **fields) -> MatchProgress:
 
 class FakeMatches:
     """The matches table, oldest first, with the queries the orchestrator reads. Calling it opens it, as
-    `MatchRepository.from_env` and `with` do."""
+    `MatchRepository.from_env` and `with` do. With `locked`, another run holds the run lock."""
 
-    def __init__(self, *matches: MatchProgress):
+    def __init__(self, *matches: MatchProgress, locked: bool = False):
         self.rows = dict(enumerate(matches, start=1))
         # The status each match waiting for the user goes back to.
         self.resume: dict[int, MatchStatus] = {}
+        self.locked = locked
 
     def __call__(self) -> "FakeMatches":
         return self
@@ -38,6 +40,9 @@ class FakeMatches:
 
     def __exit__(self, *exc_info) -> None:
         pass
+
+    def try_lock(self, name: str) -> bool:
+        return not self.locked
 
     def next_match(self, status: MatchStatus, without_title: bool = False) -> SimpleNamespace | None:
         waiting = self._waiting_in(status, without_title)
@@ -128,18 +133,25 @@ def exits(exit_code: int, last_line: str = "") -> Job:
 class FakeJobs:
     """A fake `run_step`. Each run of a job takes the next of its `queued` runs. Otherwise a stage's job succeeds, the
     scraper registers as many of the `new_replays` left on ballchasing as it is asked for, and any other job changes
-    nothing."""
+    nothing. A job's check, its run with --check, takes the next of its `checks`, and is ready once they run out."""
 
-    def __init__(self, matches: FakeMatches, new_replays: int = 0, **queued: list[Job]):
+    def __init__(self, matches: FakeMatches, new_replays: int = 0, checks: dict[str, list[Job]] | None = None,
+                 **queued: list[Job]):
         self.matches = matches
         self.new_replays = new_replays
+        self.checks = checks or {}
         self.queued = queued
+        # The name of each step run, followed by --check for a check.
         self.calls: list[str] = []
         # How many new replays each run of the scraper was asked for.
         self.scraped: list[int] = []
 
     def __call__(self, step: Step, log: logging.Logger) -> StepResult:
         log.info("%s.", step.description)
+        if step.command[-1] == CHECK:
+            self.calls.append(f"{step.name} {CHECK}")
+            checks = self.checks.get(step.name)
+            return (checks.pop(0) if checks else exits(0, "Ready:    the settings work."))(self.matches)
         self.calls.append(step.name)
         if step.name == "scraper":
             self.scraped.append(int(next(arg.removeprefix(SCRAPE_COUNT) for arg in step.command

@@ -6,14 +6,27 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 from zoneinfo import ZoneInfo
 
 import pytest
 import requests
+from google.auth.exceptions import RefreshError
 
 import youtube
-from youtube import UploadIncomplete, UploadSessionExpired, VideoState, YouTube, YouTubeError, video_resource
+from youtube import (
+    READONLY_SCOPE,
+    SCOPES,
+    UPLOAD_SCOPE,
+    UploadIncomplete,
+    UploadSessionExpired,
+    VideoState,
+    YouTube,
+    YouTubeError,
+    check_sign_in,
+    video_resource,
+)
 
 SESSION_PATH = "/upload/session"
 VIDEO_ID = "dQw4w9WgXcQ"
@@ -143,6 +156,49 @@ def sleeps(monkeypatch: pytest.MonkeyPatch) -> list[float]:
     waited = []
     monkeypatch.setattr(youtube.time, "sleep", waited.append)
     return waited
+
+
+class FakeCredentials:
+    """Gets a new access token on each refresh, with the scopes Google grants, or fails with `error`."""
+
+    def __init__(self, granted: list[str] | None = None, error: Exception | None = None):
+        self.granted = granted
+        self.error = error
+        self.granted_scopes: list[str] | None = None
+        self.refreshes = 0
+
+    def refresh(self, request) -> None:
+        self.refreshes += 1
+        if self.error:
+            raise self.error
+        self.granted_scopes = self.granted
+
+
+def signed_in(credentials: FakeCredentials) -> SimpleNamespace:
+    return SimpleNamespace(credentials=credentials)
+
+
+@pytest.mark.parametrize("granted", [list(SCOPES), None])
+def test_check_sign_in_gets_a_new_token_with_every_scope(granted):
+    credentials = FakeCredentials(granted)
+
+    check_sign_in(signed_in(credentials))
+
+    assert credentials.refreshes == 1
+
+
+def test_check_sign_in_raises_when_a_scope_was_not_granted():
+    with pytest.raises(RefreshError, match=READONLY_SCOPE):
+        check_sign_in(signed_in(FakeCredentials([UPLOAD_SCOPE])))
+
+
+def test_check_sign_in_raises_when_google_refuses_the_sign_in():
+    refused = RefreshError("invalid_grant: Token has been expired or revoked.")
+
+    with pytest.raises(RefreshError) as raised:
+        check_sign_in(signed_in(FakeCredentials(error=refused)))
+
+    assert raised.value is refused
 
 
 def test_video_resource_is_private_until_its_publish_time():

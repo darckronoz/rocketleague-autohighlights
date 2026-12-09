@@ -66,6 +66,15 @@ def test_job_step_sets_the_variables_given_for_this_run():
     )
 
 
+def test_job_step_runs_the_command_given_instead_of_the_image_one():
+    step = job_step("scraper", "Checking the scraper", "python", "scrape_replays.py", "--check")
+
+    assert step.command[4:] == (
+        "run", "--rm", "--build", "--quiet-build", "-T", "-e", "PYTHONUNBUFFERED=1", "scraper",
+        "python", "scrape_replays.py", "--check",
+    )
+
+
 def test_renderer_step_runs_the_renderer_with_its_windows_python_unbuffered_in_utf8():
     step = renderer_step("Rendering")
 
@@ -73,6 +82,10 @@ def test_renderer_step_runs_the_renderer_with_its_windows_python_unbuffered_in_u
     assert step.command == (
         str(REPO_DIR / "renderer" / ".venv-win" / "Scripts" / "python.exe"), "-X", "utf8", "-u", "render_replay.py",
     )
+
+
+def test_renderer_step_adds_the_arguments_given():
+    assert renderer_step("Checking the renderer", "--check").command[-2:] == ("render_replay.py", "--check")
 
 
 def test_run_steps_runs_every_step_in_order(log, caplog, tmp_path):

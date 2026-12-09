@@ -400,14 +400,15 @@ def parse_arguments(argv: Sequence[str] | None = None) -> argparse.Namespace:
     return arguments
 
 
-def stop_without_log(reason: str, name: str) -> NoReturn:
-    """Stop before the log is open, with `reason` on the console and in a pop-up, and exit code 1."""
+def stop_without_log(reason: str, name: str, pop_up: bool) -> NoReturn:
+    """Stop before the log is open, with `reason` on the console, and in a pop-up with `pop_up`, and exit code 1."""
     message = f"The {name} stopped: {reason}"
     print(message, file=sys.stderr)
-    try:
-        popups.tell(message)
-    except OSError as error:
-        print(f"Could not show it in a pop-up: {error}", file=sys.stderr)
+    if pop_up:
+        try:
+            popups.tell(message)
+        except OSError as error:
+            print(f"Could not show it in a pop-up: {error}", file=sys.stderr)
     sys.exit(1)
 
 
@@ -426,7 +427,8 @@ def main() -> None:
         raw_settings = read_settings_file()
         logs_dir = logs_folder(raw_settings)
     except SettingsError as error:
-        stop_without_log(str(error), name)
+        # --job is run by hand from a console, which shows what happened.
+        stop_without_log(str(error), name, pop_up=not arguments.job)
     today = date.today()
     started = time.monotonic()
     name = name.capitalize()
@@ -448,7 +450,6 @@ def main() -> None:
             log_summary(run)
             if succeeded:
                 log.info("%s finished in %s.", name, timedelta(seconds=round(time.monotonic() - started)))
-            # --job is run by hand from a console, which shows what happened.
             if not arguments.job:
                 tell_notices(run, log_file(logs_dir, today))
     except OSError as error:

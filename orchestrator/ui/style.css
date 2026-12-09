@@ -84,8 +84,37 @@ section {
   background: var(--starting);
 }
 
-.state[data-state="running"]::before {
+.state[data-state="running"]::before,
+.state[data-state="ready"]::before {
   background: var(--running);
+}
+
+.state[data-state="checking"]::before {
+  background: var(--accent);
+}
+
+.state[data-state="attention"] {
+  color: var(--attention);
+}
+
+.state[data-state="attention"]::before {
+  background: var(--attention);
+}
+
+.check-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.check-row .state {
+  margin: 0;
+}
+
+.found {
+  padding-left: 20px;
+  overflow-wrap: anywhere;
 }
 
 dl {

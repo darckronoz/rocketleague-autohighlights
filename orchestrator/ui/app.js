@@ -21,6 +21,10 @@ const PAST_STAGES = [
 
 const page = {
   connection: document.getElementById("connection"),
+  checkState: document.getElementById("check-state"),
+  checkStart: document.getElementById("check-start"),
+  checkFound: document.getElementById("check-found"),
+  checkProblems: document.getElementById("check-problems"),
   runState: document.getElementById("run-state"),
   runDetails: document.getElementById("run-details"),
   question: document.getElementById("question"),
@@ -96,6 +100,52 @@ function clockTime(when) {
   return new Date(when).toLocaleString();
 }
 
+// Start and Check: either starts something only while nothing is in progress.
+function disableStarts(disabled) {
+  page.start.disabled = disabled;
+  page.checkStart.disabled = disabled;
+}
+
+// Ask the server to start what `path` starts, and show the problems in `problems` if it refuses.
+async function launch(path, problems, body) {
+  disableStarts(true);
+  showList(problems, []);
+  try {
+    const answer = await api("POST", path, body);
+    if (answer.ok) {
+      showStatus(answer.data);
+      return;
+    }
+    showList(problems, problemsOf(answer));
+  } catch (error) {
+    showList(problems, [`Can't reach the page's server: ${error.message}`]);
+  }
+  disableStarts(runState !== "idle");
+}
+
+// --- Whether everything is ready ------------------------------------------------------------------------------------
+
+function describeCheck(check) {
+  const at = check.checked_at ? new Date(check.checked_at).toLocaleTimeString() : "";
+  if (check.state === "checking") return "Checking that everything is ready…";
+  if (check.state === "ready") return `Ready: everything passed the check at ${at}.`;
+  if (check.state === "attention" && check.cause === "check") {
+    return `Needs attention: the check at ${at} found what's below. Fix it, then run the check again.`;
+  }
+  if (check.state === "attention") {
+    return "Needs attention: the last run from this page had a problem. Run the check again to see what's wrong.";
+  }
+  return "Not checked since the page's server started.";
+}
+
+function showCheck(check) {
+  page.checkState.dataset.state = check.state;
+  page.checkState.textContent = describeCheck(check);
+  showList(page.checkFound, check.problems);
+}
+
+page.checkStart.addEventListener("click", () => launch("/api/checks", page.checkProblems));
+
 // --- Where the run is -------------------------------------------------------------------------------------------
 
 function describeState(status) {
@@ -127,7 +177,7 @@ function showRun(status) {
   showText(page.question, run && run.question
     ? `Waiting for your answer in a pop-up on the desktop:\n${run.question}` : "");
   showText(page.dbError, status.db_error);
-  page.start.disabled = status.state !== "idle";
+  disableStarts(status.state !== "idle");
   page.settingsRunning.hidden = status.state === "idle";
 }
 
@@ -148,6 +198,7 @@ function showMatches(matches) {
 }
 
 function showStatus(status) {
+  showCheck(status.check);
   showRun(status);
   showMatches(status.matches);
 }
@@ -159,29 +210,16 @@ async function poll() {
     showStatus(answer.data);
     showText(page.connection, "");
   } catch (error) {
-    page.start.disabled = true;
+    disableStarts(true);
     showText(page.connection, `Can't reach the page's server: ${error.message}. Is ui_server.py running?`);
   } finally {
     setTimeout(poll, POLL_MS);
   }
 }
 
-page.startForm.addEventListener("submit", async (event) => {
+page.startForm.addEventListener("submit", (event) => {
   event.preventDefault();
-  page.start.disabled = true;
-  showList(page.startProblems, []);
-  try {
-    const answer = await api("POST", "/api/runs", { videos: Number(page.videos.value) });
-    if (answer.ok) {
-      showStatus(answer.data);
-    } else {
-      showList(page.startProblems, problemsOf(answer));
-      page.start.disabled = runState !== "idle";
-    }
-  } catch (error) {
-    showList(page.startProblems, [`Can't reach the page's server: ${error.message}`]);
-    page.start.disabled = runState !== "idle";
-  }
+  launch("/api/runs", page.startProblems, { videos: Number(page.videos.value) });
 });
 
 // --- Settings ---------------------------------------------------------------------------------------------------

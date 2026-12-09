@@ -1,6 +1,6 @@
-"""The orchestrator's page, served on this PC only: where the run is, how many matches wait for each stage, every setting
-of settings.toml to edit, a button that starts a run, and one that checks that everything is ready, with the result of
-the checks for as long as the server runs.
+"""The orchestrator's page, served on this PC only: where the run is, how many matches wait for each stage, every
+setting of settings.toml to edit, a button that starts a run, and one that checks that everything is ready, with the
+result of the checks for as long as the server runs.
 
 Runs with the orchestrator's Windows Python, as a run does. A run or check it starts is run_pipeline.py with that same
 Python, in the background: it keeps going when this server stops.

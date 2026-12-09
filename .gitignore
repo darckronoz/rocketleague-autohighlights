@@ -9,3 +9,4 @@ data/
 renderer/plugin/build/
 .pytest_cache/
 *.egg-info/
+settings.toml

@@ -1,12 +1,25 @@
+import copy
+import json
 import re
-from datetime import date
+from datetime import date, timedelta
 
 import pytest
 
 from autohighlights_common.jobs import JobExit
 from autohighlights_common.matches import MatchStatus
 
-from fakes import NO_NEW_REPLAYS, FakeJobs, FakeMatches, FakeUser, exits, fake_run, match, succeeds, takes_next
+from fakes import (
+    EXAMPLE_SETTINGS,
+    NO_NEW_REPLAYS,
+    FakeJobs,
+    FakeMatches,
+    FakeUser,
+    exits,
+    fake_run,
+    match,
+    succeeds,
+    takes_next,
+)
 from popups import Answer, Buttons
 from readiness import CHECK
 from run_pipeline import (
@@ -18,12 +31,13 @@ from run_pipeline import (
     open_log,
     run_batches,
     run_pipeline,
+    run_settings,
     run_stopped,
     tell_notices,
-    video_count,
 )
+from settings import SettingsError
 from stages import Run
-from steps import RunStopped, StepResult
+from steps import REPO_DIR, RunStopped, StepResult
 
 DAY = date(2026, 12, 5)
 
@@ -328,61 +342,64 @@ def test_run_batches_stops_before_cleaning_when_the_first_youtube_check_fails(lo
     assert jobs.calls == ["uploader"]
 
 
-def test_video_count_takes_the_videos_argument_over_video_count(monkeypatch):
-    monkeypatch.setenv("VIDEO_COUNT", "3")
-
-    assert video_count("12") == 12
-
-
-def test_video_count_takes_video_count_without_the_argument(monkeypatch):
-    monkeypatch.setenv("VIDEO_COUNT", "3")
-
-    assert video_count(None) == 3
+def settings_with(**sections) -> dict:
+    """The example settings, as read from settings.toml, with the settings in `sections` changed."""
+    raw = copy.deepcopy(EXAMPLE_SETTINGS)
+    for section, changes in sections.items():
+        raw[section].update(changes)
+    return raw
 
 
-def test_video_count_defaults_to_5(monkeypatch):
-    monkeypatch.delenv("VIDEO_COUNT", raising=False)
+def test_run_settings_takes_the_videos_argument_over_the_video_count_setting():
+    settings, videos = run_settings(settings_with(run={"video_count": 3}), "12")
 
-    assert video_count(None) == 5
-
-
-@pytest.mark.parametrize(("argument", "setting", "error"), [
-    ("0", "3", "Invalid --videos: '0'. Use a whole number of 1 or more."),
-    ("ten", None, "Invalid --videos: 'ten'. Use a whole number of 1 or more."),
-    (None, "-1", "Invalid VIDEO_COUNT: '-1'. Use a whole number of 1 or more."),
-])
-def test_video_count_rejects_anything_but_a_whole_number_of_1_or_more(monkeypatch, argument, setting, error):
-    if setting is None:
-        monkeypatch.delenv("VIDEO_COUNT", raising=False)
-    else:
-        monkeypatch.setenv("VIDEO_COUNT", setting)
-
-    with pytest.raises(ValueError) as rejected:
-        video_count(argument)
-
-    assert str(rejected.value) == error
+    assert videos == 12
+    assert settings.run.video_count == 3
 
 
-def test_run_pipeline_stops_before_any_step_when_the_videos_asked_for_are_invalid(log):
+def test_run_settings_takes_the_video_count_setting_without_the_videos_argument():
+    assert run_settings(settings_with(run={"video_count": 3}), None)[1] == 3
+
+
+@pytest.mark.parametrize("argument", ["0", "ten", "-1"])
+def test_run_settings_refuses_videos_that_are_not_a_whole_number_of_1_or_more(argument):
+    with pytest.raises(SettingsError) as refused:
+        run_settings(EXAMPLE_SETTINGS, argument)
+
+    assert refused.value.problems == (f"--videos must be a whole number of 1 or more, not {argument!r}.",)
+
+
+def test_run_pipeline_stops_before_any_step_listing_every_invalid_setting(log, caplog):
+    raw = settings_with(run={"batch_size": 0}, editor={"crf": 60})
+    del raw["uploader"]["slots"]
     jobs = FakeJobs(FakeMatches())
     run = fake_run(log, jobs)
 
-    assert run_pipeline(run, "many") is False
+    assert run_pipeline(run, raw, "many") is False
 
     assert jobs.calls == []
-    assert run.notices == ["The run stopped: Invalid --videos: 'many'. Use a whole number of 1 or more."]
+    assert run.environ == {}
+    assert run.notices == [
+        "The run stopped: 4 settings are invalid. Fix each one, then try again.",
+        "Invalid setting: run.batch_size in settings.toml: Input should be greater than or equal to 1.",
+        "Invalid setting: editor.crf in settings.toml: Input should be less than or equal to 51.",
+        "Invalid setting: uploader.slots in settings.toml: missing. Copy it from settings.example.toml.",
+        "Invalid setting: --videos must be a whole number of 1 or more, not 'many'.",
+    ]
+    assert caplog.messages[-1] == "Run stopped: 4 settings are invalid. Fix each one, then try again."
 
 
-def test_run_pipeline_lists_every_invalid_setting(log, monkeypatch):
-    monkeypatch.setenv("BATCH_SIZE", "0")
+def test_run_pipeline_takes_the_run_settings_and_passes_the_jobs_theirs(log):
+    raw = settings_with(run={"batch_size": 2, "answer_timeout_minutes": 1}, editor={"crf": 18})
     jobs = FakeJobs(FakeMatches())
     run = fake_run(log, jobs)
 
-    assert run_pipeline(run, "many") is False
+    assert run_pipeline(run, raw, None, check_only=True) is True
 
-    assert jobs.calls == []
-    assert run.notices == ["The run stopped: Invalid --videos: 'many'. Use a whole number of 1 or more. "
-                           "Invalid BATCH_SIZE: '0'. Use a whole number of 1 or more."]
+    assert run.settings.batch_size == 2
+    assert run.settings.answer_timeout == timedelta(minutes=1)
+    assert json.loads(run.environ["EDITOR_SETTINGS"])["editor"]["crf"] == 18
+    assert run.environ["RENDERS_HOST_DIR"] == str(REPO_DIR / "data" / "renders")
 
 
 START_CALLS = ["docker", "db", "migrate"]
@@ -391,17 +408,11 @@ CHECKED = [f"{job} {CHECK}" for job in
 OBS_CLOSED = "Cannot connect to OBS on port 4455. Is OBS open?"
 
 
-@pytest.fixture
-def default_batch_size(monkeypatch):
-    monkeypatch.delenv("BATCH_SIZE", raising=False)
-
-
-@pytest.mark.usefixtures("default_batch_size")
 def test_run_pipeline_makes_sure_everything_is_ready_before_the_clean_up(log, caplog):
     jobs = FakeJobs(FakeMatches(), new_replays=1)
     run = fake_run(log, jobs)
 
-    assert run_pipeline(run, "1") is True
+    assert run_pipeline(run, EXAMPLE_SETTINGS, "1") is True
 
     assert jobs.calls[:len(START_CALLS) + len(CHECKED) + 2] == [*START_CALLS, *CHECKED, "cleaner", "scraper"]
     ready = caplog.messages.index("Everything is ready to run.")
@@ -409,12 +420,11 @@ def test_run_pipeline_makes_sure_everything_is_ready_before_the_clean_up(log, ca
     assert run.notices == []
 
 
-@pytest.mark.usefixtures("default_batch_size")
 def test_run_pipeline_does_not_start_the_run_until_every_check_passes(log, caplog):
     jobs = FakeJobs(FakeMatches(), new_replays=1, checks={"renderer": [exits(JobExit.NEEDS_USER, OBS_CLOSED)]})
     run = fake_run(log, jobs)
 
-    assert run_pipeline(run, "1") is False
+    assert run_pipeline(run, EXAMPLE_SETTINGS, "1") is False
 
     assert jobs.calls == [*START_CALLS, *CHECKED]
     assert run.notices == [
@@ -424,35 +434,32 @@ def test_run_pipeline_does_not_start_the_run_until_every_check_passes(log, caplo
     assert caplog.messages[-1] == "Run stopped: 1 check failed. Fix what it says, then try again."
 
 
-@pytest.mark.usefixtures("default_batch_size")
 def test_run_pipeline_checks_nothing_else_when_docker_is_not_running(log):
     jobs = FakeJobs(FakeMatches(), docker=[exits(1, "error during connect")])
     run = fake_run(log, jobs)
 
-    assert run_pipeline(run, "1") is False
+    assert run_pipeline(run, EXAMPLE_SETTINGS, "1") is False
 
     assert jobs.calls == ["docker"]
     assert run.notices == ["The run stopped: Docker is not running. Start Docker Desktop, then try again. Docker "
                            "says: error during connect"]
 
 
-@pytest.mark.usefixtures("default_batch_size")
 def test_run_pipeline_leaves_the_jobs_to_another_run_in_progress_without_checking_them(log, caplog):
     jobs = FakeJobs(FakeMatches(locked=True))
     run = fake_run(log, jobs)
 
-    assert run_pipeline(run, "1") is True
+    assert run_pipeline(run, EXAMPLE_SETTINGS, "1") is True
 
     assert jobs.calls == START_CALLS
     assert caplog.messages[-1] == "Another orchestrator run is in progress, so this one leaves the jobs to it."
 
 
-@pytest.mark.usefixtures("default_batch_size")
 def test_run_pipeline_check_only_makes_sure_everything_is_ready_and_runs_no_job(log, caplog):
     jobs = FakeJobs(FakeMatches(), new_replays=5)
     run = fake_run(log, jobs)
 
-    assert run_pipeline(run, None, check_only=True) is True
+    assert run_pipeline(run, EXAMPLE_SETTINGS, None, check_only=True) is True
 
     assert jobs.calls == [*START_CALLS, *CHECKED]
     assert run.results == []
@@ -460,12 +467,11 @@ def test_run_pipeline_check_only_makes_sure_everything_is_ready_and_runs_no_job(
     assert caplog.messages[-1] == "Everything is ready to run."
 
 
-@pytest.mark.usefixtures("default_batch_size")
 def test_run_pipeline_check_only_lists_what_is_not_ready(log, caplog):
     jobs = FakeJobs(FakeMatches(), checks={"renderer": [exits(JobExit.NEEDS_USER, OBS_CLOSED)]})
     run = fake_run(log, jobs)
 
-    assert run_pipeline(run, None, check_only=True) is False
+    assert run_pipeline(run, EXAMPLE_SETTINGS, None, check_only=True) is False
 
     assert run.notices == [
         "The check stopped: 1 check failed. Fix what it says, then try again.",
@@ -474,12 +480,11 @@ def test_run_pipeline_check_only_lists_what_is_not_ready(log, caplog):
     assert caplog.messages[-1] == "Check stopped: 1 check failed. Fix what it says, then try again."
 
 
-@pytest.mark.usefixtures("default_batch_size")
 def test_run_pipeline_check_only_does_not_check_while_another_run_is_in_progress(log):
     jobs = FakeJobs(FakeMatches(locked=True))
     run = fake_run(log, jobs)
 
-    assert run_pipeline(run, None, check_only=True) is False
+    assert run_pipeline(run, EXAMPLE_SETTINGS, None, check_only=True) is False
 
     assert jobs.calls == START_CALLS
     assert run.notices == ["The check stopped: another orchestrator run is in progress. Checking now would get in its "

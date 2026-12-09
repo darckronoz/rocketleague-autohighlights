@@ -75,7 +75,7 @@ def parse_count(name: str, value: str) -> int:
     except ValueError:
         count = 0
     if count < 1:
-        raise ValueError(f"Invalid {name}: {value!r}. Use a whole number of 1 or more.")
+        raise ValueError(f"{name} must be a whole number of 1 or more, not {value!r}.")
     return count
 
 

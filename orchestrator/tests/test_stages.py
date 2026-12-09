@@ -1,10 +1,12 @@
+from datetime import timedelta
+
 import psycopg
 import pytest
 
 from autohighlights_common.jobs import JobExit
 from autohighlights_common.matches import MatchStatus
 
-from fakes import STAGE_OF, FakeJobs, FakeMatches, FakeUser, exits, fake_run, match, succeeds, takes_next
+from fakes import SETTINGS, STAGE_OF, FakeJobs, FakeMatches, FakeUser, exits, fake_run, match, succeeds, takes_next
 from popups import Answer, Buttons
 from run_pipeline import PROCESSING_CHECK, scrape_step
 from stages import (
@@ -166,6 +168,18 @@ def test_run_stage_ends_the_render_stage_once_the_renderer_failed_3_matches_in_t
     assert run.halted == f"the renderer failed 3 matches in this run. {SEE_ERRORS}"
 
 
+def test_run_stage_ends_the_render_stage_at_the_failure_limits_the_run_settings_say(log):
+    matches = FakeMatches(*(match(MatchStatus.DOWNLOADED) for _ in range(5)))
+    renders = [RENDER_REJECTED, RENDER_REJECTED, succeeds("renderer"), RENDER_REJECTED]
+    limits = {"render_failures_in_a_row": 3, "render_failures_in_run": 3}
+    run = fake_run(log, FakeJobs(matches, renderer=renders), settings=SETTINGS.run.model_copy(update=limits))
+
+    run_stage(RENDER, 10, StageResult(RENDER), run)
+
+    assert matches.statuses()[-1] == MatchStatus.DOWNLOADED
+    assert run.halted == f"the renderer failed 3 matches in this run. {SEE_ERRORS}"
+
+
 def test_run_stage_counts_the_failures_in_a_row_across_its_calls_and_a_match_done_starts_them_over(log):
     matches = FakeMatches(*(match(MatchStatus.DOWNLOADED) for _ in range(4)))
     renders = [RENDER_REJECTED, succeeds("renderer"), RENDER_REJECTED, RENDER_REJECTED]
@@ -289,6 +303,29 @@ def test_run_stage_stops_the_run_once_the_retries_are_used_up(log):
     assert matches.statuses() == [MatchStatus.READY]
 
 
+def test_run_stage_waits_as_long_and_retries_as_often_as_the_run_settings_say(log):
+    matches = FakeMatches(match(MatchStatus.READY))
+    jobs = FakeJobs(matches, downloader=[exits(JobExit.TEMPORARY, "ballchasing API error: 503")] * 2)
+    waits = []
+    run = fake_run(log, jobs, waits, settings=SETTINGS.run.model_copy(update={"retry_waits_seconds": [5]}))
+
+    with pytest.raises(RunStopped, match=r"^downloader failed with a temporary error 2 times in a row: "):
+        run_stage(DOWNLOAD, 5, StageResult(DOWNLOAD), run)
+
+    assert waits == [5]
+
+
+def test_run_stage_stops_at_the_first_temporary_error_without_retry_waits(log):
+    jobs = FakeJobs(FakeMatches(match(MatchStatus.READY)), downloader=[exits(JobExit.TEMPORARY, "timed out")])
+    waits = []
+    run = fake_run(log, jobs, waits, settings=SETTINGS.run.model_copy(update={"retry_waits_seconds": []}))
+
+    with pytest.raises(RunStopped, match=r"^downloader failed with a temporary error 1 time in a row: timed out$"):
+        run_stage(DOWNLOAD, 5, StageResult(DOWNLOAD), run)
+
+    assert waits == []
+
+
 def test_run_stage_stops_the_run_with_the_jobs_last_line(log):
     matches = FakeMatches(match(MatchStatus.READY))
     jobs = FakeJobs(matches, downloader=[exits(JobExit.SETUP, "ballchasing API error: 401 Unauthorized")])
@@ -318,7 +355,19 @@ def test_run_stage_renders_the_match_again_when_the_user_fixed_what_the_renderer
     [(question, buttons)] = user.questions
     assert question.startswith(f"The renderer needs you for match {ballchasing_id}:\n\n{LOST_FOCUS}\n\n")
     assert buttons == Buttons.CANCEL_TRY_CONTINUE
+    assert user.timeouts == [timedelta(minutes=5)]
     assert f"Trying {ballchasing_id} again, as you chose." in caplog.messages
+
+
+def test_run_stage_waits_for_the_user_as_long_as_the_run_settings_say(log):
+    jobs = FakeJobs(FakeMatches(match(MatchStatus.DOWNLOADED)), renderer=[exits(JobExit.NEEDS_USER, LOST_FOCUS)])
+    user = FakeUser()
+    run = fake_run(log, jobs, user=user, settings=SETTINGS.run.model_copy(update={"answer_timeout_minutes": 2}))
+
+    run_stage(RENDER, 5, StageResult(RENDER), run)
+
+    assert user.timeouts == [timedelta(minutes=2)]
+    assert "Without an answer within 2 min, it works as Continue." in user.questions[0][0]
 
 
 def test_run_stage_asks_again_each_time_the_renderer_needs_the_user(log):

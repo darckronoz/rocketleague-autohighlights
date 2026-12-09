@@ -40,9 +40,9 @@ RunStep = Callable[[Step, logging.Logger], StepResult]
 
 
 def compose_step(name: str, description: str, job_folder: str, *args: str) -> Step:
-    """A `docker compose` command run from the job's folder with the repo's .env, as the jobs' READMEs run them, so
-    the `*_HOST_DIR` paths resolve the same way."""
-    return Step(name, description, REPO_DIR / job_folder, ("docker", "compose", "--env-file", "../.env", *args))
+    """A `docker compose` command run from the job's folder. Compose reads the values its compose.yml needs from the
+    orchestrator's environment, which holds the .env file's secrets and what the orchestrator passes the jobs."""
+    return Step(name, description, REPO_DIR / job_folder, ("docker", "compose", *args))
 
 
 def job_step(job: str, description: str, *command: str, **env: str) -> Step:

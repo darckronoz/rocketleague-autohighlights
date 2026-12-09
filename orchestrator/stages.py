@@ -7,8 +7,9 @@ orchestrator what to do.
 """
 
 import logging
+import os
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, MutableMapping
 from dataclasses import dataclass, field, replace
 from datetime import timedelta
 from uuid import UUID
@@ -19,12 +20,11 @@ from autohighlights_common.jobs import JobExit
 from autohighlights_common.matches import MatchProgress, MatchRepository, MatchStatus
 
 import popups
-from popups import ANSWER_TIMEOUT, Answer, Ask, Buttons, Tell
+from popups import Answer, Ask, Buttons, Tell
+from settings import RunSettings
 from steps import RunStep, RunStopped, Step, StepResult, run_step, start_step, stopped
 
 OpenMatches = Callable[[], MatchRepository]
-# The wait before each retry of a job that failed with a temporary error. Once they are used up, the run stops.
-RETRY_WAITS = (timedelta(seconds=30), timedelta(minutes=1), timedelta(minutes=2))
 
 
 @dataclass(frozen=True)
@@ -37,24 +37,17 @@ class Queue:
 
 
 @dataclass(frozen=True)
-class FailureLimit:
-    """How many matches a stage may fail in a run: `in_a_row`, one after the other, or `in_run` in all. Past that,
-    something other than the matches is likely at fault, such as the setup, even though the job failed each match."""
-
-    in_a_row: int
-    in_run: int
-
-
-@dataclass(frozen=True)
 class Stage:
     """A job that takes one match per run from its queue. Its step's description says what a run does, as in
-    "Rendering", and `done` what it did, as in "Rendered". With a `failure_limit`, the stage ends once it failed that
-    many matches, and the run stops once the batch is done."""
+    "Rendering", and `done` what it did, as in "Rendered". With `limit_failures`, the stage ends once it failed as many
+    matches as the run's settings allow, in a row or in the run, and the run stops once the batch is done: past that,
+    something other than the matches is likely at fault, such as the setup, even though the job failed each match.
+    Only the render stage has it, so the settings name the renderer."""
 
     step: Step
     done: str
     queue: Queue
-    failure_limit: FailureLimit | None = None
+    limit_failures: bool = False
 
 
 @dataclass(frozen=True)
@@ -93,8 +86,8 @@ class StageResult:
 
 @dataclass
 class Run:
-    """One run of the pipeline: what it runs the jobs, uses the DB, waits and reaches the user with, which the tests
-    replace with fakes, and what it found so far."""
+    """One run of the pipeline: what it runs the jobs, uses the DB, waits, reaches the user and passes the jobs their
+    settings with, which the tests replace with fakes, its settings, and what it found so far."""
 
     log: logging.Logger
     open_matches: OpenMatches = MatchRepository.from_env
@@ -102,6 +95,10 @@ class Run:
     sleep: Callable[[float], None] = time.sleep
     ask: Ask = popups.ask
     tell: Tell = popups.tell
+    # The steps inherit it, so the jobs read their settings from it.
+    environ: MutableMapping[str, str] = field(default_factory=lambda: os.environ)
+    # Set once settings.toml is checked, before any step runs.
+    settings: RunSettings = field(init=False)
     results: list[StageResult] = field(default_factory=list)
     # What the user needs to know once the run ends, for the pop-up at the end.
     notices: list[str] = field(default_factory=list)
@@ -174,13 +171,22 @@ def describe_wait(wait: timedelta) -> str:
 
 def wait_to_retry(retry: int, step: Step, result: StepResult, run: Run) -> None:
     """Wait before running `step` again for the `retry`th time, after it failed with a temporary error as `result`
-    says. Raises RunStopped once the retries are used up."""
-    if retry > len(RETRY_WAITS):
-        raise RunStopped(f"{step.name} failed with a temporary error {retry} times in a row{result.reason()}")
-    wait = RETRY_WAITS[retry - 1]
+    says. Raises RunStopped once the retries in the run's settings are used up."""
+    waits = run.settings.retry_waits
+    if retry > len(waits):
+        raise RunStopped(f"{step.name} failed with a temporary error {counted(retry, 'time')} in a row"
+                         f"{result.reason()}")
+    wait = waits[retry - 1]
     run.log.warning("Trying the %s again in %s (retry %d of %d): it failed with a temporary error%s", step.name,
-                    describe_wait(wait), retry, len(RETRY_WAITS), result.reason())
+                    describe_wait(wait), retry, len(waits), result.reason())
     run.sleep(wait.total_seconds())
+
+
+def list_problems(kind: str, problems: Iterable[str], run: Run) -> None:
+    """Log each problem as `kind: problem`, and add it to what to tell the user."""
+    for problem in problems:
+        run.log.warning("%s: %s", kind, problem)
+        run.notices.append(f"{kind}: {problem}")
 
 
 def run_job(step: Step, run: Run) -> StepResult:
@@ -228,7 +234,7 @@ def run_stage(stage: Stage, limit: int, result: StageResult, run: Run) -> None:
         if after != before:
             retry = 0
             _count(stage, match_id, before, after, result, run)
-            if halted := _too_many_failures(stage, result):
+            if halted := _too_many_failures(stage, result, run.settings):
                 run.halted = halted
                 run.log.warning("The %s stage ends here, and the run stops once the batch is done: %s",
                                 stage.step.name, halted)
@@ -254,6 +260,7 @@ def _user_fixed(stage: Stage, match_id: int, match: MatchProgress, outcome: Step
     Sets the match aside until they answer if they choose to go on without it, or don't answer in time. Raises
     RunStopped if they choose to stop the run."""
     job, reason = stage.step.name, outcome.last_line or "It printed no reason."
+    timeout = run.settings.answer_timeout
     run.log.warning("The %s needs you for match %s. Asking you what to do.", job, match.ballchasing_id)
     answer = run.ask(
         f"The {job} needs you for match {match.ballchasing_id}:\n\n{reason}\n\n"
@@ -262,8 +269,9 @@ def _user_fixed(stage: Stage, match_id: int, match: MatchProgress, outcome: Step
         "Continue: set this match aside, leave the other renders for the next run, and go on with the run. The next "
         "run asks you about this match.\n"
         "Cancel: stop the run.\n\n"
-        f"Without an answer within {describe_wait(ANSWER_TIMEOUT)}, it works as Continue.",
+        f"Without an answer within {describe_wait(timeout)}, it works as Continue.",
         Buttons.CANCEL_TRY_CONTINUE,
+        timeout,
     )
     if answer == Answer.TRY_AGAIN:
         run.log.info("Trying %s again, as you chose.", match.ballchasing_id)
@@ -273,7 +281,7 @@ def _user_fixed(stage: Stage, match_id: int, match: MatchProgress, outcome: Step
 
     with_db(run.open_matches, lambda matches: matches.wait_for_user(match_id, reason))
     result.waiting.append(MatchNote(match.ballchasing_id, job, reason))
-    why = "you chose" if answer == Answer.CONTINUE else f"nobody answered within {describe_wait(ANSWER_TIMEOUT)}"
+    why = "you chose" if answer == Answer.CONTINUE else f"nobody answered within {describe_wait(timeout)}"
     run.log.warning("Waiting for you: %s, as %s. The %s stage ends here: its other matches wait for the next run.",
                     match.ballchasing_id, why, job)
     run.notices.append(f"Match {match.ballchasing_id} waits for you: {reason} The next run asks you about it.")
@@ -304,14 +312,13 @@ def _count(stage: Stage, match_id: int, before: MatchProgress, after: MatchProgr
             run.notices.append(f"Warning for match {after.ballchasing_id}: {after.warning}")
 
 
-def _too_many_failures(stage: Stage, result: StageResult) -> str | None:
-    """Why the stage failed more matches than its failure limit allows, as `result` says, or None if it didn't."""
-    limit = stage.failure_limit
-    if limit is None:
+def _too_many_failures(stage: Stage, result: StageResult, settings: RunSettings) -> str | None:
+    """Why the stage failed as many matches as the run's settings allow, as `result` says, or None if it didn't."""
+    if not stage.limit_failures:
         return None
-    if result.failed_in_a_row >= limit.in_a_row:
+    if result.failed_in_a_row >= settings.render_failures_in_a_row:
         failed = f"{result.failed_in_a_row} matches in a row"
-    elif len(result.failed) >= limit.in_run:
+    elif len(result.failed) >= settings.render_failures_in_run:
         failed = f"{len(result.failed)} matches in this run"
     else:
         return None

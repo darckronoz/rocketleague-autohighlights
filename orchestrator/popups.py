@@ -13,8 +13,6 @@ from enum import IntEnum
 from pathlib import Path
 
 TITLE = "AutoHighlights"
-# How long a question waits for an answer. Without one, the run goes on, so a run nobody watches never gets stuck.
-ANSWER_TIMEOUT = timedelta(minutes=5)
 # Starts the box's process without a console window. The flag only exists on Windows: elsewhere, where the tests also
 # run, no flag is needed.
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -43,15 +41,16 @@ class Answer(IntEnum):
     CONTINUE = 11
 
 
-# Asks the user something and returns the answer, or None without one: `ask`, or a fake in the tests.
-Ask = Callable[[str, Buttons], Answer | None]
+# Asks the user something and returns the answer, or None without one in time: `ask`, or a fake in the tests.
+Ask = Callable[[str, Buttons, timedelta], Answer | None]
 # Tells the user something without waiting: `tell`, or a fake in the tests.
 Tell = Callable[[str], None]
 
 
-def ask(text: str, buttons: Buttons, timeout: timedelta = ANSWER_TIMEOUT) -> Answer | None:
+def ask(text: str, buttons: Buttons, timeout: timedelta) -> Answer | None:
     """Show `text` with `buttons` in front of every window, and return the button clicked. Returns None if nobody
-    answers within `timeout`, which closes the box, or if the box can't be shown."""
+    answers within `timeout`, which closes the box, so a run nobody watches never gets stuck, or if the box can't be
+    shown."""
     try:
         result = subprocess.run(
             _command(text, buttons | ICON_WARNING | TOPMOST | SET_FOREGROUND),

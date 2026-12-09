@@ -3,7 +3,7 @@ of the services it uses. A job checks itself when run with --check, without taki
 
 from collections.abc import Sequence
 
-from stages import Run, counted, run_job
+from stages import Run, counted, list_problems, run_job
 from steps import REPO_DIR, RunStopped, Step, job_step, renderer_step, start_step, stopped
 
 CHECK = "--check"
@@ -33,18 +33,16 @@ def check_ready(run: Run, checks: Sequence[Step] = CHECKS) -> None:
     """Run each job's check, every one of them even once one fails. A check that fails with a temporary error runs
     again after a wait, as a job does. Each problem found is logged and added to what to tell the user. Raises
     RunStopped if any check failed."""
-    problems = 0
+    problems = []
     for step in checks:
         try:
             result = run_job(step, run)
-            problem = str(stopped(step, result)) if result.exit_code != 0 else None
+            if result.exit_code != 0:
+                problems.append(str(stopped(step, result)))
         except RunStopped as error:
-            problem = str(error)
-        if problem:
-            problems += 1
-            run.log.warning("Not ready: %s", problem)
-            run.notices.append(f"Not ready: {problem}")
+            problems.append(str(error))
     if problems:
-        each = "it says" if problems == 1 else "each says"
-        raise RunStopped(f"{counted(problems, 'check')} failed. Fix what {each}, then try again.")
+        list_problems("Not ready", problems, run)
+        each = "it says" if len(problems) == 1 else "each says"
+        raise RunStopped(f"{counted(len(problems), 'check')} failed. Fix what {each}, then try again.")
     run.log.info("Everything is ready to run.")

@@ -8,24 +8,25 @@ Runs with Windows Python on the PC that runs the jobs, so it can also start the 
 
 import argparse
 import logging
-import os
 import sys
 import time
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from datetime import date, timedelta
 from pathlib import Path
+from typing import Any, NoReturn
 
 import psycopg
 from dotenv import load_dotenv
 
-from autohighlights_common.jobs import parse_count, resolve_host_dir, use_published_db
+import popups
+from autohighlights_common.jobs import parse_count, use_published_db
 from autohighlights_common.matches import MatchRepository, MatchStatus
 
-from popups import ANSWER_TIMEOUT, Answer, Buttons
+from popups import Answer, Buttons
 from readiness import check_docker, check_ready
+from settings import Settings, SettingsError, check_settings, job_environment, logs_folder, read_settings_file
 from stages import (
-    FailureLimit,
     Run,
     Stage,
     StageResult,
@@ -33,6 +34,7 @@ from stages import (
     check_processing,
     counted,
     describe_wait,
+    list_problems,
     log_summary,
     matches_count,
     recount_unprocessed,
@@ -43,11 +45,7 @@ from stages import (
 )
 from steps import REPO_DIR, RunStopped, Step, compose_step, job_step, renderer_step, run_steps
 
-ORCHESTRATOR_DIR = Path(__file__).resolve().parent
 ENV_FILE = REPO_DIR / ".env"
-DEFAULT_LOGS_DIR = "../data/logs"
-DEFAULT_VIDEO_COUNT = "5"
-DEFAULT_BATCH_SIZE = "5"
 LOG_FORMAT = "%(asctime)s %(message)s"
 LOG_DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
 INTERRUPTED_EXIT_CODE = 130
@@ -55,8 +53,6 @@ INTERRUPTED_EXIT_CODE = 130
 RUN_LOCK = "orchestrator"
 # The most matches waiting for the user that the question at the start of a run lists, so it fits on the screen.
 WAITING_LISTED = 10
-# The renderer failing this many matches points to the game, OBS or the renderer rather than to the matches.
-RENDER_FAILURES = FailureLimit(in_a_row=2, in_run=3)
 
 START = (
     compose_step("db", "Starting the DB", "db", "up", "--detach", "--wait", "db"),
@@ -65,7 +61,7 @@ START = (
 UPLOAD = Stage(job_step("uploader", "Uploading"), "Uploaded", UPLOADS)
 STAGES = (
     Stage(job_step("downloader", "Downloading"), "Downloaded", waiting_in(MatchStatus.READY)),
-    Stage(renderer_step("Rendering"), "Rendered", waiting_in(MatchStatus.DOWNLOADED), RENDER_FAILURES),
+    Stage(renderer_step("Rendering"), "Rendered", waiting_in(MatchStatus.DOWNLOADED), limit_failures=True),
     Stage(job_step("editor", "Editing"), "Edited", waiting_in(MatchStatus.RENDERED)),
     Stage(job_step("metadata", "Making the thumbnail and title for"), "Thumbnail and title made",
           waiting_in(MatchStatus.EDITED, without_title=True)),
@@ -80,32 +76,23 @@ def scrape_step(count: int) -> Step:
     return job_step("scraper", f"Scraping {counted(count, 'new replay')}", SCRAPE_COUNT=str(count))
 
 
-def video_count(argument: str | None) -> int:
-    """How many videos the run is to put on YouTube: the --videos argument if given, else VIDEO_COUNT, else 5. Raises
-    ValueError if it is not a whole number of 1 or more."""
-    if argument is not None:
-        return parse_count("--videos", argument)
-    return parse_count("VIDEO_COUNT", os.getenv("VIDEO_COUNT") or DEFAULT_VIDEO_COUNT)
-
-
-def run_settings(videos_argument: str | None) -> tuple[int, int]:
-    """How many videos the run is to put on YouTube, as `video_count` says, and how many matches each batch takes, from
-    BATCH_SIZE, else 5. Raises ValueError that says what is wrong with each one that is not a whole number of 1 or
-    more."""
-    wrong = []
-
-    def read(setting: Callable[[], int]) -> int:
+def run_settings(raw: Mapping[str, Any], videos_argument: str | None) -> tuple[Settings, int]:
+    """The settings as read from settings.toml, checked, and how many videos the run is to put on YouTube: the
+    --videos argument if given, else run.video_count. Raises SettingsError with every problem found in both."""
+    problems: list[str] = []
+    try:
+        settings = check_settings(raw)
+    except SettingsError as error:
+        problems.extend(error.problems)
+    videos = None
+    if videos_argument is not None:
         try:
-            return setting()
+            videos = parse_count("--videos", videos_argument)
         except ValueError as error:
-            wrong.append(str(error))
-            return 0
-
-    videos = read(lambda: video_count(videos_argument))
-    batch_size = read(lambda: parse_count("BATCH_SIZE", os.getenv("BATCH_SIZE") or DEFAULT_BATCH_SIZE))
-    if wrong:
-        raise ValueError(" ".join(wrong))
-    return videos, batch_size
+            problems.append(str(error))
+    if problems:
+        raise SettingsError(*problems)
+    return settings, videos or settings.run.video_count
 
 
 def log_file(folder: Path, day: date) -> Path:
@@ -152,12 +139,14 @@ def ask_about_waiting(run: Run) -> None:
     if len(waiting) > WAITING_LISTED:
         listed += f"\n...and {len(waiting) - WAITING_LISTED} more."
     waiting_count = matches_count(len(waiting))
+    timeout = run.settings.answer_timeout
     run.log.warning("Asking you whether to put the %s waiting for you back in line.", waiting_count)
     answer = run.ask(
         f"Earlier runs set {waiting_count} aside until you fix what is wrong:\n\n{listed}\n\n"
         "Fixed? Yes puts every match set aside back in line, ahead of newer matches. No leaves them waiting, and the "
-        f"next run asks again. Without an answer within {describe_wait(ANSWER_TIMEOUT)}, it works as No.",
+        f"next run asks again. Without an answer within {describe_wait(timeout)}, it works as No.",
         Buttons.YES_NO,
+        timeout,
     )
     if answer == Answer.YES:
         resumed = with_db(run.open_matches, lambda matches: matches.resume_waiting())
@@ -166,7 +155,7 @@ def ask_about_waiting(run: Run) -> None:
         run.log.info("Left the %s waiting for you, as you chose.", waiting_count)
     else:
         run.log.warning("Left the %s waiting for you: nobody answered within %s.", waiting_count,
-                        describe_wait(ANSWER_TIMEOUT))
+                        describe_wait(timeout))
         run.notices.append(f"{waiting_count} still waiting for you. The next run asks you again.")
 
 
@@ -261,16 +250,30 @@ def mode(check_only: bool) -> str:
     return "check" if check_only else "run"
 
 
-def run_pipeline(run: Run, videos_argument: str | None, check_only: bool = False) -> bool:
-    """Check the settings, make sure Docker runs, start the DB, and unless another run is in progress, make sure every
-    job is ready, then run the batches. `videos_argument` is the --videos argument, if given. With `check_only`, it
-    stops once everything is checked. Returns whether it got through it all. The run lock is released when it
-    returns."""
+def use_settings(run: Run, raw_settings: Mapping[str, Any], videos_argument: str | None) -> int:
+    """Check the settings as read from settings.toml, and the --videos argument if given. The run takes its own, and
+    passes the jobs theirs through the environment it runs them with. Returns how many videos the run is to put on
+    YouTube. Raises SettingsError with every problem found."""
+    settings, videos = run_settings(raw_settings, videos_argument)
+    run.settings = settings.run
+    run.environ.update(job_environment(settings))
+    return videos
+
+
+def run_pipeline(run: Run, raw_settings: Mapping[str, Any], videos_argument: str | None,
+                 check_only: bool = False) -> bool:
+    """Check the settings as read from settings.toml, make sure Docker runs, start the DB, and unless another run is in
+    progress, make sure every job is ready, then run the batches. `videos_argument` is the --videos argument, if given.
+    With `check_only`, it stops once everything is checked. Returns whether it got through it all. The run lock is
+    released when it returns."""
     name = mode(check_only)
     try:
-        videos, batch_size = run_settings(videos_argument)
-    except ValueError as error:
-        return run_stopped(run, str(error), name)
+        videos = use_settings(run, raw_settings, videos_argument)
+    except SettingsError as error:
+        list_problems("Invalid setting", error.problems, run)
+        one = len(error.problems) == 1
+        return run_stopped(run, f"{counted(len(error.problems), 'setting')} {'is' if one else 'are'} invalid. "
+                                f"Fix {'it' if one else 'each one'}, then try again.", name)
     try:
         check_docker(run)
         run_steps(START, run.log, run.execute)
@@ -283,7 +286,7 @@ def run_pipeline(run: Run, videos_argument: str | None, check_only: bool = False
                 return True
             check_ready(run)
             if not check_only:
-                run_batches(videos, batch_size, run)
+                run_batches(videos, run.settings.batch_size, run)
     except RunStopped as error:
         return run_stopped(run, str(error), name)
     except psycopg.Error as error:
@@ -313,8 +316,8 @@ def parse_arguments() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Run the pipeline until the videos asked for are on YouTube.")
     parser.add_argument(
         "--videos", metavar="N",
-        help="how many videos to put on YouTube, counting the matches already in progress (default: VIDEO_COUNT in "
-             f".env, or {DEFAULT_VIDEO_COUNT})",
+        help="how many videos to put on YouTube, counting the matches already in progress (default: run.video_count in "
+             "settings.toml)",
     )
     parser.add_argument(
         "--check", action="store_true",
@@ -323,27 +326,43 @@ def parse_arguments() -> argparse.Namespace:
     return parser.parse_args()
 
 
+def stop_without_log(reason: str, name: str) -> NoReturn:
+    """Stop before the log is open, with `reason` on the console and in a pop-up, and exit code 1."""
+    message = f"The {name} stopped: {reason}"
+    print(message, file=sys.stderr)
+    try:
+        popups.tell(message)
+    except OSError as error:
+        print(f"Could not show it in a pop-up: {error}", file=sys.stderr)
+    sys.exit(1)
+
+
 def main() -> None:
     arguments = parse_arguments()
     load_dotenv(ENV_FILE)
     # Player names are not all in the console's code page, such as when Task Scheduler redirects the output.
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    name = mode(arguments.check)
     try:
         use_published_db()
     except SystemExit:
         # It printed why. The orchestrator's own exit codes are 0, 1 and 130, not the jobs' JobExit codes.
         sys.exit(1)
-    logs_dir = resolve_host_dir("LOGS_HOST_DIR", DEFAULT_LOGS_DIR, ORCHESTRATOR_DIR)
+    try:
+        raw_settings = read_settings_file()
+        logs_dir = logs_folder(raw_settings)
+    except SettingsError as error:
+        stop_without_log(str(error), name)
     today = date.today()
     started = time.monotonic()
-    name = mode(arguments.check).capitalize()
+    name = name.capitalize()
 
     try:
         with open_log(logs_dir, today) as log:
             run = Run(log)
             log.info("%s started.", name)
             try:
-                succeeded = run_pipeline(run, arguments.videos, arguments.check)
+                succeeded = run_pipeline(run, raw_settings, arguments.videos, arguments.check)
             except KeyboardInterrupt:
                 log_summary(run)
                 log.error("%s interrupted.", name)

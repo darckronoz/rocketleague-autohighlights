@@ -7,8 +7,9 @@ Every setting is required: settings.toml lists them all, and settings.example.to
 
 import os
 import re
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
 from datetime import time, timedelta
+from types import MappingProxyType
 from typing import Annotated, ClassVar, Literal, Self
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -61,14 +62,19 @@ def check_16_by_9(width: int, height: int, what: str) -> None:
         raise ValueError(f"{what} {width}x{height} must be 16:9 with even sides, such as 1280x720 or 2560x1440")
 
 
+def error_details(error: ValidationError, messages: Mapping[str, str] = MappingProxyType({})) -> list[tuple[str, str]]:
+    """Each problem pydantic found, as where it is, such as `editor.crf`, or "" for the whole model, and what is
+    wrong. `messages` replaces pydantic's message for the error types it has, such as "missing"."""
+    return [
+        (".".join(str(part) for part in detail["loc"]),
+         messages.get(detail["type"]) or detail["msg"].removeprefix("Value error, "))
+        for detail in error.errors(include_url=False)
+    ]
+
+
 def describe_errors(error: ValidationError) -> list[str]:
     """Each problem pydantic found, as `where.it.is: what is wrong`."""
-    problems = []
-    for detail in error.errors(include_url=False):
-        message = detail["msg"].removeprefix("Value error, ")
-        where = ".".join(str(part) for part in detail["loc"])
-        problems.append(f"{where}: {message}" if where else message)
-    return problems
+    return [f"{where}: {message}" if where else message for where, message in error_details(error)]
 
 
 class Section(BaseModel):

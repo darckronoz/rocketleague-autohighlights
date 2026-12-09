@@ -6,6 +6,8 @@ It runs on **Windows**, with Windows Python, because it also starts the [rendere
 
 It is the only way to run the jobs: each job takes its settings from it, and refuses to run without them. Developers can run one job by itself through it (see [One job](#one-job)).
 
+A local page shows where a run is, lets you edit every setting, and starts a run (see [UI](#ui)).
+
 On each run it:
 
 1. Reads `settings.toml` and makes sure every setting is there and valid (see [Settings](#settings)).
@@ -68,7 +70,7 @@ To only check, without starting a run, from the `orchestrator` folder:
 .venv-win\Scripts\python run_pipeline.py --check
 ```
 
-It goes through the same steps as a run, up to the jobs' checks: it also starts the DB and applies pending migrations. Then it logs `Everything is ready to run.` and exits with code 0, or lists what is not ready, in the log and in a pop-up, and exits with code 1. It doesn't check while a run is in progress, which would find OBS recording: it says so and exits with code 1. Use it after setting up the PC or editing `settings.toml` or `.env`, and before leaving a scheduled run to itself.
+It goes through the same steps as a run, up to the jobs' checks: it also starts the DB and applies pending migrations. Then it logs `Everything is ready to run.` and exits with code 0, or lists what is not ready, in the log and in a pop-up, and exits with code 1. It doesn't check while a run is in progress, which would find OBS recording: it says so and exits with code 1. Use it after setting up the PC or editing `settings.toml` or `.env`, and before leaving a scheduled run to itself. The page's **Check** button runs it too (see [UI](#ui)).
 
 ### How many videos
 
@@ -199,6 +201,8 @@ Everything a run prints, its own lines and each job's output, goes to the consol
 
 `folders.logs` is `data/logs` at the repo root in the example, which is ignored by git. Log files are never deleted.
 
+While a run, check or job holds the run lock, `orchestrator-status.json` in the same folder says what it is doing, for the [UI](#ui). It writes the file once it takes the lock, rewrites it at each step, batch and question, and deletes it when it releases the lock. A run that was killed leaves the file behind: the UI ignores it, since nothing holds the lock, and the next run replaces it.
+
 Job images are built with `--quiet-build`. A build that fails still prints its error and the line of the `Dockerfile` that failed, but not that line's output. To see it, build the job's image with `docker compose build` in its folder.
 
 ## Failures
@@ -261,7 +265,7 @@ Once per PC:
    .venv-win\Scripts\python run_pipeline.py --videos 10
    ```
 
-   Without `--videos`, it uses `run.video_count`. A run with many videos can take many hours: each render lasts as long as its replay.
+   Without `--videos`, it uses `run.video_count`. A run with many videos can take many hours: each render lasts as long as its replay. You can also start it from the [UI](#ui).
 
    It first makes sure everything is ready, and doesn't start if something isn't (see [Ready to run](#ready-to-run)). Add `--check` to only check.
 
@@ -278,6 +282,44 @@ For developers: `--job <name>` runs one job once, with the settings of `settings
 ```
 
 The jobs are `scraper`, `downloader`, `renderer`, `editor`, `metadata`, `uploader` and `cleaner`. A job that takes a match takes the oldest one waiting for it, as in a run. The scraper needs `--count N`, how many new replays to register. `--videos` doesn't go with `--job`.
+
+## UI
+
+A page on this PC to watch the orchestrator, check that everything is ready, edit `settings.toml` and start a run. With Docker Desktop running, from the `orchestrator` folder:
+
+```powershell
+.venv-win\Scripts\python ui_server.py
+```
+
+Then open <http://127.0.0.1:8765>. `--port N` serves it on another port. It answers only on this PC, at `127.0.0.1`, and only to the names `127.0.0.1` and `localhost`, so a web page elsewhere can't reach it. Ctrl+C in its console stops it. After updating the code, install the requirements again (see [Setup](#setup)): the page needs FastAPI, uvicorn and tomlkit.
+
+The page shows:
+
+- **Check**: whether everything was ready at the last check from the page, with the **Check** button.
+- **Run**: whether a run, a check (`--check`) or a job (`--job`) is in progress, wherever it was started: the page, a console or Task Scheduler. For one in progress: when it started, and the step it started last, such as `Rendering match 2 of 5: <id>`, with how long ago. For a run, also its batch, and the videos on YouTube so far of the videos asked for. When a pop-up waits for your answer, the page shows its question: answer it in the pop-up on the desktop. The page refreshes every 3 s.
+- **Matches**: how many matches wait for each stage, counted as the run counts them, how many YouTube is still processing, and how many are uploaded, cleaned, waiting for you and failed.
+- **Settings**: every setting of `settings.toml`, by section. A list, such as `metadata.title_phrases` or `uploader.slots`, takes one item per line.
+
+**Start** runs `run_pipeline.py --videos N`, with N the number in the box, which is `run.video_count` at first. It first checks the settings and `.env` as the run does, and lists what is wrong instead of starting. It is disabled while a run, check or job is in progress. Then the run goes as it does from a console: it makes sure everything is ready, its questions and its end pop-up show on the desktop, and it writes the day's log. It runs in the background, without a console window, so it opens no window that would take the focus from Rocket League, and it goes on when you stop the page or close its console. Opened again, the page shows it.
+
+**Check** runs `run_pipeline.py --check` (see [Ready to run](#ready-to-run)) in the background, as Start runs a run, and is disabled at the same times. Its pop-up still shows on the desktop when something is not ready. Then the indicator says:
+
+- **Not checked**: no check from the page ended since the page's server started.
+- **Checking**: the check is in progress.
+- **Ready**, in green, with when: the last check passed.
+- **Needs attention**, in orange, with each problem found:
+  - the last check found something not ready: the same `Not ready:` lines as its pop-up. Fix them, then check again.
+  - or, once a check passed, a run started from the page stopped, with why, or failed a match, with each one: check again to see what is wrong.
+
+The indicator lasts as long as the page's server runs: stopping it forgets it, and the page starts again at Not checked. Only checks and runs started from the page change it, and a run changes it only once a check passed, so before that a run that fails leaves it at Not checked. A run that goes well leaves it as it is. Start doesn't depend on it: a run makes sure everything is ready itself before it takes a match.
+
+The page learns how a check or run ended from the file it gives it with `--result FILE`, in the temporary folder: whether it got through it all, what its end pop-up says, and each match that failed. The page reads it at the end and removes it.
+
+Until the run takes the run lock, the page says it is starting: the run checks the settings, Docker and the DB. If it stops there, such as when Docker is not running, the page goes back to idle, and the pop-up at the end says why.
+
+**Save** checks every setting as a run does, lists each problem, and writes nothing until each one is fixed. It rewrites only the settings you changed, so the comments and the layout of `settings.toml` stay. A run reads `settings.toml` when it starts, so a change saved during a run applies from the next run, as the page says. If `settings.toml` changed since the page loaded it, such as by hand, Save refuses to undo that change: **Reload**, then make your change again. Without `settings.toml`, the form shows the settings of `settings.example.toml`, and Save creates `settings.toml` from it, comments included. If `settings.toml` is not valid TOML, the page shows why and no form: fix it by hand, then reload.
+
+The page knows what is in progress from the DB, which tells whether something holds the run lock, and from the status file the holder writes (see [Logs](#logs)). If the DB can't be reached, the page says so, and shows only the run it started itself.
 
 ## Settings
 
@@ -300,7 +342,7 @@ Every value a job can change lives in `settings.toml` at the repo root, which gi
 
 ## Tests
 
-The tests run small Python commands, or fake jobs on an in-memory matches table, in place of the jobs, and answer the pop-ups' questions with fakes. So they need neither Docker, the game nor the DB, and show no pop-up. From the `orchestrator` folder:
+The tests run small Python commands, or fake jobs on an in-memory matches table, in place of the jobs, and answer the pop-ups' questions with fakes. The UI's tests call its server in-process, with a fake that starts no run. So they need neither Docker, the game nor the DB, and show no pop-up. From the `orchestrator` folder:
 
 ```powershell
 .venv-win\Scripts\pip install -r requirements-dev.txt

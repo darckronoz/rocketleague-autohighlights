@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AutoHighlights orchestrator</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <header>
+    <h1>AutoHighlights orchestrator</h1>
+    <p id="connection" class="error" hidden></p>
+  </header>
+
+  <main>
+    <section id="check" aria-labelledby="check-title">
+      <h2 id="check-title">Check</h2>
+      <div class="check-row">
+        <p id="check-state" class="state" data-state="unchecked">Loading…</p>
+        <button id="check-start" type="button" disabled>Check</button>
+      </div>
+      <ul id="check-found" class="found" hidden></ul>
+      <ul id="check-problems" class="problems" hidden></ul>
+    </section>
+
+    <section id="run" aria-labelledby="run-title">
+      <h2 id="run-title">Run</h2>
+      <p id="run-state" class="state" data-state="idle">Loading…</p>
+      <dl id="run-details" hidden></dl>
+      <p id="question" class="attention" hidden></p>
+      <p id="db-error" class="error" hidden></p>
+
+      <form id="start-form">
+        <label for="videos">Videos to put on YouTube</label>
+        <input id="videos" name="videos" type="number" min="1" step="1" required>
+        <button id="start" type="submit" disabled>Start</button>
+      </form>
+      <ul id="start-problems" class="problems" hidden></ul>
+    </section>
+
+    <section id="matches" aria-labelledby="matches-title">
+      <h2 id="matches-title">Matches</h2>
+      <table>
+        <thead>
+          <tr><th scope="col">Where</th><th scope="col">Matches</th></tr>
+        </thead>
+        <tbody id="match-counts"></tbody>
+      </table>
+    </section>
+
+    <section id="settings" aria-labelledby="settings-title">
+      <h2 id="settings-title">Settings</h2>
+      <p id="settings-new" class="note" hidden>settings.toml doesn't exist yet. Save creates it from settings.example.toml,
+        with these values.</p>
+      <p id="settings-running" class="note" hidden>A run, check or job is in progress: what you save applies from the
+        next run.</p>
+      <p id="settings-message" role="status" hidden></p>
+      <ul id="settings-problems" class="problems" hidden></ul>
+      <form id="settings-form" hidden>
+        <div id="settings-fields"></div>
+        <div class="actions">
+          <button id="save" type="submit">Save</button>
+          <button id="reload" type="button">Reload</button>
+        </div>
+      </form>
+    </section>
+  </main>
+</body>
+</html>

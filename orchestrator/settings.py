@@ -1,13 +1,19 @@
 """The pipeline's settings: settings.toml at the repo root, which a run checks as a whole before it starts, then
 passes to the jobs. The orchestrator is their only source: the jobs have no defaults of their own."""
 
+import hashlib
+import os
+import threading
 import tomllib
 from collections.abc import Iterable, Mapping
 from datetime import timedelta
 from pathlib import Path
 from typing import Annotated, Any
 
+import tomlkit
 from pydantic import Field, ValidationError
+from tomlkit.exceptions import InvalidStringError, ParseError
+from tomlkit.items import AbstractTable, Array, Item, String
 
 from autohighlights_common.settings import (
     JOB_SETTINGS,
@@ -39,6 +45,8 @@ MESSAGES = {
 JOB_FOLDERS = ("replays", "renders", "edits", "thumbnails", "assets")
 # The longest value Windows allows in one environment variable, in UTF-16 code units.
 MAX_VARIABLE_LENGTH = 32_767
+# Held while settings.toml is saved, so two saves at once can't each miss the other's change.
+SAVING = threading.Lock()
 
 Folder = Annotated[str, Field(min_length=1)]
 
@@ -49,6 +57,11 @@ class SettingsError(Exception):
     def __init__(self, *problems: str):
         super().__init__(" ".join(problems))
         self.problems = problems
+
+
+class SettingsChanged(Exception):
+    """settings.toml changed since its settings were read to be edited, such as by hand: saving them would undo that
+    change."""
 
 
 class RunSettings(Section):
@@ -122,16 +135,127 @@ def folder_path(folder: str) -> Path:
 
 def read_settings_file(path: Path = SETTINGS_FILE) -> dict[str, Any]:
     """The settings file as TOML, not checked yet. Raises SettingsError if it can't be read."""
+    return _parse(path, _read(path))
+
+
+def editable_settings(path: Path = SETTINGS_FILE, example: Path = EXAMPLE_FILE) -> tuple[dict[str, Any], str]:
+    """The settings file as TOML, not checked yet, to edit, and its version, which `save_settings` needs. Without the
+    file, the example's settings, and the version "", so saving creates it. Raises SettingsError if it can't be
+    read."""
+    if not path.exists():
+        return read_settings_file(example), ""
+    content = _read(path)
+    return _parse(path, content), _version(content)
+
+
+def settings_version(path: Path = SETTINGS_FILE) -> str:
+    """A fingerprint of the settings file as it is now, or "" if there is none. Raises SettingsError if it can't be
+    read."""
+    return _version(_read(path)) if path.exists() else ""
+
+
+def save_settings(values: Mapping[str, Any], version: str, path: Path = SETTINGS_FILE,
+                  example: Path = EXAMPLE_FILE) -> str:
+    """Check `values`, every setting, and write them to the settings file, which had `version` when they were read
+    from it. Only the settings that changed are rewritten, so its comments and layout stay. Without the file, it is
+    created from the example, with its comments. Returns the file's new version.
+
+    Raises SettingsError with every problem found in `values`, or if the file can't be read or written, and
+    SettingsChanged if the file changed since `version`."""
+    settings = check_settings(values)
+    with SAVING:
+        if settings_version(path) != version:
+            raise SettingsChanged(f"{path.name} changed since you loaded it, such as by hand. Reload it, then make "
+                                  "your change again.")
+        source = path if path.exists() else example
+        current = _read(source)
+        read = _parse(source, current)
+        try:
+            document = tomlkit.parse(current.decode("utf-8"))
+        except ParseError as error:
+            raise SettingsError(f"{source.name} is not valid TOML: {error}.") from None
+        _sync(document, settings.model_dump(), read)
+        content = document.as_string().encode("utf-8")
+        if check_settings(_parse(path, content)) != settings:
+            raise RuntimeError(f"The settings written to {path.name} would not read back as saved.")
+        _write(path, content)
+    return _version(content)
+
+
+def _read(path: Path) -> bytes:
     try:
-        with path.open("rb") as file:
-            return tomllib.load(file)
+        return path.read_bytes()
     except FileNotFoundError:
         raise SettingsError(f"{path.name} not found in {path.parent}. Copy {EXAMPLE_FILE.name} to {path.name} "
                             "there, then change what you need.") from None
-    except tomllib.TOMLDecodeError as error:
-        raise SettingsError(f"{path.name} is not valid TOML: {error}.") from None
     except OSError as error:
         raise SettingsError(f"Could not read {path}: {error}") from None
+
+
+def _parse(path: Path, content: bytes) -> dict[str, Any]:
+    try:
+        return tomllib.loads(content.decode("utf-8"))
+    except (UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
+        raise SettingsError(f"{path.name} is not valid TOML: {error}.") from None
+
+
+def _version(content: bytes) -> str:
+    return hashlib.sha256(content).hexdigest()
+
+
+def _write(path: Path, content: bytes) -> None:
+    """Replace the file with `content` at once, so a run that starts meanwhile reads either the old or the new."""
+    temporary = path.with_name(f"{path.name}.tmp")
+    try:
+        temporary.write_bytes(content)
+        os.replace(temporary, path)
+    except OSError as error:
+        temporary.unlink(missing_ok=True)
+        raise SettingsError(f"Could not write {path}: {error}") from None
+
+
+def _sync(table: AbstractTable | tomlkit.TOMLDocument, values: Mapping[str, Any], read: Mapping[str, Any]) -> None:
+    """Make `table` hold `values`, a table of settings, changing only what differs from `read`, the table as a run reads
+    it: a key not in `values` is removed, a missing one is added, and a changed value replaced in the style of the one
+    it replaces."""
+    for key in [key for key in table if key not in values]:
+        del table[key]
+    for key, value in values.items():
+        old = table.item(key) if key in table else None
+        if isinstance(value, dict):
+            if not isinstance(old, AbstractTable):
+                table[key] = old = tomlkit.table()
+            _sync(old, value, read[key] if isinstance(read.get(key), dict) else {})
+        elif key not in read or not _same(read[key], value):
+            table[key] = _styled(old, value)
+
+
+def _same(old: Any, new: Any) -> bool:
+    """Whether two values are the same setting, type included: 1 is not 1.0, and true is not 1."""
+    if type(old) is not type(new):
+        return False
+    if isinstance(old, list):
+        return len(old) == len(new) and all(_same(a, b) for a, b in zip(old, new))
+    return old == new
+
+
+def _styled(old: Item | None, value: Any) -> Item:
+    """`value` as a TOML item in the style of `old`, the item it replaces: a literal string, which keeps backslashes as
+    they are, stays literal if it can, and a list written one item per line stays so. A string with a line break is
+    written over several lines."""
+    if isinstance(value, str):
+        multiline = "\n" in value
+        if isinstance(old, String) and old.type.is_literal():
+            try:
+                return tomlkit.string(value, literal=True, multiline=multiline)
+            except InvalidStringError:
+                pass
+        return tomlkit.string(value, multiline=multiline)
+    if isinstance(value, list):
+        array = tomlkit.array()
+        array.extend(value)
+        return array.multiline(isinstance(old, Array) and "\n" in old.as_string())
+    return tomlkit.item(value)
 
 
 def logs_folder(raw: Mapping[str, Any]) -> Path:

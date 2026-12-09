@@ -35,6 +35,21 @@ NEXT_FAILED_WITH_FILES_QUERY = """
     ORDER BY created_at, id
     LIMIT 1
 """
+# Whether a connection holds the advisory lock that pg_try_advisory_lock(hashtext(name)) takes. pg_locks shows a lock
+# on a bigint key as its high half in classid and its low half in objid, both unsigned, with objsubid 1.
+LOCK_HELD_QUERY = """
+    WITH lock AS (SELECT hashtext(%s)::bigint AS key)
+    SELECT EXISTS (
+        SELECT 1
+        FROM pg_locks, lock
+        WHERE pg_locks.locktype = 'advisory'
+          AND pg_locks.granted
+          AND pg_locks.objsubid = 1
+          AND pg_locks.database = (SELECT oid FROM pg_database WHERE datname = current_database())
+          AND pg_locks.classid = ((lock.key >> 32) & 4294967295)::oid
+          AND pg_locks.objid = (lock.key & 4294967295)::oid
+    )
+"""
 
 
 class MatchStatus(StrEnum):
@@ -322,6 +337,16 @@ class MatchRepository:
     def try_lock(self, name: str) -> bool:
         """Take the lock called `name` until the connection closes. Returns False if another connection holds it."""
         return self._connection.execute("SELECT pg_try_advisory_lock(hashtext(%s))", (name,)).fetchone()[0]
+
+    def lock_held(self, name: str) -> bool:
+        """Whether any connection holds the lock called `name`, as `try_lock` takes it, without taking it: taking it,
+        even for an instant, could make a run that starts then believe another run holds it."""
+        return self._connection.execute(LOCK_HELD_QUERY, (name,)).fetchone()[0]
+
+    def count_by_status(self) -> dict[MatchStatus, int]:
+        """How many matches are in each status, 0 for a status no match is in."""
+        rows = self._connection.execute("SELECT status, count(*) FROM matches GROUP BY status").fetchall()
+        return {status: 0 for status in MatchStatus} | {MatchStatus(status): count for status, count in rows}
 
     def next_upload(self) -> PendingUpload | None:
         """The oldest edited match with a title and description whose thumbnail is not set yet. Matches whose upload

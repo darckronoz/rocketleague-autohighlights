@@ -22,6 +22,7 @@ from autohighlights_common.matches import MatchProgress, MatchRepository, MatchS
 import popups
 from popups import Answer, Ask, Buttons, Tell
 from settings import RunSettings
+from status import Progress
 from steps import RunStep, RunStopped, Step, StepResult, run_step, start_step, stopped
 
 OpenMatches = Callable[[], MatchRepository]
@@ -86,8 +87,9 @@ class StageResult:
 
 @dataclass
 class Run:
-    """One run of the pipeline: what it runs the jobs, uses the DB, waits, reaches the user and passes the jobs their
-    settings with, which the tests replace with fakes, its settings, and what it found so far."""
+    """One run of the pipeline: what it runs the jobs, uses the DB, waits, reaches the user, passes the jobs their
+    settings and tells the UI what it does with, which the tests replace with fakes, its settings, and what it found so
+    far."""
 
     log: logging.Logger
     open_matches: OpenMatches = MatchRepository.from_env
@@ -99,6 +101,8 @@ class Run:
     environ: MutableMapping[str, str] = field(default_factory=lambda: os.environ)
     # The keys of the .env file, to refuse those that settings.toml replaced.
     dotenv_keys: Collection[str] = ()
+    # What the run is doing, for the UI, once it holds the run lock.
+    progress: Progress = field(default_factory=Progress)
     # Set once settings.toml is checked, before any step runs.
     settings: RunSettings = field(init=False)
     results: list[StageResult] = field(default_factory=list)
@@ -362,6 +366,12 @@ def check_processing(uploader: Step, run: Run) -> None:
         raise stopped(uploader, result)
 
 
+def failed_matches(run: Run) -> list[str]:
+    """Each match that failed in the run, with the job that failed it and why."""
+    return [f"Failed in the {match.job}: {match.ballchasing_id}: {match.reason}"
+            for result in run.results for match in result.failed]
+
+
 def log_summary(run: Run) -> None:
     """Each stage's count of matches done, failed and set aside, then every failed match with its error, every match
     set aside with why, every warning, and why uploads were paused."""
@@ -372,9 +382,8 @@ def log_summary(run: Run) -> None:
         failed = f", {len(result.failed)} failed" if result.failed else ""
         waiting = f", {len(result.waiting)} waiting for you" if result.waiting else ""
         run.log.info("  %s: %d%s%s.", result.stage.done, result.done, failed, waiting)
-    for result in run.results:
-        for match in result.failed:
-            run.log.info("  Failed in the %s: %s: %s", match.job, match.ballchasing_id, match.reason)
+    for failed in failed_matches(run):
+        run.log.info("  %s", failed)
     for result in run.results:
         for match in result.waiting:
             run.log.info("  Waiting for you: %s: %s", match.ballchasing_id, match.reason)

@@ -1,0 +1,269 @@
+:root {
+  color-scheme: light dark;
+  --text: #1d2125;
+  --muted: #5b6570;
+  --background: #f4f5f7;
+  --surface: #ffffff;
+  --border: #d5d9de;
+  --accent: #2f6fdb;
+  --error: #b42318;
+  --attention: #a15c00;
+  --idle: #5b6570;
+  --starting: #a15c00;
+  --running: #1a7f37;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --text: #e6e8eb;
+    --muted: #9aa4ae;
+    --background: #15181c;
+    --surface: #1e2227;
+    --border: #353b42;
+    --accent: #6b9bf0;
+    --error: #f2786d;
+    --attention: #f0b252;
+    --idle: #9aa4ae;
+    --starting: #f0b252;
+    --running: #4ac26b;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  color: var(--text);
+  background: var(--background);
+}
+
+header,
+main {
+  max-width: 960px;
+  margin: 0 auto;
+  padding: 0 16px;
+}
+
+h1 {
+  font-size: 1.4rem;
+  margin: 24px 0 8px;
+}
+
+h2 {
+  font-size: 1.1rem;
+  margin: 0 0 12px;
+}
+
+section {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 16px 20px;
+  margin: 16px 0;
+}
+
+.state {
+  font-weight: 600;
+  margin: 0 0 8px;
+}
+
+.state::before {
+  content: "";
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  margin-right: 8px;
+  background: var(--idle);
+}
+
+.state[data-state="starting"]::before {
+  background: var(--starting);
+}
+
+.state[data-state="running"]::before,
+.state[data-state="ready"]::before {
+  background: var(--running);
+}
+
+.state[data-state="checking"]::before {
+  background: var(--accent);
+}
+
+.state[data-state="attention"] {
+  color: var(--attention);
+}
+
+.state[data-state="attention"]::before {
+  background: var(--attention);
+}
+
+.check-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.check-row .state {
+  margin: 0;
+}
+
+.found {
+  padding-left: 20px;
+  overflow-wrap: anywhere;
+}
+
+dl {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 4px 16px;
+  margin: 0 0 12px;
+}
+
+dt {
+  color: var(--muted);
+}
+
+dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.error {
+  color: var(--error);
+}
+
+.attention {
+  color: var(--attention);
+  font-weight: 600;
+  white-space: pre-line;
+}
+
+.note {
+  color: var(--muted);
+}
+
+.problems {
+  color: var(--error);
+  padding-left: 20px;
+}
+
+form#start-form {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+input,
+select,
+textarea,
+button {
+  font: inherit;
+  color: inherit;
+}
+
+input[type="number"] {
+  width: 8em;
+}
+
+input[type="text"],
+select,
+textarea {
+  width: 100%;
+}
+
+input,
+select,
+textarea {
+  background: var(--background);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 4px 8px;
+}
+
+textarea {
+  resize: vertical;
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 0.9em;
+}
+
+button {
+  border: 1px solid var(--accent);
+  border-radius: 4px;
+  padding: 4px 16px;
+  background: var(--accent);
+  color: #fff;
+  cursor: pointer;
+}
+
+button[type="button"] {
+  background: transparent;
+  color: var(--accent);
+}
+
+button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+table {
+  border-collapse: collapse;
+  min-width: 320px;
+}
+
+th,
+td {
+  text-align: left;
+  padding: 4px 16px 4px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+td:last-child,
+th:last-child {
+  text-align: right;
+}
+
+fieldset {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  margin: 0 0 16px;
+  padding: 8px 16px 12px;
+}
+
+legend {
+  font-weight: 600;
+  font-family: ui-monospace, Consolas, monospace;
+  padding: 0 4px;
+}
+
+.field {
+  display: grid;
+  grid-template-columns: 14em 1fr;
+  gap: 8px;
+  align-items: start;
+  margin: 6px 0;
+}
+
+.field > label {
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 0.9em;
+  padding-top: 4px;
+  overflow-wrap: anywhere;
+}
+
+.field .hint {
+  grid-column: 2;
+  color: var(--muted);
+  font-size: 0.85em;
+  margin-top: -4px;
+}
+
+.actions {
+  display: flex;
+  gap: 8px;
+}

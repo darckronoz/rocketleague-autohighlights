@@ -1,6 +1,8 @@
 """What the orchestrator is doing, for the UI. The run, check or job that holds the run lock keeps it in a JSON file in
 the logs folder, rewritten as it goes, and removes the file once it releases the lock. A killed run leaves its file
-behind: the UI ignores it, as the lock is free, and the next run replaces it."""
+behind: the UI ignores it, as the lock is free, and the next run replaces it.
+
+A run, check or job started with --result also says how it ended, in the file the UI gave it."""
 
 import logging
 import os
@@ -43,14 +45,52 @@ class RunStatus(BaseModel):
     question: str | None = None
 
 
+class RunResult(BaseModel):
+    """How a run, check or job ended: whether it got through it all, what it told the user, as in the pop-up at the
+    end, and each match that failed in it."""
+
+    succeeded: bool
+    notices: list[str] = []
+    failed: list[str] = []
+
+
 def status_file(logs_folder: Path) -> Path:
     return logs_folder / FILE_NAME
 
 
 def read_status(path: Path) -> RunStatus | None:
     """The status in `path`, or None if there is none, or it can't be read right now."""
+    return _read(RunStatus, path)
+
+
+def read_result(path: Path) -> RunResult | None:
+    """The result in `path`, or None if there is none, or it can't be read."""
+    return _read(RunResult, path)
+
+
+def write_result(path: Path, result: RunResult) -> None:
+    """Raises OSError if it can't."""
+    write_atomically(path, result.model_dump_json())
+
+
+def write_atomically(path: Path, text: str) -> None:
+    """Replace `path` with `text` at once, so a reader sees either the old file or the new one. Raises OSError if it
+    can't."""
+    temporary = path.with_name(f"{path.name}.tmp")
+    temporary.write_text(text, encoding="utf-8")
+    for retry in range(REPLACE_TRIES):
+        try:
+            os.replace(temporary, path)
+            return
+        except PermissionError:
+            if retry == REPLACE_TRIES - 1:
+                raise
+            time.sleep(REPLACE_RETRY_SECONDS)
+
+
+def _read[M: BaseModel](model: type[M], path: Path) -> M | None:
     try:
-        return RunStatus.model_validate_json(path.read_bytes())
+        return model.model_validate_json(path.read_bytes())
     except (OSError, ValidationError):
         return None
 
@@ -129,22 +169,10 @@ class Progress:
         status = self._status
         if self._made is not None:
             status = status.model_copy(update={"videos_made": self._made()})
-        temporary = self.path.with_name(f"{self.path.name}.tmp")
         try:
-            temporary.write_text(status.model_dump_json(), encoding="utf-8")
-            self._replace(temporary)
+            write_atomically(self.path, status.model_dump_json())
         except OSError as error:
             self._warn(error)
-
-    def _replace(self, temporary: Path) -> None:
-        for retry in range(REPLACE_TRIES):
-            try:
-                os.replace(temporary, self.path)
-                return
-            except PermissionError:
-                if retry == REPLACE_TRIES - 1:
-                    raise
-                time.sleep(REPLACE_RETRY_SECONDS)
 
     def _warn(self, error: OSError) -> None:
         if self.log:

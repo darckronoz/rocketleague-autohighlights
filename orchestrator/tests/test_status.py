@@ -5,7 +5,7 @@ import pytest
 
 import status
 from popups import Answer, Buttons
-from status import Progress, RunStatus, read_status, status_file
+from status import Progress, RunStatus, read_result, read_status, status_file
 from steps import REPO_DIR, Step, StepResult
 
 NOW = datetime(2026, 12, 9, 9, 30, tzinfo=timezone(timedelta(hours=-5)))
@@ -151,3 +151,11 @@ def test_end_removes_the_file_once_and_logs_when_it_cannot(path, log, caplog, mo
     progress.end()
 
     assert caplog.messages == ["Could not update the status file for the UI: in use"]
+
+
+def test_read_result_is_none_without_a_file_or_with_one_it_cannot_read(tmp_path):
+    path = tmp_path / "result.json"
+    assert read_result(path) is None
+
+    path.write_text("", encoding="utf-8")
+    assert read_result(path) is None

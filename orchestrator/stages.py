@@ -366,6 +366,12 @@ def check_processing(uploader: Step, run: Run) -> None:
         raise stopped(uploader, result)
 
 
+def failed_matches(run: Run) -> list[str]:
+    """Each match that failed in the run, with the job that failed it and why."""
+    return [f"Failed in the {match.job}: {match.ballchasing_id}: {match.reason}"
+            for result in run.results for match in result.failed]
+
+
 def log_summary(run: Run) -> None:
     """Each stage's count of matches done, failed and set aside, then every failed match with its error, every match
     set aside with why, every warning, and why uploads were paused."""
@@ -376,9 +382,8 @@ def log_summary(run: Run) -> None:
         failed = f", {len(result.failed)} failed" if result.failed else ""
         waiting = f", {len(result.waiting)} waiting for you" if result.waiting else ""
         run.log.info("  %s: %d%s%s.", result.stage.done, result.done, failed, waiting)
-    for result in run.results:
-        for match in result.failed:
-            run.log.info("  Failed in the %s: %s: %s", match.job, match.ballchasing_id, match.reason)
+    for failed in failed_matches(run):
+        run.log.info("  %s", failed)
     for result in run.results:
         for match in result.waiting:
             run.log.info("  Waiting for you: %s: %s", match.ballchasing_id, match.reason)

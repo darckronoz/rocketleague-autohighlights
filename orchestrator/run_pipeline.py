@@ -5,6 +5,8 @@ new replays to fill the batch, take it through each job, from download to upload
 
 For developers, --job runs one job once, with the settings of settings.toml, after the same start as a run.
 
+For the UI, --result FILE writes how it ended to FILE.
+
 Runs with Windows Python on the PC that runs the jobs, so it can also start the renderer, which drives the game and OBS.
 """
 
@@ -45,6 +47,7 @@ from stages import (
     UPLOADS,
     check_processing,
     describe_wait,
+    failed_matches,
     list_problems,
     log_summary,
     matches_count,
@@ -54,7 +57,7 @@ from stages import (
     waiting_in,
     with_db,
 )
-from status import Mode, Progress, status_file
+from status import Mode, Progress, RunResult, status_file, write_result
 from steps import RunStopped, Step, compose_step, job_step, renderer_step, run_step, run_steps, start_step, stopped
 
 LOG_FORMAT = "%(asctime)s %(message)s"
@@ -372,6 +375,21 @@ def run_stopped(run: Run, reason: str, name: str = "run") -> bool:
     return False
 
 
+def save_result(path: Path, result: RunResult) -> None:
+    """Write how the run ended to `path`, for the UI that started it. A result that can't be written is printed, and
+    doesn't change the exit code."""
+    try:
+        write_result(path, result)
+    except OSError as error:
+        print(f"Could not write the result to {path}: {error}", file=sys.stderr)
+
+
+def run_result(run: Run, succeeded: bool) -> RunResult:
+    """How the run ended: whether it got through it all, what it tells the user at the end, and each match that failed
+    in it."""
+    return RunResult(succeeded=succeeded, notices=run.notices, failed=failed_matches(run))
+
+
 def tell_notices(run: Run, log_path: Path) -> None:
     """Tell the user what needs them, if anything, in a box that doesn't hold the run open."""
     if not run.notices:
@@ -400,6 +418,8 @@ def parse_arguments(argv: Sequence[str] | None = None) -> argparse.Namespace:
              "without trying it again; with --check, only its check",
     )
     parser.add_argument("--count", metavar="N", help="with --job scraper: how many new replays to register")
+    parser.add_argument("--result", metavar="FILE", type=Path,
+                        help="for the UI: once it ends, write how it ended to this file, as JSON")
     arguments = parser.parse_args(argv)
     if arguments.job and arguments.videos is not None:
         parser.error("--videos is for a run of the pipeline, not for --job.")
@@ -416,10 +436,13 @@ def parse_arguments(argv: Sequence[str] | None = None) -> argparse.Namespace:
     return arguments
 
 
-def stop_without_log(reason: str, name: str, pop_up: bool) -> NoReturn:
-    """Stop before the log is open, with `reason` on the console, and in a pop-up with `pop_up`, and exit code 1."""
+def stop_without_log(reason: str, name: str, pop_up: bool, result: Path | None = None) -> NoReturn:
+    """Stop before the log is open, with `reason` on the console, in a pop-up with `pop_up`, and in the `result` file
+    if given, and exit code 1."""
     message = f"The {name} stopped: {reason}"
     print(message, file=sys.stderr)
+    if result:
+        save_result(result, RunResult(succeeded=False, notices=[message]))
     if pop_up:
         try:
             popups.tell(message)
@@ -444,7 +467,7 @@ def main() -> None:
         logs_dir = logs_folder(raw_settings)
     except SettingsError as error:
         # --job is run by hand from a console, which shows what happened.
-        stop_without_log(str(error), name, pop_up=not arguments.job)
+        stop_without_log(str(error), name, pop_up=not arguments.job, result=arguments.result)
     today = date.today()
     started = time.monotonic()
     name = name.capitalize()
@@ -470,6 +493,8 @@ def main() -> None:
                 log.info("%s finished in %s.", name, timedelta(seconds=round(time.monotonic() - started)))
             if not arguments.job:
                 tell_notices(run, log_file(logs_dir, today))
+            if arguments.result:
+                save_result(arguments.result, run_result(run, succeeded))
     except OSError as error:
         sys.exit(f"Could not write the log in {logs_dir}: {error}")
 

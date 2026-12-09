@@ -35,13 +35,16 @@ from run_pipeline import (
     run_batches,
     run_one_job,
     run_pipeline,
+    run_result,
     run_settings,
     run_stopped,
+    save_result,
+    stop_without_log,
     tell_notices,
 )
 from settings import SettingsError
 from stages import Run
-from status import Progress, read_status, status_file
+from status import Progress, RunResult, read_result, read_status, status_file
 from steps import REPO_DIR, RunStopped, StepResult
 
 DAY = date(2026, 12, 5)
@@ -726,6 +729,46 @@ def test_tell_notices_logs_when_the_pop_up_cannot_be_shown(log, caplog, tmp_path
     assert caplog.messages == ["Could not show what needs you in a pop-up: no python.exe"]
 
 
+def test_run_result_says_how_the_run_ended_what_it_tells_and_each_match_that_failed(log):
+    rejected = takes_next("renderer", exit_code=1, status=MatchStatus.FAILED, error="Render rejected: corrupted.")
+    jobs = FakeJobs(FakeMatches(), new_replays=5, renderer=[rejected])
+    run = batches(log, jobs, videos=1, batch_size=1)
+    run.notices.append(f"Uploads paused: {QUOTA}")
+    failed_id = jobs.matches.rows[1].ballchasing_id
+
+    assert run_result(run, True) == RunResult(
+        succeeded=True, notices=[f"Uploads paused: {QUOTA}"],
+        failed=[f"Failed in the renderer: {failed_id}: Render rejected: corrupted."])
+
+
+def test_save_result_writes_the_result_for_the_ui(tmp_path):
+    path = tmp_path / "result.json"
+
+    save_result(path, RunResult(succeeded=False, notices=["The check stopped: 1 check failed."]))
+
+    assert read_result(path) == RunResult(succeeded=False, notices=["The check stopped: 1 check failed."])
+
+
+def test_save_result_says_when_it_cannot_write_the_result(tmp_path, capsys):
+    path = tmp_path / "missing" / "result.json"
+
+    save_result(path, RunResult(succeeded=True))
+
+    assert capsys.readouterr().err.startswith(f"Could not write the result to {path}: ")
+
+
+def test_stop_without_log_says_why_in_the_result_too(tmp_path, capsys):
+    path = tmp_path / "result.json"
+
+    with pytest.raises(SystemExit) as exited:
+        stop_without_log("settings.toml is not valid TOML: line 2.", "check", pop_up=False, result=path)
+
+    assert exited.value.code == 1
+    assert capsys.readouterr().err == "The check stopped: settings.toml is not valid TOML: line 2.\n"
+    assert read_result(path) == RunResult(succeeded=False,
+                                          notices=["The check stopped: settings.toml is not valid TOML: line 2."])
+
+
 def test_the_jobs_are_every_job_in_the_order_of_the_pipeline():
     assert JOBS == ("scraper", "downloader", "renderer", "editor", "metadata", "uploader", "cleaner")
 
@@ -805,6 +848,11 @@ def test_parse_arguments_reads_a_job_and_the_scraper_s_count():
 
     assert (arguments.job, arguments.count, arguments.check) == ("scraper", 3, False)
     assert parse_arguments(["--job", "scraper", "--check"]).count is None
+
+
+def test_parse_arguments_reads_the_result_file_for_the_ui(tmp_path):
+    assert parse_arguments(["--check", "--result", str(tmp_path / "result.json")]).result == tmp_path / "result.json"
+    assert parse_arguments([]).result is None
 
 
 @pytest.mark.parametrize(("argv", "error"), [

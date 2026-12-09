@@ -1,0 +1,232 @@
+import json
+import tomllib
+from datetime import time, timedelta
+from pathlib import Path
+
+import pytest
+from pydantic import ValidationError
+
+from autohighlights_common.jobs import ORCHESTRATOR_HINT, JobExit
+from autohighlights_common.settings import (
+    JOB_SETTINGS,
+    ChannelSettings,
+    EditorJobSettings,
+    EditorSettings,
+    MetadataSettings,
+    MomentRules,
+    OverlayTexts,
+    RendererSettings,
+    ScraperSettings,
+    UploaderSettings,
+    check_placeholders,
+    describe_errors,
+)
+
+EXAMPLE = tomllib.loads((Path(__file__).resolve().parents[2] / "settings.example.toml").read_text(encoding="utf-8"))
+
+
+def example(section: str) -> dict:
+    return json.loads(json.dumps(EXAMPLE[section]))
+
+
+def problems(model: type, data: dict) -> list[str]:
+    with pytest.raises(ValidationError) as error:
+        model.model_validate(data)
+    return describe_errors(error.value)
+
+
+@pytest.mark.parametrize("model, section", [
+    (ChannelSettings, "channel"), (ScraperSettings, "scraper"), (RendererSettings, "renderer"),
+    (EditorSettings, "editor"), (MetadataSettings, "metadata"), (UploaderSettings, "uploader"),
+])
+def test_the_example_settings_are_valid(model, section):
+    model.model_validate(EXAMPLE[section])
+
+
+def test_every_setting_is_required_and_unknown_ones_are_refused():
+    data = example("scraper")
+    del data["days_back"]
+    data["day_back"] = 7
+
+    assert problems(ScraperSettings, data) == ["days_back: Field required", "day_back: Extra inputs are not permitted"]
+
+
+def test_values_are_taken_as_written():
+    data = example("renderer")
+    data["fps"] = "60"
+
+    assert problems(RendererSettings, data) == ["fps: Input should be a valid integer"]
+
+
+def test_a_whole_number_is_a_valid_decimal():
+    data = example("editor")
+    data["audio_fade_seconds"] = 1
+
+    assert EditorSettings.model_validate(data).audio_fade_seconds == 1.0
+
+
+def test_every_problem_is_listed_with_where_it_is():
+    data = example("editor")
+    data["crf"] = 60
+    data["preset"] = "quick"
+    data["texts"]["ranks"] = ["A", "B", "C"]
+
+    assert problems(EditorSettings, data) == [
+        "crf: Input should be less than or equal to 51",
+        "preset: Input should be 'ultrafast', 'superfast', 'veryfast', 'faster', 'fast', 'medium', 'slow', 'slower', "
+        "'veryslow' or 'placebo'",
+        "texts.ranks: List should have at least 4 items after validation, not 3",
+    ]
+
+
+@pytest.mark.parametrize("width, height", [(1920, 1200), (1921, 1080), (2560, 1441)])
+def test_the_video_must_be_16_by_9_with_even_sides(width, height):
+    data = example("renderer") | {"video_width": width, "video_height": height}
+
+    assert problems(RendererSettings, data) == [
+        f"The video size {width}x{height} must be 16:9 with even sides, such as 1280x720 or 2560x1440"]
+
+
+def test_the_renderer_settings_give_bytes_and_seconds():
+    renderer = RendererSettings.model_validate(EXAMPLE["renderer"])
+
+    assert renderer.min_free_disk_bytes == 20 * 1024**3
+    assert renderer.max_replay_seconds == 30 * 60
+
+
+@pytest.mark.parametrize("text, allowed, required, error", [
+    ("POV {nme}", {"name"}, {"name"}, "unknown placeholder {nme} in 'POV {nme}'. It can use: {name}"),
+    ("AZUL {}", (), (), "unknown placeholder {} in 'AZUL {}'. It can use: none"),
+    ("POV", {"name"}, {"name"}, "{name} is missing from 'POV'"),
+    ("POV {name", {"name"}, (), "'POV {name' has a brace that is not part of a placeholder"),
+])
+def test_check_placeholders_refuses_what_the_job_could_not_fill_in(text, allowed, required, error):
+    with pytest.raises(ValueError, match=error.replace("{", r"\{").replace("}", r"\}").replace("(", r"\(")):
+        check_placeholders(text, allowed, required)
+
+
+def test_check_placeholders_takes_the_allowed_placeholders_as_often_as_needed():
+    assert check_placeholders("RANKED {size}V{size}", {"size"}) == "RANKED {size}V{size}"
+
+
+def test_overlay_texts_use_only_their_own_placeholders():
+    data = example("editor")["texts"] | {"blue_team": "AZUL {size}", "promise": "SUBIRÁS A {name}!"}
+
+    assert problems(OverlayTexts, data) == [
+        "blue_team: unknown placeholder {size} in 'AZUL {size}'. It can use: none",
+        "promise: unknown placeholder {name} in 'SUBIRÁS A {name}!'. It can use: {rank}",
+    ]
+
+
+def test_each_title_phrase_has_the_name_once_and_fits():
+    for phrase, error in [
+        ("Sin nombre", "title_phrases: {name} is missing from 'Sin nombre'"),
+        ("{name} y {name}", "title_phrases: {name} appears more than once in '{name} y {name}'"),
+        ("{name} <3", "title_phrases: YouTube refuses < and > in titles and descriptions: '{name} <3'"),
+        ("{name} " + "x" * 99, "title_phrases: '{name} " + "x" * 99 + "' is longer than YouTube's 100 characters "
+                                                                       "with any name"),
+    ]:
+        data = example("metadata") | {"title_phrases": [phrase]}
+
+        assert problems(MetadataSettings, data) == [error]
+
+
+def test_the_title_phrases_are_not_empty():
+    data = example("metadata") | {"title_phrases": []}
+
+    assert problems(MetadataSettings, data) == ["title_phrases: List should have at least 1 item after validation, not 0"]
+
+
+def test_the_description_fits_youtube_and_has_no_angle_brackets():
+    long = example("metadata") | {"description": "é" * 2501}
+    tagged = example("metadata") | {"description": "<b>Hola</b>"}
+
+    assert problems(MetadataSettings, long) == ["description: the description is longer than YouTube's 5000 bytes"]
+    assert problems(MetadataSettings, tagged) == [
+        "description: YouTube refuses < and > in titles and descriptions: '<b>Hola</b>'"]
+
+
+def test_the_title_tag_leaves_room_for_a_title():
+    data = example("metadata") | {"title_tag": "x" * 100}
+
+    assert problems(MetadataSettings, data) == [
+        "title_tag: the tag leaves no room for a title in YouTube's 100 characters"]
+
+
+@pytest.mark.parametrize("badge", ["../ssl.png", "assets/ssl.png", "assets\\ssl.png", ".."])
+def test_the_badge_is_a_file_name_in_the_assets_folder(badge):
+    data = example("metadata") | {"badge": badge}
+
+    assert len(problems(MetadataSettings, data)) == 1
+
+
+def test_the_thumbnail_is_16_by_9():
+    data = example("metadata") | {"thumbnail_width": 1280, "thumbnail_height": 700}
+
+    assert problems(MetadataSettings, data) == [
+        "The thumbnail size 1280x700 must be 16:9 with even sides, such as 1280x720 or 2560x1440"]
+
+
+def test_the_ball_may_not_be_nearer_than_it_may_be_far():
+    data = example("metadata")["moment"] | {"min_ball_distance": 900.0}
+
+    assert problems(MomentRules, data) == [
+        "min_ball_distance (900.0) must be less than max_ball_distance (900.0)"]
+
+
+def test_the_upload_schedule_is_read_as_times_in_its_zone():
+    uploader = UploaderSettings.model_validate(example("uploader") | {"slots": ["18:00", "09:30"]})
+
+    assert uploader.zone.key == "America/Bogota"
+    assert uploader.slot_times == (time(9, 30), time(18))
+    assert uploader.lead == timedelta(minutes=120)
+
+
+@pytest.mark.parametrize("change, error", [
+    ({"timezone": "Mars/Base"}, "timezone: unknown time zone 'Mars/Base'. Use an IANA name such as America/Bogota"),
+    ({"slots": ["12:00", "25:00"]}, "slots: invalid slot '25:00'. Use 24-hour times such as 12:00"),
+    ({"slots": ["9:00"]}, "slots: invalid slot '9:00'. Use 24-hour times such as 12:00"),
+    ({"slots": ["12:00", "12:00"]}, "slots: slots appear more than once: 12:00"),
+    ({"slots": []}, "slots: List should have at least 1 item after validation, not 0"),
+    ({"min_lead_minutes": -1}, "min_lead_minutes: Input should be greater than or equal to 0"),
+    ({"category_id": "gaming"}, "category_id: String should match pattern '^\\d+$'"),
+    ({"license": "mit"}, "license: Input should be 'youtube' or 'creativeCommon'"),
+])
+def test_the_uploader_settings_refuse_what_youtube_or_the_schedule_cannot_use(change, error):
+    assert problems(UploaderSettings, example("uploader") | change) == [error]
+
+
+def test_a_job_reads_its_settings_back_from_the_json_the_orchestrator_passes(monkeypatch):
+    settings = EditorJobSettings(channel=ChannelSettings.model_validate(EXAMPLE["channel"]),
+                                 editor=EditorSettings.model_validate(EXAMPLE["editor"]))
+    monkeypatch.setenv("EDITOR_SETTINGS", settings.model_dump_json())
+
+    assert EditorJobSettings.from_env() == settings
+
+
+def test_a_job_exits_with_setup_when_its_settings_are_missing(monkeypatch, capsys):
+    monkeypatch.delenv("EDITOR_SETTINGS", raising=False)
+
+    with pytest.raises(SystemExit) as exited:
+        EditorJobSettings.from_env()
+
+    assert exited.value.code == JobExit.SETUP
+    assert capsys.readouterr().err.strip() == f"EDITOR_SETTINGS is not set. {ORCHESTRATOR_HINT}"
+
+
+def test_a_job_exits_with_setup_listing_every_problem_in_its_settings(monkeypatch, capsys):
+    editor = example("editor") | {"crf": 99}
+    monkeypatch.setenv("EDITOR_SETTINGS", json.dumps({"channel": {"language": "es"}, "editor": editor, "x": 1}))
+
+    with pytest.raises(SystemExit) as exited:
+        EditorJobSettings.from_env()
+
+    assert exited.value.code == JobExit.SETUP
+    assert capsys.readouterr().err.strip() == (
+        "EDITOR_SETTINGS is invalid: editor.crf: Input should be less than or equal to 51; "
+        f"x: Extra inputs are not permitted. {ORCHESTRATOR_HINT}")
+
+
+def test_each_job_reads_its_own_variable():
+    assert [model.ENV for model in JOB_SETTINGS] == [
+        "SCRAPER_SETTINGS", "RENDERER_SETTINGS", "EDITOR_SETTINGS", "METADATA_SETTINGS", "UPLOADER_SETTINGS"]

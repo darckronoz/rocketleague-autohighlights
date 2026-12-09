@@ -15,6 +15,11 @@ import requests
 
 # Added to a ballchasing error that says the API token is missing or wrong.
 TOKEN_HINT = "Check BALLCHASING_API_TOKEN in the .env file at the repo root."
+# Added to a missing secret, which the .env file at the repo root holds.
+ENV_FILE_HINT = "Add it to the .env file at the repo root."
+# Added to a missing or invalid value that the orchestrator gives the job, from settings.toml or its own.
+ORCHESTRATOR_HINT = ("The orchestrator sets it from settings.toml at the repo root: run the job through the orchestrator "
+                     "(see orchestrator/README.md).")
 
 
 class JobExit(IntEnum):
@@ -43,10 +48,12 @@ def is_temporary_http_status(status: int) -> bool:
     return status == HTTPStatus.TOO_MANY_REQUESTS or status >= HTTPStatus.INTERNAL_SERVER_ERROR
 
 
-def require_env(name: str) -> str:
+def require_env(name: str, hint: str = ENV_FILE_HINT) -> str:
+    """The environment variable `name`. Exits with JobExit.SETUP if it is not set, with `hint` on where it comes
+    from: the .env file by default, for a secret or the DB connection."""
     value = os.getenv(name, "").strip()
     if not value:
-        exit_job(JobExit.SETUP, f"{name} is not set. Add it to the .env file at the repo root.")
+        exit_job(JobExit.SETUP, f"{name} is not set. {hint}")
     return value
 
 

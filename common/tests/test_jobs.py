@@ -3,6 +3,7 @@ import pytest
 import requests
 
 from autohighlights_common.jobs import (
+    ORCHESTRATOR_HINT,
     TOKEN_HINT,
     JobExit,
     exit_job,
@@ -42,6 +43,16 @@ def test_require_env_exits_with_setup_when_the_setting_is_blank(monkeypatch, cap
 
     assert exited.value.code == JobExit.SETUP
     assert capsys.readouterr().err.strip() == "SOME_SETTING is not set. Add it to the .env file at the repo root."
+
+
+def test_require_env_says_where_a_value_the_orchestrator_sets_comes_from(monkeypatch, capsys):
+    monkeypatch.delenv("SOME_FOLDER", raising=False)
+
+    with pytest.raises(SystemExit) as exited:
+        require_env("SOME_FOLDER", ORCHESTRATOR_HINT)
+
+    assert exited.value.code == JobExit.SETUP
+    assert capsys.readouterr().err.strip() == f"SOME_FOLDER is not set. {ORCHESTRATOR_HINT}"
 
 
 def test_parse_job_arguments_reads_the_check_flag():

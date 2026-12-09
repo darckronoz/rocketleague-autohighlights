@@ -1,0 +1,342 @@
+"""The jobs' settings. The orchestrator reads them from settings.toml at the repo root, checks them with these models,
+and passes each job the sections it reads as JSON in an environment variable, such as EDITOR_SETTINGS. The job reads
+them back with the same models, so a setting is checked the same way on both sides.
+
+Every setting is required: settings.toml lists them all, and settings.example.toml holds their defaults.
+"""
+
+import os
+import re
+from collections.abc import Collection
+from datetime import time, timedelta
+from typing import Annotated, ClassVar, Literal, Self
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
+
+from autohighlights_common.jobs import ORCHESTRATOR_HINT, JobExit, exit_job
+
+# YouTube's limits, which the DB checks too.
+MAX_TITLE_LENGTH = 100
+MAX_DESCRIPTION_BYTES = 5000
+# A {placeholder} in a text, which the job fills in.
+PLACEHOLDER = re.compile(r"\{(\w*)\}")
+# libx264's presets, fastest first.
+X264_PRESETS = Literal["ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow", "slower", "veryslow",
+                       "placebo"]
+
+Text = Annotated[str, Field(min_length=1)]
+PositiveInt = Annotated[int, Field(ge=1)]
+NonNegativeInt = Annotated[int, Field(ge=0)]
+PositiveFloat = Annotated[float, Field(gt=0)]
+
+
+def check_placeholders(text: str, allowed: Collection[str], required: Collection[str] = ()) -> str:
+    """`text` if each {placeholder} in it is one of `allowed`, those in `required` are all there, and it has no other
+    braces. Raises ValueError that says what is wrong otherwise."""
+    found = PLACEHOLDER.findall(text)
+    if unknown := sorted({name for name in found if name not in allowed}):
+        names = ", ".join(f"{{{name}}}" for name in unknown)
+        usable = ", ".join(f"{{{name}}}" for name in sorted(allowed)) or "none"
+        raise ValueError(f"unknown placeholder {names} in {text!r}. It can use: {usable}")
+    if missing := sorted(set(required) - set(found)):
+        raise ValueError(f"{', '.join(f'{{{name}}}' for name in missing)} is missing from {text!r}")
+    if set("{}") & set(PLACEHOLDER.sub("", text)):
+        raise ValueError(f"{text!r} has a brace that is not part of a placeholder")
+    return text
+
+
+def without_angle_brackets(text: str) -> str:
+    """`text`, if it has neither < nor >, which YouTube refuses in a title or description. Raises ValueError
+    otherwise."""
+    if "<" in text or ">" in text:
+        raise ValueError(f"YouTube refuses < and > in titles and descriptions: {text!r}")
+    return text
+
+
+def check_16_by_9(width: int, height: int, what: str) -> None:
+    """Raises ValueError unless `width` x `height` is 16:9 with even sides, which the overlay pages' layout and
+    H.264's colour subsampling need."""
+    if width * 9 != height * 16 or width % 2 or height % 2:
+        raise ValueError(f"{what} {width}x{height} must be 16:9 with even sides, such as 1280x720 or 2560x1440")
+
+
+def describe_errors(error: ValidationError) -> list[str]:
+    """Each problem pydantic found, as `where.it.is: what is wrong`."""
+    problems = []
+    for detail in error.errors(include_url=False):
+        message = detail["msg"].removeprefix("Value error, ")
+        where = ".".join(str(part) for part in detail["loc"])
+        problems.append(f"{where}: {message}" if where else message)
+    return problems
+
+
+class Section(BaseModel):
+    """A section of settings.toml. Every setting is required, an unknown one is refused, and the values are taken as
+    they are written: 20, not "20". Once read, they can't change."""
+
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
+
+
+class ChannelSettings(Section):
+    # The videos' language: YouTube's default language for each video, and the overlay pages' lang.
+    language: Annotated[str, Field(pattern=r"^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$")]
+
+
+class ScraperSettings(Section):
+    # The ballchasing playlist to scrape, such as ranked-doubles or ranked-standard.
+    playlist: Annotated[str, Field(pattern=r"^[a-z0-9]+(-[a-z0-9]+)*$")]
+    days_back: PositiveInt
+
+
+class RendererSettings(Section):
+    video_width: Annotated[int, Field(ge=1280, le=3840)]
+    video_height: Annotated[int, Field(ge=720, le=2160)]
+    fps: Annotated[int, Field(ge=24, le=240)]
+    max_attempts: PositiveInt
+    min_free_disk_gb: PositiveInt
+    sound_check_seconds: PositiveInt
+    max_replay_minutes: PositiveInt
+
+    @model_validator(mode="after")
+    def video_is_16_by_9(self) -> Self:
+        check_16_by_9(self.video_width, self.video_height, "The video size")
+        return self
+
+    @property
+    def min_free_disk_bytes(self) -> int:
+        return self.min_free_disk_gb * 1024**3
+
+    @property
+    def max_replay_seconds(self) -> int:
+        return self.max_replay_minutes * 60
+
+
+class OverlayTexts(Section):
+    # The intro: each team's tag, the header with the team size, the POV player's name in the header and next to it.
+    blue_team: Text
+    orange_team: Text
+    header: Text
+    pov_header: Text
+    pov_tag: Text
+    versus: Text
+    # The end card: the 4 ranks on the ladder, lowest first, and the call to subscribe.
+    ranks: Annotated[list[Text], Field(min_length=4, max_length=4)]
+    subscribe_title: Text
+    promise: Text
+    subscribe_button: Text
+    subscribed_button: Text
+    # The HUD, in place of the boost of a player without a car.
+    demolished: Text
+
+    @field_validator("header")
+    @classmethod
+    def header_placeholders(cls, text: str) -> str:
+        return check_placeholders(text, {"size"})
+
+    @field_validator("pov_header")
+    @classmethod
+    def pov_header_placeholders(cls, text: str) -> str:
+        return check_placeholders(text, {"name"}, {"name"})
+
+    @field_validator("promise")
+    @classmethod
+    def promise_placeholders(cls, text: str) -> str:
+        return check_placeholders(text, {"rank"})
+
+    @field_validator("blue_team", "orange_team", "pov_tag", "versus", "subscribe_title", "subscribe_button",
+                     "subscribed_button", "demolished")
+    @classmethod
+    def no_placeholders(cls, text: str) -> str:
+        return check_placeholders(text, ())
+
+    @field_validator("ranks")
+    @classmethod
+    def ranks_without_placeholders(cls, ranks: list[str]) -> list[str]:
+        return [check_placeholders(rank, ()) for rank in ranks]
+
+
+class EditorSettings(Section):
+    crf: Annotated[int, Field(ge=0, le=51)]
+    preset: X264_PRESETS
+    audio_bitrate_kbps: Annotated[int, Field(ge=32, le=512)]
+    audio_fade_seconds: Annotated[float, Field(gt=0, le=5)]
+    hud_fade_seconds: Annotated[float, Field(gt=0, le=5)]
+    min_demolished_seconds: PositiveFloat
+    texts: OverlayTexts
+
+
+class MomentRules(Section):
+    """What the thumbnail's moment needs. Distances are in Unreal units, between the centres of the car and the ball."""
+
+    contact_distance: PositiveFloat
+    hit_window_seconds: PositiveFloat
+    min_ball_distance: Annotated[float, Field(ge=0)]
+    max_ball_distance: PositiveFloat
+    max_front_degrees: Annotated[float, Field(gt=0, le=180)]
+    min_air_height: Annotated[float, Field(ge=0)]
+    max_car_over_ball: Annotated[float, Field(ge=0)]
+
+    @model_validator(mode="after")
+    def ball_distance_range(self) -> Self:
+        if self.min_ball_distance >= self.max_ball_distance:
+            raise ValueError(f"min_ball_distance ({self.min_ball_distance}) must be less than max_ball_distance "
+                             f"({self.max_ball_distance})")
+        return self
+
+
+class MetadataSettings(Section):
+    title_phrases: Annotated[list[str], Field(min_length=1)]
+    title_tag: str
+    description: str
+    # The SSL badge's file name, in the assets folder.
+    badge: Annotated[str, Field(pattern=r"^[^/\\]+$")]
+    thumbnail_width: Annotated[int, Field(ge=640, le=1280)]
+    thumbnail_height: Annotated[int, Field(ge=360, le=720)]
+    # At 1.43 or more, the thumbnail's frame, centred across, leaves out the boost meter on the right 15% of the frame.
+    zoom: Annotated[float, Field(ge=1.43, le=3)]
+    moment: MomentRules
+
+    @field_validator("title_phrases")
+    @classmethod
+    def phrases_fit(cls, phrases: list[str]) -> list[str]:
+        for phrase in phrases:
+            check_placeholders(phrase, {"name"}, {"name"})
+            if phrase.count("{name}") > 1:
+                raise ValueError(f"{{name}} appears more than once in {phrase!r}")
+            without_angle_brackets(phrase)
+            if len(phrase.format(name="X")) > MAX_TITLE_LENGTH:
+                raise ValueError(f"{phrase!r} is longer than YouTube's {MAX_TITLE_LENGTH} characters with any name")
+        return phrases
+
+    @field_validator("title_tag")
+    @classmethod
+    def tag_fits(cls, tag: str) -> str:
+        check_placeholders(tag, ())
+        without_angle_brackets(tag)
+        if len(tag) >= MAX_TITLE_LENGTH:
+            raise ValueError(f"the tag leaves no room for a title in YouTube's {MAX_TITLE_LENGTH} characters")
+        return tag
+
+    @field_validator("description")
+    @classmethod
+    def description_fits(cls, description: str) -> str:
+        without_angle_brackets(description)
+        if len(description.encode()) > MAX_DESCRIPTION_BYTES:
+            raise ValueError(f"the description is longer than YouTube's {MAX_DESCRIPTION_BYTES} bytes")
+        return description
+
+    @field_validator("badge")
+    @classmethod
+    def badge_is_a_file_name(cls, badge: str) -> str:
+        if badge in {".", ".."}:
+            raise ValueError(f"{badge!r} is not a file name")
+        return badge
+
+    @model_validator(mode="after")
+    def thumbnail_is_16_by_9(self) -> Self:
+        check_16_by_9(self.thumbnail_width, self.thumbnail_height, "The thumbnail size")
+        return self
+
+
+class UploaderSettings(Section):
+    timezone: Text
+    slots: Annotated[list[str], Field(min_length=1)]
+    min_lead_minutes: NonNegativeInt
+    category_id: Annotated[str, Field(pattern=r"^\d+$")]
+    made_for_kids: bool
+    contains_synthetic_media: bool
+    license: Literal["youtube", "creativeCommon"]
+    embeddable: bool
+    notify_subscribers: bool
+    upload_retries: NonNegativeInt
+    thumbnail_tries: PositiveInt
+    thumbnail_retry_seconds: NonNegativeInt
+
+    @field_validator("timezone")
+    @classmethod
+    def known_timezone(cls, zone: str) -> str:
+        try:
+            ZoneInfo(zone)
+        except (ZoneInfoNotFoundError, ValueError):
+            raise ValueError(f"unknown time zone {zone!r}. Use an IANA name such as America/Bogota") from None
+        return zone
+
+    @field_validator("slots")
+    @classmethod
+    def valid_slots(cls, slots: list[str]) -> list[str]:
+        for slot in slots:
+            if not re.fullmatch(r"\d{2}:\d{2}", slot):
+                raise ValueError(f"invalid slot {slot!r}. Use 24-hour times such as 12:00")
+            try:
+                time.fromisoformat(slot)
+            except ValueError:
+                raise ValueError(f"invalid slot {slot!r}. Use 24-hour times such as 12:00") from None
+        if repeated := sorted({slot for slot in slots if slots.count(slot) > 1}):
+            raise ValueError(f"slots appear more than once: {', '.join(repeated)}")
+        return slots
+
+    @property
+    def zone(self) -> ZoneInfo:
+        return ZoneInfo(self.timezone)
+
+    @property
+    def slot_times(self) -> tuple[time, ...]:
+        """The slots as times of day, earliest first."""
+        return tuple(sorted(time.fromisoformat(slot) for slot in self.slots))
+
+    @property
+    def lead(self) -> timedelta:
+        return timedelta(minutes=self.min_lead_minutes)
+
+
+class JobSettings(Section):
+    """The sections one job reads, which the orchestrator passes it as JSON in the variable named `ENV`."""
+
+    ENV: ClassVar[str]
+
+    @classmethod
+    def from_env(cls) -> Self:
+        """The job's settings from the environment. Exits with JobExit.SETUP, listing every problem, if they are
+        missing or invalid."""
+        value = os.getenv(cls.ENV, "").strip()
+        if not value:
+            exit_job(JobExit.SETUP, f"{cls.ENV} is not set. {ORCHESTRATOR_HINT}")
+        try:
+            return cls.model_validate_json(value)
+        except ValidationError as error:
+            exit_job(JobExit.SETUP, f"{cls.ENV} is invalid: {'; '.join(describe_errors(error))}. {ORCHESTRATOR_HINT}")
+
+
+class ScraperJobSettings(JobSettings):
+    ENV = "SCRAPER_SETTINGS"
+    scraper: ScraperSettings
+
+
+class RendererJobSettings(JobSettings):
+    ENV = "RENDERER_SETTINGS"
+    renderer: RendererSettings
+
+
+class EditorJobSettings(JobSettings):
+    ENV = "EDITOR_SETTINGS"
+    channel: ChannelSettings
+    editor: EditorSettings
+
+
+class MetadataJobSettings(JobSettings):
+    ENV = "METADATA_SETTINGS"
+    channel: ChannelSettings
+    metadata: MetadataSettings
+
+
+class UploaderJobSettings(JobSettings):
+    ENV = "UPLOADER_SETTINGS"
+    channel: ChannelSettings
+    uploader: UploaderSettings
+
+
+# Every job that reads settings, in the order of the pipeline.
+JOB_SETTINGS: tuple[type[JobSettings], ...] = (
+    ScraperJobSettings, RendererJobSettings, EditorJobSettings, MetadataJobSettings, UploaderJobSettings,
+)

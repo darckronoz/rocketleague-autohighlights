@@ -1,0 +1,345 @@
+"use strict";
+
+// How often the page asks the server where the run is.
+const POLL_MS = 3000;
+// The text settings written over several lines.
+const MULTILINE = new Set(["metadata.description"]);
+const STAGE_LABELS = {
+  downloader: "Waiting for download",
+  renderer: "Waiting for render",
+  editor: "Waiting for edit",
+  metadata: "Waiting for thumbnail and title",
+  uploader: "Waiting for upload",
+};
+const PAST_STAGES = [
+  ["processing", "Processing on YouTube"],
+  ["uploaded", "Uploaded, files not cleaned yet"],
+  ["cleaned", "Cleaned"],
+  ["waiting_for_user", "Waiting for you"],
+  ["failed", "Failed"],
+];
+
+const page = {
+  connection: document.getElementById("connection"),
+  runState: document.getElementById("run-state"),
+  runDetails: document.getElementById("run-details"),
+  question: document.getElementById("question"),
+  dbError: document.getElementById("db-error"),
+  startForm: document.getElementById("start-form"),
+  videos: document.getElementById("videos"),
+  start: document.getElementById("start"),
+  startProblems: document.getElementById("start-problems"),
+  matchCounts: document.getElementById("match-counts"),
+  settingsNew: document.getElementById("settings-new"),
+  settingsRunning: document.getElementById("settings-running"),
+  settingsMessage: document.getElementById("settings-message"),
+  settingsProblems: document.getElementById("settings-problems"),
+  settingsForm: document.getElementById("settings-form"),
+  settingsFields: document.getElementById("settings-fields"),
+  save: document.getElementById("save"),
+  reload: document.getElementById("reload"),
+};
+
+// The settings form: the schema it was drawn from, and the version of settings.toml it was loaded from.
+const form = { schema: null, version: "", dirty: false };
+let runState = "idle";
+
+async function api(method, path, body) {
+  const options = { method, headers: {} };
+  if (body !== undefined) {
+    options.headers["Content-Type"] = "application/json";
+    options.body = JSON.stringify(body);
+  }
+  const response = await fetch(path, options);
+  let data = null;
+  try {
+    data = await response.json();
+  } catch {
+    // An answer that isn't JSON, such as an unexpected server error: the status says enough.
+  }
+  return { ok: response.ok, status: response.status, data };
+}
+
+// What a failed answer says, as a list of problems.
+function problemsOf(answer) {
+  const detail = answer.data && answer.data.detail;
+  if (typeof detail === "string") return [detail];
+  if (detail && Array.isArray(detail.problems)) return detail.problems;
+  if (Array.isArray(detail)) return detail.map((error) => `${error.loc.slice(1).join(".")}: ${error.msg}`);
+  return [`The server answered ${answer.status}.`];
+}
+
+function showList(list, items) {
+  list.replaceChildren(...items.map((item) => element("li", item)));
+  list.hidden = items.length === 0;
+}
+
+function showText(node, text) {
+  node.textContent = text || "";
+  node.hidden = !text;
+}
+
+function element(tag, text) {
+  const node = document.createElement(tag);
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+function duration(since) {
+  const seconds = Math.max(0, Math.round((Date.now() - new Date(since).getTime()) / 1000));
+  const hours = Math.floor(seconds / 3600);
+  const minutes = String(Math.floor((seconds % 3600) / 60)).padStart(2, "0");
+  return `${hours}:${minutes}:${String(seconds % 60).padStart(2, "0")}`;
+}
+
+function clockTime(when) {
+  return new Date(when).toLocaleString();
+}
+
+// --- Where the run is -------------------------------------------------------------------------------------------
+
+function describeState(status) {
+  const run = status.run;
+  if (status.state === "idle") return "Idle: no run in progress.";
+  if (status.state === "starting") return "Starting: checking the settings, Docker and the DB.";
+  if (!run) return "A run, check or job is in progress.";
+  if (run.mode === "check") return run.job ? `Check of the ${run.job} in progress.` : "Check in progress.";
+  if (run.mode === "job") return `Job ${run.job} in progress.`;
+  return "Run in progress.";
+}
+
+function showRun(status) {
+  runState = status.state;
+  page.runState.dataset.state = status.state;
+  page.runState.textContent = describeState(status);
+
+  const run = status.run;
+  const details = [];
+  if (run) {
+    details.push(["Started", `${clockTime(run.started_at)} (${duration(run.started_at)} ago)`]);
+    if (run.videos !== null) details.push(["Videos on YouTube", `${run.videos_made ?? 0} of ${run.videos}`]);
+    if (run.batch !== null) details.push(["Batch", String(run.batch)]);
+    if (run.step) details.push(["Step", `${run.step} (for ${duration(run.step_started_at)})`]);
+  }
+  page.runDetails.replaceChildren(...details.flatMap(([term, value]) => [element("dt", term), element("dd", value)]));
+  page.runDetails.hidden = details.length === 0;
+
+  showText(page.question, run && run.question
+    ? `Waiting for your answer in a pop-up on the desktop:\n${run.question}` : "");
+  showText(page.dbError, status.db_error);
+  page.start.disabled = status.state !== "idle";
+  page.settingsRunning.hidden = status.state === "idle";
+}
+
+function showMatches(matches) {
+  if (!matches) {
+    page.matchCounts.replaceChildren();
+    return;
+  }
+  const rows = [
+    ...matches.stages.map((stage) => [STAGE_LABELS[stage.job] || stage.job, stage.waiting]),
+    ...PAST_STAGES.map(([key, label]) => [label, matches[key]]),
+  ];
+  page.matchCounts.replaceChildren(...rows.map(([label, count]) => {
+    const row = element("tr");
+    row.append(element("td", label), element("td", String(count)));
+    return row;
+  }));
+}
+
+function showStatus(status) {
+  showRun(status);
+  showMatches(status.matches);
+}
+
+async function poll() {
+  try {
+    const answer = await api("GET", "/api/status");
+    if (!answer.ok) throw new Error(problemsOf(answer).join(" "));
+    showStatus(answer.data);
+    showText(page.connection, "");
+  } catch (error) {
+    page.start.disabled = true;
+    showText(page.connection, `Can't reach the page's server: ${error.message}. Is ui_server.py running?`);
+  } finally {
+    setTimeout(poll, POLL_MS);
+  }
+}
+
+page.startForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  page.start.disabled = true;
+  showList(page.startProblems, []);
+  try {
+    const answer = await api("POST", "/api/runs", { videos: Number(page.videos.value) });
+    if (answer.ok) {
+      showStatus(answer.data);
+    } else {
+      showList(page.startProblems, problemsOf(answer));
+      page.start.disabled = runState !== "idle";
+    }
+  } catch (error) {
+    showList(page.startProblems, [`Can't reach the page's server: ${error.message}`]);
+    page.start.disabled = runState !== "idle";
+  }
+});
+
+// --- Settings ---------------------------------------------------------------------------------------------------
+
+function resolve(schema) {
+  if (!schema.$ref) return schema;
+  return form.schema.$defs[schema.$ref.split("/").pop()];
+}
+
+function inputFor(path, schema, value) {
+  let input;
+  if (schema.type === "boolean") {
+    input = element("input");
+    input.type = "checkbox";
+    input.checked = value === true;
+  } else if (schema.type === "integer" || schema.type === "number") {
+    input = element("input");
+    input.type = "number";
+    input.step = schema.type === "integer" ? "1" : "any";
+    if (schema.minimum !== undefined) input.min = schema.minimum;
+    if (schema.maximum !== undefined) input.max = schema.maximum;
+    input.value = value ?? "";
+  } else if (schema.type === "array") {
+    input = element("textarea");
+    const items = Array.isArray(value) ? value : [];
+    input.rows = Math.min(Math.max(items.length, 2), 12);
+    input.value = items.join("\n");
+  } else if (schema.enum) {
+    input = element("select");
+    input.append(...schema.enum.map((option) => element("option", option)));
+    input.value = value ?? "";
+  } else if (MULTILINE.has(path)) {
+    input = element("textarea");
+    input.rows = 4;
+    input.value = value ?? "";
+  } else {
+    input = element("input");
+    input.type = "text";
+    input.value = value ?? "";
+  }
+  input.id = `setting-${path}`;
+  input.dataset.path = path;
+  return input;
+}
+
+function fieldFor(path, key, schema, value) {
+  const field = element("div");
+  field.className = "field";
+  const label = element("label", key);
+  label.htmlFor = `setting-${path}`;
+  field.append(label, inputFor(path, schema, value));
+  if (schema.type === "array") field.append(Object.assign(element("span", "One per line."), { className: "hint" }));
+  return field;
+}
+
+function fieldsetFor(path, schema, values) {
+  const fieldset = element("fieldset");
+  fieldset.append(element("legend", path));
+  const nested = [];
+  for (const [key, property] of Object.entries(schema.properties)) {
+    const resolved = resolve(property);
+    const childPath = `${path}.${key}`;
+    const value = values ? values[key] : undefined;
+    if (resolved.type === "object") nested.push(fieldsetFor(childPath, resolved, value));
+    else fieldset.append(fieldFor(childPath, key, resolved, value));
+  }
+  fieldset.append(...nested);
+  return fieldset;
+}
+
+function drawSettings(answer) {
+  form.schema = answer.json_schema;
+  form.version = answer.version;
+  form.dirty = false;
+  const values = answer.values || {};
+  page.settingsFields.replaceChildren(...Object.entries(form.schema.properties).map(
+    ([section, property]) => fieldsetFor(section, resolve(property), values[section])));
+  page.settingsNew.hidden = answer.exists;
+  page.settingsForm.hidden = false;
+  const videoCount = values.run && values.run.video_count;
+  if (!page.videos.value && Number.isInteger(videoCount)) page.videos.value = videoCount;
+}
+
+function readInput(schema, input) {
+  if (schema.type === "boolean") return input.checked;
+  if (schema.type === "integer" || schema.type === "number") return input.value === "" ? null : Number(input.value);
+  if (schema.type === "array") {
+    const lines = input.value.split("\n").filter((line) => line.trim() !== "");
+    const numbers = ["integer", "number"].includes(resolve(schema.items || {}).type);
+    return numbers ? lines.map((line) => Number(line.trim())) : lines;
+  }
+  return input.value;
+}
+
+function readSettings(path, schema) {
+  const values = {};
+  for (const [key, property] of Object.entries(schema.properties)) {
+    const resolved = resolve(property);
+    const childPath = path ? `${path}.${key}` : key;
+    if (resolved.type === "object") {
+      values[key] = readSettings(childPath, resolved);
+    } else {
+      values[key] = readInput(resolved, document.getElementById(`setting-${childPath}`));
+    }
+  }
+  return values;
+}
+
+async function loadSettings() {
+  showText(page.settingsMessage, "");
+  showList(page.settingsProblems, []);
+  try {
+    const answer = await api("GET", "/api/settings");
+    if (answer.ok) {
+      drawSettings(answer.data);
+    } else {
+      page.settingsForm.hidden = true;
+      showList(page.settingsProblems, problemsOf(answer));
+    }
+  } catch (error) {
+    showList(page.settingsProblems, [`Can't reach the page's server: ${error.message}`]);
+  }
+}
+
+page.settingsForm.addEventListener("input", () => {
+  form.dirty = true;
+});
+
+page.settingsForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  page.save.disabled = true;
+  showText(page.settingsMessage, "");
+  showList(page.settingsProblems, []);
+  try {
+    const answer = await api("PUT", "/api/settings", { values: readSettings("", form.schema), version: form.version });
+    if (answer.ok) {
+      form.version = answer.data.version;
+      form.dirty = false;
+      page.settingsNew.hidden = true;
+      showText(page.settingsMessage, `Saved at ${new Date().toLocaleTimeString()}.`);
+    } else {
+      showList(page.settingsProblems, problemsOf(answer));
+    }
+  } catch (error) {
+    showList(page.settingsProblems, [`Can't reach the page's server: ${error.message}`]);
+  } finally {
+    page.save.disabled = false;
+  }
+});
+
+page.reload.addEventListener("click", () => {
+  if (form.dirty && !window.confirm("Discard the changes you haven't saved?")) return;
+  loadSettings();
+});
+
+window.addEventListener("beforeunload", (event) => {
+  if (form.dirty) event.preventDefault();
+});
+
+poll();
+loadSettings();

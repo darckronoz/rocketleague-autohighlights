@@ -14,28 +14,46 @@ from autohighlights_common.matches import MatchStatus
 from fakes import EXAMPLE_SETTINGS, FakeMatches, match
 from popups import NO_WINDOW
 from settings import EXAMPLE_FILE, Settings, read_settings_file, settings_version
-from status import RunStatus, status_file
-from ui_server import NEW_PROCESS_GROUP, RunLauncher, create_app, parse_arguments
+from status import RunResult, RunStatus, status_file
+from ui_server import NEW_PROCESS_GROUP, Ended, Launched, RunLauncher, create_app, parse_arguments
 
 OWN_PID = 4242
+OWN_RUN = Launched("run", OWN_PID)
+NOW = datetime(2026, 12, 9, 10, 52).astimezone()
+UNCHECKED = {"state": "unchecked", "checked_at": None, "cause": None, "problems": []}
 
 
 class FakeLauncher:
-    """A fake `RunLauncher`: `pid` is the run it started that still goes on, if any."""
+    """A fake `RunLauncher`: `current` is the run or check it started that goes on, if any, until `finish` ends it."""
 
-    def __init__(self, pid: int | None = None, error: OSError | None = None):
-        self.pid = pid
+    def __init__(self, current: Launched | None = None, error: OSError | None = None):
+        self.current = current
         self.error = error
-        self.started: list[int] = []
+        # Each start, as "run <videos>" or "check".
+        self.started: list[str] = []
+        self._ended: Ended | None = None
 
-    def start(self, videos: int) -> None:
+    def start_run(self, videos: int) -> None:
+        self._start("run", f"run {videos}")
+
+    def start_check(self) -> None:
+        self._start("check", "check")
+
+    def running(self) -> Launched | None:
+        return self.current
+
+    def ended(self) -> Ended | None:
+        ended, self._ended = self._ended, None
+        return ended
+
+    def finish(self, exit_code: int, result: RunResult | None = None) -> None:
+        self._ended, self.current = Ended(self.current.launch, exit_code, result), None
+
+    def _start(self, launch: str, call: str) -> None:
         if self.error:
             raise self.error
-        self.started.append(videos)
-        self.pid = OWN_PID
-
-    def running(self) -> int | None:
-        return self.pid
+        self.started.append(call)
+        self.current = Launched(launch, OWN_PID)
 
 
 def db_down():
@@ -61,7 +79,7 @@ def files(tmp_path):
 def client(files, matches=None, launcher=None) -> TestClient:
     app = create_app(matches if matches is not None else FakeMatches(), launcher or FakeLauncher(),
                      settings_file=files / "settings.toml", example_file=EXAMPLE_FILE, env_file=files / ".env",
-                     page_dir=files / "page")
+                     page_dir=files / "page", clock=lambda: NOW)
     return TestClient(app, base_url="http://127.0.0.1")
 
 
@@ -94,6 +112,7 @@ def test_status_counts_the_matches_waiting_for_each_stage_and_past_them(files):
             "processing": 1, "waiting_for_user": 1, "failed": 1, "uploaded": 1, "cleaned": 2,
         },
         "db_error": None,
+        "check": UNCHECKED,
     }
 
 
@@ -122,7 +141,7 @@ def test_status_ignores_the_file_a_killed_run_left(files):
 
 
 def test_status_says_the_run_it_started_is_starting_until_it_holds_the_lock(files):
-    answer = client(files, launcher=FakeLauncher(pid=OWN_PID)).get("/api/status").json()
+    answer = client(files, launcher=FakeLauncher(OWN_RUN)).get("/api/status").json()
 
     assert (answer["state"], answer["run"]) == ("starting", None)
 
@@ -130,8 +149,8 @@ def test_status_says_the_run_it_started_is_starting_until_it_holds_the_lock(file
 def test_status_without_the_db_trusts_only_the_status_of_its_own_run(files):
     write_status(files)
 
-    own = client(files, db_down, FakeLauncher(pid=OWN_PID)).get("/api/status").json()
-    other = client(files, db_down, FakeLauncher(pid=7)).get("/api/status").json()
+    own = client(files, db_down, FakeLauncher(OWN_RUN)).get("/api/status").json()
+    other = client(files, db_down, FakeLauncher(Launched("run", 7))).get("/api/status").json()
     none = client(files, db_down).get("/api/status").json()
 
     assert (own["state"], own["run"]["pid"]) == ("running", OWN_PID)
@@ -147,11 +166,11 @@ def test_start_runs_the_pipeline_for_the_videos_asked_for(files):
 
     assert answer.status_code == HTTPStatus.ACCEPTED
     assert answer.json()["state"] == "starting"
-    assert launcher.started == [3]
+    assert launcher.started == ["run 3"]
 
 
 @pytest.mark.parametrize(("matches", "launcher"), [(FakeMatches(locked=True), FakeLauncher()),
-                                                   (FakeMatches(), FakeLauncher(pid=OWN_PID))])
+                                                   (FakeMatches(), FakeLauncher(OWN_RUN))])
 def test_start_refuses_while_a_run_is_in_progress(files, matches, launcher):
     answer = client(files, matches, launcher).post("/api/runs", json={"videos": 3})
 
@@ -279,23 +298,54 @@ def test_json_without_its_content_type_is_refused(files):
     assert launcher.started == []
 
 
-def test_run_launcher_runs_the_pipeline_with_the_environment_it_was_given(tmp_path):
-    (tmp_path / "run_pipeline.py").write_text(
-        "import os, sys, time\n"
-        "time.sleep(0.5)\n"
-        "open('ran.txt', 'w').write(' '.join(sys.argv[1:]) + ' ' + os.environ['MARK'])\n",
-        encoding="utf-8")
-    launcher = RunLauncher({**os.environ, "MARK": "given"}, folder=tmp_path)
+FAKE_PIPELINE = """\
+import os, sys, time
+from pathlib import Path
 
-    assert launcher.running() is None
-    launcher.start(4)
-    assert launcher.running() is not None
+arguments = sys.argv[1:]
+result = Path(arguments[arguments.index("--result") + 1])
+time.sleep(0.5)
+Path("ran.txt").write_text(" ".join(arguments[:arguments.index("--result")]) + " " + os.environ["MARK"])
+if "--check" in arguments:
+    result.write_text('{"succeeded": false, "notices": ["The check stopped: 1 check failed."]}')
+    sys.exit(1)
+"""
 
+
+def wait_for_the_end(launcher: RunLauncher) -> Ended:
     deadline = time.monotonic() + 10
-    while launcher.running() is not None and time.monotonic() < deadline:
+    while (ended := launcher.ended()) is None:
+        assert time.monotonic() < deadline, "it did not end"
         time.sleep(0.05)
+    return ended
+
+
+def test_run_launcher_runs_the_pipeline_with_the_environment_it_was_given(tmp_path):
+    (tmp_path / "run_pipeline.py").write_text(FAKE_PIPELINE, encoding="utf-8")
+    launcher = RunLauncher({**os.environ, "MARK": "given"}, folder=tmp_path, results=tmp_path)
+
     assert launcher.running() is None
+    launcher.start_run(4)
+    assert launcher.running().launch == "run"
+    assert launcher.ended() is None
+
+    assert wait_for_the_end(launcher) == Ended("run", 0, None)
+    assert launcher.running() is None
+    assert launcher.ended() is None
     assert (tmp_path / "ran.txt").read_text(encoding="utf-8") == "--videos 4 given"
+
+
+def test_run_launcher_says_how_a_check_ended_from_its_result_then_removes_it(tmp_path):
+    (tmp_path / "run_pipeline.py").write_text(FAKE_PIPELINE, encoding="utf-8")
+    launcher = RunLauncher({**os.environ, "MARK": "given"}, folder=tmp_path, results=tmp_path)
+
+    launcher.start_check()
+    assert launcher.running().launch == "check"
+
+    assert wait_for_the_end(launcher) == Ended(
+        "check", 1, RunResult(succeeded=False, notices=["The check stopped: 1 check failed."]))
+    assert (tmp_path / "ran.txt").read_text(encoding="utf-8") == "--check given"
+    assert list(tmp_path.glob("autohighlights-result-*")) == []
 
 
 def test_parse_arguments_takes_the_port():
@@ -307,3 +357,145 @@ def test_parse_arguments_takes_the_port():
 def test_run_launcher_starts_the_run_without_a_window_in_a_process_group_of_its_own():
     assert NO_WINDOW == subprocess.CREATE_NO_WINDOW
     assert NEW_PROCESS_GROUP == subprocess.CREATE_NEW_PROCESS_GROUP
+
+CHECK_FAILED = RunResult(succeeded=False, notices=[
+    "The check stopped: 1 check failed. Fix what it says, then try again.",
+    "Not ready: renderer exited with code 79: Cannot connect to OBS on port 4455. Is OBS open?"])
+DOCKER_DOWN = RunResult(succeeded=False, notices=[
+    "The run stopped: Docker is not running. Start Docker Desktop, then try again.",
+    "Match 0b7d waits for you: OBS is not running. The next run asks you about it."])
+FAILED_MATCH = "Failed in the renderer: 0b7d: Render rejected: corrupted."
+
+
+def checked(page: TestClient, launcher: FakeLauncher, exit_code: int = 0, result: RunResult | None = None) -> dict:
+    """The indicator once a check from the page ended with `exit_code` and `result`."""
+    assert page.post("/api/checks").status_code == HTTPStatus.ACCEPTED
+    launcher.finish(exit_code, result)
+    return page.get("/api/status").json()["check"]
+
+
+def ran(page: TestClient, launcher: FakeLauncher, exit_code: int = 0, result: RunResult | None = None) -> dict:
+    """The indicator once a run from the page ended with `exit_code` and `result`."""
+    assert page.post("/api/runs", json={"videos": 1}).status_code == HTTPStatus.ACCEPTED
+    launcher.finish(exit_code, result)
+    return page.get("/api/status").json()["check"]
+
+
+def test_check_starts_a_check_and_the_indicator_says_it_is_checking(files):
+    launcher = FakeLauncher()
+
+    answer = client(files, launcher=launcher).post("/api/checks")
+
+    assert answer.status_code == HTTPStatus.ACCEPTED
+    assert launcher.started == ["check"]
+    assert (answer.json()["state"], answer.json()["check"]["state"]) == ("starting", "checking")
+
+
+@pytest.mark.parametrize(("matches", "launcher"), [(FakeMatches(locked=True), FakeLauncher()),
+                                                   (FakeMatches(), FakeLauncher(OWN_RUN))])
+def test_check_refuses_while_a_run_is_in_progress(files, matches, launcher):
+    answer = client(files, matches, launcher).post("/api/checks")
+
+    assert answer.status_code == HTTPStatus.CONFLICT
+    assert answer.json() == {"detail": "A run, check or job is in progress. Start a check once it ends."}
+    assert launcher.started == []
+
+
+def test_check_says_when_it_cannot_start(files):
+    answer = client(files, launcher=FakeLauncher(error=FileNotFoundError("no python.exe"))).post("/api/checks")
+
+    assert answer.status_code == HTTPStatus.INTERNAL_SERVER_ERROR
+    assert answer.json() == {"detail": "Could not start the check: no python.exe"}
+
+
+def test_the_indicator_is_ready_once_a_check_passes(files):
+    launcher = FakeLauncher()
+
+    check = checked(client(files, launcher=launcher), launcher, 0, RunResult(succeeded=True))
+
+    assert check == {"state": "ready", "checked_at": NOW.isoformat(), "cause": None, "problems": []}
+
+
+def test_the_indicator_lists_each_problem_a_failed_check_found(files):
+    launcher = FakeLauncher()
+
+    check = checked(client(files, launcher=launcher), launcher, 1, CHECK_FAILED)
+
+    assert check == {"state": "attention", "checked_at": NOW.isoformat(), "cause": "check",
+                     "problems": CHECK_FAILED.notices}
+
+
+def test_the_indicator_says_a_check_failed_without_a_result(files):
+    launcher = FakeLauncher()
+
+    check = checked(client(files, launcher=launcher), launcher, 1)
+
+    assert check["problems"] == ["The check ended with exit code 1 and left no result. Its log may say why."]
+
+
+def test_once_ready_a_run_that_stops_turns_the_indicator_to_attention_with_why(files):
+    launcher = FakeLauncher()
+    page = client(files, launcher=launcher)
+    checked(page, launcher)
+
+    check = ran(page, launcher, 1, DOCKER_DOWN)
+
+    assert check == {"state": "attention", "checked_at": NOW.isoformat(), "cause": "run",
+                     "problems": ["The run stopped: Docker is not running. Start Docker Desktop, then try again."]}
+
+
+def test_once_ready_a_run_that_failed_a_match_turns_the_indicator_to_attention(files):
+    launcher = FakeLauncher()
+    page = client(files, launcher=launcher)
+    checked(page, launcher)
+
+    check = ran(page, launcher, 0, RunResult(succeeded=True, failed=[FAILED_MATCH]))
+
+    assert (check["state"], check["cause"], check["problems"]) == ("attention", "run", [FAILED_MATCH])
+
+
+def test_once_ready_a_run_that_stops_without_a_result_says_its_exit_code(files):
+    launcher = FakeLauncher()
+    page = client(files, launcher=launcher)
+    checked(page, launcher)
+
+    check = ran(page, launcher, 1)
+
+    assert check["problems"] == ["The run ended with exit code 1 and left no result. Its log may say why."]
+
+
+def test_once_ready_a_run_that_goes_well_leaves_the_indicator_ready(files):
+    launcher = FakeLauncher()
+    page = client(files, launcher=launcher)
+    checked(page, launcher)
+
+    check = ran(page, launcher, 0, RunResult(succeeded=True, notices=["Uploads paused: quota."]))
+
+    assert check["state"] == "ready"
+
+
+def test_before_any_check_a_run_that_fails_leaves_the_indicator_unchecked(files):
+    launcher = FakeLauncher()
+    stopped = RunResult(succeeded=False, notices=["The run stopped: Docker is not running."], failed=[FAILED_MATCH])
+
+    check = ran(client(files, launcher=launcher), launcher, 1, stopped)
+
+    assert check == UNCHECKED
+
+
+def test_while_checking_again_the_indicator_drops_what_the_last_check_found(files):
+    launcher = FakeLauncher()
+    page = client(files, launcher=launcher)
+    checked(page, launcher, 1, CHECK_FAILED)
+
+    page.post("/api/checks")
+
+    assert page.get("/api/status").json()["check"] == {**UNCHECKED, "state": "checking"}
+
+
+def test_a_check_that_passes_after_a_failure_makes_the_indicator_ready_again(files):
+    launcher = FakeLauncher()
+    page = client(files, launcher=launcher)
+    checked(page, launcher, 1, CHECK_FAILED)
+
+    assert checked(page, launcher)["state"] == "ready"

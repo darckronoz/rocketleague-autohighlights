@@ -19,17 +19,19 @@ DEFAULT_PORT = 5432
 WAITING_IN = "status = %s AND (video_title IS NULL OR NOT %s)"
 # The edited matches with a title and description whose video or thumbnail YouTube doesn't have yet.
 WAITING_UPLOAD = "status = %s AND video_title IS NOT NULL AND video_description IS NOT NULL AND NOT thumbnail_set"
+# The columns `_to_match` reads.
+MATCH_COLUMNS = "id, ballchasing_id, download_url, pro_players, replay_players, rendered_player, replay_stats"
 # The match a job takes next: the oldest waiting in a status.
 NEXT_MATCH_QUERY = f"""
-    SELECT id, ballchasing_id, download_url, pro_players, replay_players
+    SELECT {MATCH_COLUMNS}
     FROM matches
     WHERE {WAITING_IN}
     ORDER BY created_at, id
     LIMIT 1
 """
 # The oldest failed match whose files are still recorded, for the cleaner.
-NEXT_FAILED_WITH_FILES_QUERY = """
-    SELECT id, ballchasing_id, download_url, pro_players, replay_players
+NEXT_FAILED_WITH_FILES_QUERY = f"""
+    SELECT {MATCH_COLUMNS}
     FROM matches
     WHERE status = %s AND EXISTS (SELECT 1 FROM match_files WHERE match_files.match_id = matches.id)
     ORDER BY created_at, id
@@ -123,6 +125,45 @@ class MatchPlayer(JsonbEntry):
 
 
 @dataclass(frozen=True)
+class PlayerStats(JsonbEntry):
+    """What a player did in the replay, as stored in the `replay_stats` JSONB object. The platform ID is the one a
+    ProPlayer has."""
+
+    platform: str | None
+    platform_id: str | None
+    team: str
+    score: int = 0
+    goals: int = 0
+    assists: int = 0
+    saves: int = 0
+    epic_saves: int = 0
+    shots: int = 0
+    flip_resets: int = 0
+    demos_inflicted: int = 0
+    demos_taken: int = 0
+
+
+@dataclass(frozen=True)
+class MatchStats:
+    """The stats of the replay's players, as stored in the `replay_stats` JSONB object."""
+
+    overtime: bool
+    players: tuple[PlayerStats, ...]
+
+    @classmethod
+    def from_dict(cls, data: dict) -> Self:
+        return cls(data["overtime"], tuple(PlayerStats.from_dict(player) for player in data["players"]))
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+    def of(self, player: ProPlayer) -> PlayerStats | None:
+        """The stats of `player`, found by platform ID, or None if they are not in the replay."""
+        return next((stats for stats in self.players
+                     if (stats.platform, stats.platform_id) == (player.platform, player.platform_id)), None)
+
+
+@dataclass(frozen=True)
 class Match:
     id: int
     ballchasing_id: UUID
@@ -130,6 +171,10 @@ class Match:
     pro_players: tuple[ProPlayer, ...]
     # Empty until the match is rendered.
     players: tuple[MatchPlayer, ...] = ()
+    # The pro whose view was recorded, once the match is rendered.
+    rendered_player: ProPlayer | None = None
+    # None until the match is downloaded, and for the matches downloaded before the stats were stored.
+    stats: MatchStats | None = None
 
 
 @dataclass(frozen=True)
@@ -269,6 +314,13 @@ class MatchRepository:
 
     def update_status(self, match_id: int, status: MatchStatus) -> None:
         self._update(match_id, "UPDATE matches SET status = %s WHERE id = %s", (status.value, match_id))
+
+    def mark_downloaded(self, match_id: int, stats: MatchStats) -> None:
+        self._update(
+            match_id,
+            "UPDATE matches SET status = %s, replay_stats = %s WHERE id = %s",
+            (MatchStatus.DOWNLOADED.value, Jsonb(stats.to_dict()), match_id),
+        )
 
     def mark_rendered(self, match_id: int, player: ProPlayer, players: Sequence[MatchPlayer]) -> None:
         self._update(
@@ -465,11 +517,13 @@ class MatchRepository:
 
 
 def _to_match(row: tuple) -> Match:
-    match_id, ballchasing_id, download_url, pro_players, replay_players = row
+    match_id, ballchasing_id, download_url, pro_players, replay_players, rendered_player, replay_stats = row
     return Match(
         id=match_id,
         ballchasing_id=ballchasing_id,
         download_url=download_url,
         pro_players=tuple(ProPlayer.from_dict(player) for player in pro_players),
         players=tuple(MatchPlayer.from_dict(player) for player in replay_players or ()),
+        rendered_player=ProPlayer.from_dict(rendered_player) if rendered_player else None,
+        stats=MatchStats.from_dict(replay_stats) if replay_stats else None,
     )

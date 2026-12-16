@@ -191,8 +191,16 @@ class MomentRules(Section):
         return self
 
 
+class LlmSettings(Section):
+    # A model of Ollama's library, such as gemma3:4b.
+    model: Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._:/-]*$")]
+    retries: NonNegativeInt
+    banned_words: list[Text]
+
+
 class MetadataSettings(Section):
     title_phrases: Annotated[list[str], Field(min_length=1)]
+    bad_title_phrases: Annotated[list[str], Field(min_length=1)]
     title_tag: str
     description: str
     # The SSL badge's file name, in the assets folder.
@@ -201,9 +209,10 @@ class MetadataSettings(Section):
     thumbnail_height: Annotated[int, Field(ge=360, le=720)]
     # At 1.43 or more, the thumbnail's frame, centred across, leaves out the boost meter on the right 15% of the frame.
     zoom: Annotated[float, Field(ge=1.43, le=3)]
+    llm: LlmSettings
     moment: MomentRules
 
-    @field_validator("title_phrases")
+    @field_validator("title_phrases", "bad_title_phrases")
     @classmethod
     def phrases_fit(cls, phrases: list[str]) -> list[str]:
         for phrase in phrases:

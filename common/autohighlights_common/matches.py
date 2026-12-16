@@ -378,12 +378,13 @@ class MatchRepository:
         rows = self._connection.execute("SELECT video_title FROM matches WHERE video_title IS NOT NULL").fetchall()
         return {title for (title,) in rows}
 
-    def set_metadata(self, match_id: int, title: str, description: str) -> None:
-        """Give the match's video its YouTube title and description, which lets the uploader take it."""
+    def set_metadata(self, match_id: int, title: str, description: str, warning: str | None = None) -> None:
+        """Give the match's video its YouTube title and description, which lets the uploader take it. `warning` is a
+        problem that didn't stop the match, such as the LLM writing nothing usable."""
         self._update(
             match_id,
-            "UPDATE matches SET video_title = %s, video_description = %s WHERE id = %s",
-            (title, description, match_id),
+            "UPDATE matches SET video_title = %s, video_description = %s, warning = %s WHERE id = %s",
+            (title, description, warning, match_id),
         )
 
     def try_lock(self, name: str) -> bool:

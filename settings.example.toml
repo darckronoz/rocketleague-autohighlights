@@ -106,8 +106,9 @@ demolished = "DEMO"
 
 # The thumbnail, the title and the description.
 [metadata]
-# Each video's title is one of these, with the POV player's name as {name}, exactly once. A player's videos only
-# repeat a phrase once every phrase was used. No < or >: YouTube refuses them.
+# An LLM writes each video's title and description (see [metadata.llm]). It writes titles in the style of these phrases
+# when the POV player won, with their name as {name}, exactly once. When it can't, the title is one of them: a player's
+# videos only repeat a phrase once every phrase was used. No < or >: YouTube refuses them.
 title_phrases = [
     "{name} dominando SSL, no tiene comparación",
     "Así juega un PRO en SSL: {name}",
@@ -150,9 +151,28 @@ title_phrases = [
     "{name} manda en el lobby de SSL",
     "Cuando un PRO juega ranked: {name}",
 ]
-# Added to the title when it still fits in YouTube's 100 characters.
+# The same, for a match the POV player lost or drew: light teasing about the match, nothing about the person.
+bad_title_phrases = [
+    "{name} nos demuestra que en SSL también son humanos",
+    "{name} nos muestra cómo no jugar en SSL",
+    "Hasta {name} tiene días malos en SSL",
+    "Ni los PRO se salvan: {name} en SSL",
+    "{name} y la partida que querrá olvidar",
+    "El SSL no perdona ni a {name}",
+    "A {name} hoy no le salió nada en SSL",
+    "Lo que NO debes hacer en SSL, por {name}",
+    "{name} también sufre en SSL",
+    "¿Qué le pasó a {name} en esta partida?",
+    "El día para olvidar de {name} en SSL",
+    "{name} descubre lo difícil que es el SSL",
+    "El ranked pone en su sitio a {name}",
+    "Nadie es invencible: {name} en SSL",
+    "{name} y el ranked hoy no se llevaron bien",
+]
+# Added to the title of a match the POV player won, when it still fits in YouTube's 100 characters.
 title_tag = " | Rocket League competitivo de alto nivel"
-# Every video's description, up to 5000 bytes. No < or >.
+# The LLM writes each description in the style of this one. When it can't, the description is this one. Up to 5000
+# bytes. No < or >.
 description = """Rocket League de alto nivel.
 
 Si te gustó la jugada, dale like 👍 y suscríbete 🔔 para ver más partidas de pros y SSL todos los días."""
@@ -164,6 +184,45 @@ thumbnail_height = 720
 # The thumbnail shows the frame zoomed this much, from 1.43 (which leaves out the boost meter) to 3. From a 2560x1440
 # render, a zoom of 2 or less is never upscaled to 1280x720.
 zoom = 1.5
+
+# The LLM that writes the titles and descriptions from the POV player's stats. It runs on this PC, in Docker, with
+# Ollama (see llm/README.md).
+[metadata.llm]
+# A model of https://ollama.com/library. A run downloads it the first time.
+model = "gemma4:e4b"
+# How many times it is asked again when it can't be reached or what it wrote can't be used. After the last, the title is
+# one of the phrases above, with a warning.
+retries = 3
+# What it can't write, as whole words, in any case: what tells who won, and insults.
+banned_words = [
+    "victoria",
+    "derrota",
+    "empate",
+    "gana",
+    "ganan",
+    "ganó",
+    "ganar",
+    "ganando",
+    "ganador",
+    "pierde",
+    "pierden",
+    "perdió",
+    "perdiendo",
+    "perdedor",
+    "vence",
+    "venció",
+    "basura",
+    "fracasado",
+    "idiota",
+    "inútil",
+    "malísimo",
+    "manco",
+    "noob",
+    "patético",
+    "ridículo",
+    "tonto",
+    "vergüenza",
+]
 
 # The moment the thumbnail shows: the POV player in the air, with the ball in front of their car, just before they hit
 # it. If that never happens, the same on the ground. Distances are in Unreal units, between the centres of the car

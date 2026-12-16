@@ -1,0 +1,48 @@
+name: autohighlights-llm
+
+services:
+  ollama:
+    image: &image ollama/ollama:0.40.22
+    restart: unless-stopped
+    volumes:
+      - models:/root/.ollama
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  # Downloads the model the metadata job uses, if it isn't downloaded yet, then exits. The download's progress is
+  # thousands of lines, so only its last one is printed, which says what went wrong.
+  model:
+    image: *image
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        ollama show "$$LLM_MODEL" > /dev/null 2>&1 && exit 0
+        echo "Downloading $$LLM_MODEL. This can take a while."
+        ollama pull "$$LLM_MODEL" > /tmp/pull.log 2>&1 && exit 0
+        tail -n 1 /tmp/pull.log
+        exit 1
+    depends_on:
+      ollama:
+        condition: service_healthy
+    environment:
+      OLLAMA_HOST: http://ollama:11434
+      # The orchestrator sets it from settings.toml.
+      LLM_MODEL: ${LLM_MODEL:?LLM_MODEL is not set. The orchestrator sets it from metadata.llm.model in settings.toml}
+
+volumes:
+  models:
+
+networks:
+  default:
+    name: autohighlights
+    external: true

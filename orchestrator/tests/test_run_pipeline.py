@@ -426,8 +426,9 @@ def test_run_pipeline_takes_the_run_settings_and_passes_the_jobs_theirs(log):
 
 
 START_CALLS = ["docker", "db", "migrate"]
-CHECKED = [f"{job} {CHECK}" for job in
-           ("scraper", "downloader", "renderer", "editor", "metadata", "uploader", "cleaner")]
+LLM_CALLS = ["ollama", "model"]
+CHECKED = [*LLM_CALLS, *(f"{job} {CHECK}" for job in
+                         ("scraper", "downloader", "renderer", "editor", "metadata", "uploader", "cleaner"))]
 OBS_CLOSED = "Cannot connect to OBS on port 4455. Is OBS open?"
 
 
@@ -503,6 +504,16 @@ def test_run_pipeline_check_only_lists_what_is_not_ready(log, caplog):
     assert caplog.messages[-1] == "Check stopped: 1 check failed. Fix what it says, then try again."
 
 
+def test_run_pipeline_goes_on_without_the_llm_but_a_check_does_not_pass(log):
+    for check_only, passes in [(False, True), (True, False)]:
+        jobs = FakeJobs(FakeMatches(), new_replays=1, ollama=[exits(1, "no GPU")])
+        run = fake_run(log, jobs)
+
+        assert run_pipeline(run, EXAMPLE_SETTINGS, "1", check_only) is passes
+
+        assert "ollama exited with code 1: no GPU" in run.notices[-1]
+
+
 def test_run_pipeline_check_only_does_not_check_while_another_run_is_in_progress(log):
     jobs = FakeJobs(FakeMatches(locked=True))
     run = fake_run(log, jobs)
@@ -538,7 +549,7 @@ def test_run_pipeline_keeps_the_status_for_the_ui_while_it_holds_the_run_lock(lo
     assert seen[:len(START_CALLS)] == [(name, None) for name in START_CALLS]
     name, first = seen[len(START_CALLS)]
     assert (name, first.mode, first.videos, first.videos_made, first.batch, first.step) == (
-        "scraper", "run", 1, 0, None, "Checking the scraper")
+        "ollama", "run", 1, 0, None, "Starting Ollama")
     name, last = seen[-1]
     assert (name, last.batch, last.videos_made, last.step) == (
         "cleaner", 1, 1, "Cleaning the files of the uploaded and failed matches")
@@ -780,7 +791,7 @@ def test_run_one_job_starts_as_a_run_does_then_runs_only_that_job_once(log, capl
 
     assert run_one_job(run, EXAMPLE_SETTINGS, job_run_step(job, None, False)) is True
 
-    assert jobs.calls == [*START_CALLS, job]
+    assert jobs.calls == [*START_CALLS, *(LLM_CALLS if job == "metadata" else []), job]
     assert run.environ["EDITOR_SETTINGS"]
     assert run.notices == []
     assert not any("Not ready" in message or "Everything is ready" in message for message in caplog.messages)
@@ -802,6 +813,16 @@ def test_run_one_job_with_check_runs_only_that_job_s_check(log, caplog):
 
     assert jobs.calls == [*START_CALLS, f"editor {CHECK}"]
     assert "Checking the editor." in caplog.messages
+
+
+def test_run_one_job_runs_the_metadata_job_without_the_llm_but_its_check_does_not_pass(log):
+    for check_only, passes, calls in [(False, True, ["ollama", "metadata"]), (True, False, ["ollama"])]:
+        jobs = FakeJobs(FakeMatches(), ollama=[exits(1, "no GPU")])
+        step = job_run_step("metadata", None, check_only)
+
+        assert run_one_job(fake_run(log, jobs), EXAMPLE_SETTINGS, step, check_only) is passes
+
+        assert jobs.calls == [*START_CALLS, *calls]
 
 
 def test_run_one_job_says_how_the_job_failed_without_trying_it_again(log, caplog):

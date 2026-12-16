@@ -104,6 +104,10 @@ def test_job_environment_passes_the_folders_as_absolute_paths():
     }
 
 
+def test_job_environment_passes_the_model_ollama_downloads():
+    assert job_environment(SETTINGS)["LLM_MODEL"] == SETTINGS.metadata.llm.model
+
+
 def test_job_environment_passes_each_job_the_sections_it_reads(monkeypatch):
     environment = job_environment(SETTINGS)
 

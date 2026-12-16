@@ -1,6 +1,7 @@
 """Give the video of the oldest edited match without a title its thumbnail, YouTube title and description, which lets
 the uploader take it."""
 
+import functools
 import shutil
 import sys
 import time
@@ -19,9 +20,11 @@ from autohighlights_common.settings import MetadataJobSettings
 
 from errors import MetadataFailed
 from framing import Crop
+from llm import ask
 from moment import POV_SUFFIX, RENDER_AGAIN, Moment, pick_moment, read_pov_timeline
-from phrases import choose_title, clean_name
+from phrases import clean_name
 from thumbnail import draw_thumbnail, extract_frame, trimmed_badge
+from writer import AskLlm, Draft, VideoText, write_text
 
 VIDEO_SUFFIX = ".mp4"
 THUMBNAIL_SUFFIX = ".png"
@@ -34,7 +37,7 @@ class Metadata:
     name: str
     moment: Moment
     thumbnail: Path
-    title: str
+    text: VideoText
 
 
 @contextmanager
@@ -65,11 +68,11 @@ def pov_name(players: Sequence[MatchPlayer]) -> str:
 
 
 def create(match: Match, render: Path, badge: Image.Image, used_titles: Collection[str], work_dir: Path,
-           thumbnails_dir: Path, settings: MetadataJobSettings) -> Metadata:
+           thumbnails_dir: Path, settings: MetadataJobSettings, ask_llm: AskLlm) -> Metadata:
     metadata = settings.metadata
     name = pov_name(match.players)
-    # Chosen first: a name no title fits fails the match before any thumbnail is saved.
-    title = choose_title(name, used_titles, metadata.title_phrases, metadata.title_tag)
+    # Written first: a name no title fits fails the match before any thumbnail is saved.
+    text = write_text(match, name, used_titles, settings, ask_llm)
     video = probe(render)
     samples = read_pov_timeline(render.with_name(f"{match.ballchasing_id}{POV_SUFFIX}"), video.seconds)
     moment = pick_moment(samples, video.seconds, video.width / video.height, metadata.moment, Crop(metadata.zoom))
@@ -79,7 +82,7 @@ def create(match: Match, render: Path, badge: Image.Image, used_titles: Collecti
     draw_thumbnail(frame, badge_file, name, settings.channel.language, metadata.thumbnail_width, partial)
     thumbnail = thumbnails_dir / f"{match.ballchasing_id}{THUMBNAIL_SUFFIX}"
     partial.replace(thumbnail)
-    return Metadata(name, moment, thumbnail, title)
+    return Metadata(name, moment, thumbnail, text)
 
 
 def describe(moment: Moment) -> str:
@@ -93,6 +96,7 @@ def main() -> None:
     renders_dir = Path(require_env("RENDERS_DIR"))
     thumbnails_dir = Path(require_env("THUMBNAILS_DIR"))
     assets_dir = Path(require_env("ASSETS_DIR"))
+    ask_llm = functools.partial(ask, require_env("LLM_URL"), settings.metadata.llm.model, answer=Draft)
 
     with exit_on_error(), exit_on_browser_error():
         badge = load_badge(assets_dir / settings.metadata.badge)
@@ -116,7 +120,8 @@ def main() -> None:
 
             started = time.monotonic()
             try:
-                result = create(match, render, badge, matches.video_titles(), work_dir, thumbnails_dir, settings)
+                result = create(match, render, badge, matches.video_titles(), work_dir, thumbnails_dir, settings,
+                                ask_llm)
             except (MetadataFailed, MediaError) as error:
                 if isinstance(error, MediaError):
                     exit_unless_match_fault(error)
@@ -125,7 +130,7 @@ def main() -> None:
             else:
                 failure = None
                 matches.add_files(match.id, MatchFolder.THUMBNAILS, [result.thumbnail.name])
-                matches.set_metadata(match.id, result.title, settings.metadata.description)
+                matches.set_metadata(match.id, result.text.title, result.text.description, result.text.warning)
             finally:
                 shutil.rmtree(work_dir, ignore_errors=True)
 
@@ -135,7 +140,10 @@ def main() -> None:
         print(f"POV:       {result.name}")
         print(f"Moment:    {describe(result.moment)}")
         print(f"Thumbnail: {result.thumbnail}")
-        print(f"Title:     {result.title}")
+        print(f"Title:     {result.text.title}")
+        print(f"Description:\n{result.text.description}")
+        if result.text.warning:
+            print(f"Warning:   {result.text.warning}")
         print(f"Took:      {time.monotonic() - started:.0f} s")
 
 

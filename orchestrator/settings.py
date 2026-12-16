@@ -284,10 +284,10 @@ def check_settings(raw: Mapping[str, Any]) -> Settings:
 
 
 def job_environment(settings: Settings) -> dict[str, str]:
-    """What the jobs read from the orchestrator's environment: each job's settings as JSON, and the folders they use as
-    absolute paths."""
+    """What the jobs read from the orchestrator's environment: each job's settings as JSON, the folders they use as
+    absolute paths, and the model Ollama downloads."""
     folders = {f"{name.upper()}_HOST_DIR": str(settings.folders.path(name)) for name in JOB_FOLDERS}
-    return folders | job_variables(settings)
+    return folders | job_variables(settings) | {"LLM_MODEL": settings.metadata.llm.model}
 
 
 def job_variables(settings: Settings) -> dict[str, str]:

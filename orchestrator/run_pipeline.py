@@ -29,7 +29,7 @@ from autohighlights_common.jobs import counted, parse_count, use_published_db
 from autohighlights_common.matches import MatchRepository, MatchStatus
 
 from popups import Answer, Buttons
-from readiness import CHECKS, check_docker, check_ready
+from readiness import CHECKS, check_docker, check_ready, start_llm
 from settings import (
     ENV_FILE,
     Settings,
@@ -72,12 +72,14 @@ START = (
     compose_step("db", "Starting the DB", "db", "up", "--detach", "--wait", "db"),
     compose_step("migrate", "Applying the DB migrations", "db", "run", "--rm", "-T", "migrate"),
 )
+# The job that asks the LLM.
+METADATA = "metadata"
 UPLOAD = Stage(job_step("uploader", "Uploading"), "Uploaded", UPLOADS)
 STAGES = (
     Stage(job_step("downloader", "Downloading"), "Downloaded", waiting_in(MatchStatus.READY)),
     Stage(renderer_step("Rendering"), "Rendered", waiting_in(MatchStatus.DOWNLOADED), limit_failures=True),
     Stage(job_step("editor", "Editing"), "Edited", waiting_in(MatchStatus.RENDERED)),
-    Stage(job_step("metadata", "Making the thumbnail and title for"), "Thumbnail and title made",
+    Stage(job_step(METADATA, "Making the thumbnail and title for"), "Thumbnail and title made",
           waiting_in(MatchStatus.EDITED, without_title=True)),
     UPLOAD,
 )
@@ -334,11 +336,11 @@ def with_run_lock(run: Run, raw_settings: Mapping[str, Any], videos_argument: st
 def run_pipeline(run: Run, raw_settings: Mapping[str, Any], videos_argument: str | None,
                  check_only: bool = False) -> bool:
     """With the settings checked, Docker running and the DB started, unless another run is in progress, make sure every
-    job is ready, then run the batches. With `check_only`, it stops once everything is checked. Returns whether it got
-    through it all."""
+    job is ready, then run the batches. With `check_only`, it stops once everything is checked, and fails if the LLM is
+    not ready, which a run goes on without. Returns whether it got through it all."""
 
     def work(videos: int) -> None:
-        check_ready(run)
+        check_ready(run, llm_required=check_only)
         if not check_only:
             run_batches(videos, run.settings.batch_size, run)
 
@@ -356,9 +358,12 @@ def job_run_step(job: str, count: int | None, check_only: bool) -> Step:
 
 def run_one_job(run: Run, raw_settings: Mapping[str, Any], step: Step, check_only: bool = False) -> bool:
     """For developers: with the settings checked, Docker running and the DB started, unless another run is in progress,
-    run `step` once, without trying it again or asking anything. Returns whether it exited with 0."""
+    run `step` once, without trying it again or asking anything, after starting the LLM for the metadata job. Returns
+    whether it exited with 0."""
 
     def work(_: int) -> None:
+        if step.name == METADATA:
+            start_llm(run, required=check_only)
         result = start_step(step, run.log, run.execute)
         if result.exit_code != 0:
             raise stopped(step, result)

@@ -1,4 +1,4 @@
-"""Download the replay file of the oldest ready match and mark the match as downloaded."""
+"""Download the replay file and the players' stats of the oldest ready match, and mark the match as downloaded."""
 
 import sys
 from http import HTTPStatus
@@ -9,6 +9,8 @@ import requests
 from autohighlights_common.ballchasing import TIMEOUT_SECONDS, create_session, ping
 from autohighlights_common.jobs import exit_on_error, parse_job_arguments, require_env
 from autohighlights_common.matches import MatchFolder, MatchRepository, MatchStatus
+
+from stats import fetch_stats
 
 DOWNLOAD_CHUNK_BYTES = 64 * 1024
 # The replay is gone from ballchasing. Any other HTTP error (such as an invalid token or rate
@@ -52,6 +54,8 @@ def main() -> None:
 
             replay_path = replays_dir / f"{match.ballchasing_id}.replay"
             try:
+                # First: a replay without stats leaves no file behind.
+                stats = fetch_stats(session, str(match.ballchasing_id))
                 download_file(session, match.download_url, replay_path)
             except requests.HTTPError as error:
                 if error.response.status_code not in PERMANENT_HTTP_STATUSES:
@@ -61,7 +65,7 @@ def main() -> None:
             else:
                 failure = None
                 matches.add_files(match.id, MatchFolder.REPLAYS, [replay_path.name])
-                matches.update_status(match.id, MatchStatus.DOWNLOADED)
+                matches.mark_downloaded(match.id, stats)
 
         if failure:
             sys.exit(f"Match {match.ballchasing_id} marked as failed. {failure}")

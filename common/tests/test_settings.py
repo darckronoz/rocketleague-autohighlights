@@ -11,6 +11,7 @@ from autohighlights_common.settings import (
     ChannelSettings,
     EditorJobSettings,
     EditorSettings,
+    LlmSettings,
     MetadataSettings,
     MomentRules,
     OverlayTexts,
@@ -126,15 +127,28 @@ def test_each_title_phrase_has_the_name_once_and_fits():
         ("{name} " + "x" * 99, "title_phrases: '{name} " + "x" * 99 + "' is longer than YouTube's 100 characters "
                                                                        "with any name"),
     ]:
-        data = example("metadata") | {"title_phrases": [phrase]}
+        data = example("metadata") | {"title_phrases": [phrase], "bad_title_phrases": [phrase]}
 
-        assert problems(MetadataSettings, data) == [error]
+        assert problems(MetadataSettings, data) == [error, f"bad_{error}"]
 
 
 def test_the_title_phrases_are_not_empty():
-    data = example("metadata") | {"title_phrases": []}
+    data = example("metadata") | {"title_phrases": [], "bad_title_phrases": []}
 
-    assert problems(MetadataSettings, data) == ["title_phrases: List should have at least 1 item after validation, not 0"]
+    assert problems(MetadataSettings, data) == [
+        "title_phrases: List should have at least 1 item after validation, not 0",
+        "bad_title_phrases: List should have at least 1 item after validation, not 0",
+    ]
+
+
+@pytest.mark.parametrize("model", ["gemma4:e4b", "qwen3.5:4b", "hf.co/bartowski/gemma-GGUF:Q4_K_M"])
+def test_the_llm_s_model_is_a_name_ollama_takes(model):
+    assert LlmSettings.model_validate(example("metadata")["llm"] | {"model": model}).model == model
+
+
+@pytest.mark.parametrize("model", ["", "gemma4 e4b", "--help", "gemma4:e4b; ls"])
+def test_the_llm_s_model_is_not_anything_else(model):
+    assert len(problems(LlmSettings, example("metadata")["llm"] | {"model": model})) == 1
 
 
 def test_the_description_fits_youtube_and_has_no_angle_brackets():

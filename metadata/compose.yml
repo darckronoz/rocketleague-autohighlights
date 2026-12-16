@@ -17,6 +17,8 @@ services:
       RENDERS_DIR: /data/renders
       THUMBNAILS_DIR: /data/thumbnails
       ASSETS_DIR: /data/assets
+      # The Ollama service of llm/compose.yml.
+      LLM_URL: http://ollama:11434
     volumes:
       - ${RENDERS_HOST_DIR:?RENDERS_HOST_DIR is not set. The orchestrator sets it from settings.toml}:/data/renders:ro
       - ${THUMBNAILS_HOST_DIR:?THUMBNAILS_HOST_DIR is not set. The orchestrator sets it from settings.toml}:/data/thumbnails

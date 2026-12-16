@@ -38,19 +38,24 @@ You write the title and the description of YouTube videos for a Rocket League ch
 Each video is one whole ranked match in SSL, the highest rank, from the point of view of a professional player.
 
 Rules:
-- Write everything in the language "{language}", with its correct spelling and accents.
+- Write everything in the language "{language}", as its Rocket League players talk, with correct spelling and accents.
+  Translate the names of the stats too, except "flip reset".
 - Write {name} where the player's name goes, exactly like that, with the braces. You don't know their name.
-- Each title has {name} exactly once, at most 60 characters, and no hashtags or emojis. Make the {titles} titles
-  different from each other, in the style of the examples, without copying any of them.
-- The description has 2 or 3 short sentences about how the player played, then asks viewers to like the video and
-  subscribe to the channel, in your own words.
+- You are the channel, not the player: talk about {name} in the third person.
+- Each title has {name} exactly once and at most 60 characters, and no hashtags or emojis.
+- For each of the {titles} titles, take a different example and write a new title with the same idea and the same
+  tone, in other words. One of them can use a stat. Never copy an example.
+- The description is plain text: 2 short sentences about how {name} played, with the tone of the titles and at most 2
+  stats, then one that asks viewers to like the video and subscribe to the channel, in your own words.
 - Only use numbers from the stats, for the stat they belong to. Don't invent plays, records or rivals.
-- Never say or suggest who won or lost, or the score of the match.
+- Never say who won or lost, or the score of the match.
 - No links, no < and no >."""
 
-GOOD_TONE = "The player had a great match. Be positive and exciting: show how good they are."
-BAD_TONE = ("The player had a bad match. Tease them lightly and with affection, as a friend would, only about how they "
-            "played this match. No insults, and nothing about them as a person or about their career.")
+GOOD_TONE = "{name} had a great match. Be positive and exciting: show how good they are."
+BAD_TONE = """\
+{name} had a bad match. Be funny: tease them with irony, as a friend would, about how they played this match. The joke
+is that even a professional has matches like this one, so every title says that it went badly. Don't praise or console
+them. No insults, and nothing about them as a person or about their career."""
 
 
 class Draft(BaseModel):
@@ -97,12 +102,13 @@ def write_text(match: Match, name: str, used_titles: Collection[str], settings: 
             try:
                 draft = ask(instructions, question(facts, good, phrases, metadata.description))
                 titles = usable_titles(draft.titles, name, facts, phrases, metadata.llm.banned_words)
-                description = usable_description(draft.description, name, facts, metadata.llm.banned_words)
+                description = usable_description(draft.description, name, facts, metadata.description,
+                                                 metadata.llm.banned_words)
                 return VideoText(choose_title(name, used_titles, titles, tag), description)
             except (LlmError, Unusable) as error:
                 print(f"Try {attempt + 1}: {error}")
                 tries = counted(attempt + 1, "try", "tries")
-                problem = f"the LLM wrote nothing usable in {tries}. The last one: {error}"
+                problem = f"the LLM gave nothing usable in {tries}. The last one: {error}"
                 if isinstance(error, LlmError) and attempt < metadata.llm.retries:
                     sleep(RETRY_WAIT_SECONDS)
     return VideoText(choose_title(name, used_titles, phrases, tag), metadata.description,
@@ -111,16 +117,16 @@ def write_text(match: Match, name: str, used_titles: Collection[str], settings: 
 
 def describe_stats(player: PlayerStats, match: MatchStats, good: bool) -> list[str]:
     """What the LLM is told about the match, one fact per line: what the player did, and neither the score nor who won.
-    After a good match, what they didn't do is left out."""
+    After a good match, what they didn't do is left out. The epic saves are always left out: told about both, the LLM
+    mixes them up with the saves."""
     counts = {
         "goals": player.goals,
         "assists": player.assists,
         "saves": player.saves,
-        "epic saves, part of the saves": player.epic_saves,
         "shots": player.shots,
         "flip resets": player.flip_resets,
-        "rivals demolished": player.demos_inflicted,
-        "times they were demolished": player.demos_taken,
+        "opponents' cars demolished": player.demos_inflicted,
+        "times their own car was demolished": player.demos_taken,
     }
     team_size = len(match.players) // 2
     facts = [f"mode: {team_size}v{team_size}"]
@@ -167,7 +173,8 @@ def usable_titles(titles: Sequence[str], name: str, facts: Sequence[str], phrase
     return usable
 
 
-def usable_description(description: str, name: str, facts: Sequence[str], banned_words: Collection[str]) -> str:
+def usable_description(description: str, name: str, facts: Sequence[str], example: str,
+                       banned_words: Collection[str]) -> str:
     """The description with the player's name. Raises Unusable if it can't be used."""
     filled = description.strip().replace(NAME, name)
     problem = problem_in(description, facts, banned_words)
@@ -175,6 +182,8 @@ def usable_description(description: str, name: str, facts: Sequence[str], banned
         problem = "it is empty"
     if problem is None and len(filled.encode()) > MAX_DESCRIPTION_BYTES:
         problem = f"it is longer than YouTube's {MAX_DESCRIPTION_BYTES} bytes"
+    if problem is None and description.split() == example.split():
+        problem = "it copies the example"
     if problem is not None:
         raise Unusable(f"the description can't be used: {problem}")
     return filled

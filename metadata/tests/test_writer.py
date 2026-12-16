@@ -32,6 +32,7 @@ STATS = MatchStats(overtime=False, players=(
     PlayerStats("epic", "4", "orange", score=200),
 ))
 FACTS = ["mode: 2v2", "goals: 3", "saves: 4"]
+EXAMPLE = "Un ejemplo.\n\nDale like."
 BANNED = ["gana", "victoria"]
 TITLE = "{name} y sus 3 goles en SSL"
 DRAFT = Draft(titles=[TITLE] * TITLES, description="{name} vuela por el campo. ¡Dale like y suscríbete!")
@@ -121,7 +122,7 @@ def test_uses_the_settings_phrases_after_the_last_retry(player, phrases, tag):
 
     assert text.title in {phrase.replace("{name}", "SirRex") + tag for phrase in phrases}
     assert text.description == METADATA.description
-    assert text.warning == ("The title and description come from settings.toml: the LLM wrote nothing usable in 4 "
+    assert text.warning == ("The title and description come from settings.toml: the LLM gave nothing usable in 4 "
                             "tries. The last one: Ollama is down")
     assert llm.waits == [RETRY_WAIT_SECONDS] * 3
 
@@ -187,8 +188,8 @@ def test_a_banned_word_inside_another_word_is_fine():
 
 
 def test_the_description_can_have_the_name_as_often_as_needed_or_not_at_all():
-    assert usable_description(" {name}, puro {name}. ", "SirRex", FACTS, BANNED) == "SirRex, puro SirRex."
-    assert usable_description("Puro nivel.", "SirRex", FACTS, BANNED) == "Puro nivel."
+    assert usable_description(" {name}, puro {name}. ", "SirRex", FACTS, EXAMPLE, BANNED) == "SirRex, puro SirRex."
+    assert usable_description("Puro nivel.", "SirRex", FACTS, EXAMPLE, BANNED) == "Puro nivel."
 
 
 @pytest.mark.parametrize(("description", "problem"), [
@@ -196,14 +197,15 @@ def test_the_description_can_have_the_name_as_often_as_needed_or_not_at_all():
     ("é" * 2501, "longer than YouTube's 5000 bytes"),
     ("Se llevó la victoria.", "banned words: victoria"),
     ("Metió 9 goles.", "not in the stats: 9"),
+    ("Un ejemplo. Dale like.", "copies the example"),
 ])
 def test_refuses_a_description(description, problem):
     with pytest.raises(Unusable, match=problem):
-        usable_description(description, "SirRex", FACTS, BANNED)
+        usable_description(description, "SirRex", FACTS, EXAMPLE, BANNED)
 
 
 def test_the_example_settings_show_the_llm_nothing_it_can_t_write():
     phrases = [*METADATA.title_phrases, *METADATA.bad_title_phrases]
 
     assert usable_titles(phrases, "SirRex", FACTS, (), METADATA.llm.banned_words) == phrases
-    assert usable_description(METADATA.description, "SirRex", FACTS, METADATA.llm.banned_words)
+    assert usable_description(METADATA.description, "SirRex", FACTS, EXAMPLE, METADATA.llm.banned_words)

@@ -36,7 +36,8 @@ def ask[Answer: BaseModel](url: str, model: str, instructions: str, question: st
             raise LlmError(f"Ollama answered HTTP {response.status_code}: {response.text.strip()}")
         content = response.json()["message"]["content"]
     except requests.RequestException as error:
-        raise LlmError(f"Ollama could not be reached: {error}") from error
+        # Its name says what went wrong, such as ConnectionError: its message is long and tells the user nothing more.
+        raise LlmError(f"Ollama gave no answer at {url} ({type(error).__name__})") from error
     except (KeyError, TypeError) as error:
         raise LlmError("Ollama's answer has no message.") from error
     try:

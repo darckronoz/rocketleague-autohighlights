@@ -48,7 +48,7 @@ def test_asks_for_the_shape_of_the_answer_and_reads_it(monkeypatch):
 
 @pytest.mark.parametrize(("status", "body", "error"), [
     (404, '{"error":"model \'gemma4:e4b\' not found"}', "HTTP 404: .*not found"),
-    (200, "not JSON", "could not be reached"),
+    (200, "not JSON", r"gave no answer at http://ollama:11434 \(JSONDecodeError\)"),
     (200, {"done": True}, "has no message"),
     (200, {"message": {"content": '{"title": "Cut of'}}, "did not answer in the shape asked for"),
     (200, {"message": {"content": "{}"}}, "did not answer in the shape asked for"),
@@ -66,5 +66,5 @@ def test_raises_when_ollama_can_t_be_reached(monkeypatch):
 
     monkeypatch.setattr(requests, "post", refuse)
 
-    with pytest.raises(LlmError, match="Ollama could not be reached: Connection refused"):
+    with pytest.raises(LlmError, match=r"^Ollama gave no answer at http://ollama:11434 \(ConnectionError\)$"):
         ask_for_a_reply()

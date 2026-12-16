@@ -6,7 +6,9 @@ A match that a job cannot process is set to `failed`, and the reason goes in its
 
 A match whose render needs someone at the PC is set to `waiting_for_user` when you choose Continue in the [orchestrator](../orchestrator/README.md#when-it-needs-you)'s pop-up, or nobody answers it in time. `resume_status` keeps the status it goes back to once you say it can go on, and `error` says why it waits. `resume_status` is set only while a match waits.
 
-`warning` holds a problem that didn't stop the match, such as a thumbnail YouTube refused, so its video went out without it.
+`warning` holds a problem that didn't stop the match, such as a thumbnail YouTube refused, so its video went out without it, or the LLM writing nothing usable, so its title came from the settings.
+
+The downloader stores the replay's stats from ballchasing in `replay_stats`: `overtime`, and `players` with each one's platform ID, team, goals, assists, saves, epic saves, shots, points, flip resets and demolitions. It is null for the matches downloaded before 2026-12-16.
 
 The renderer counts its failed attempts in `render_attempts` and stores the pro whose view it recorded in `rendered_player`, shaped like a `pro_players` entry. It also stores every player of the replay in `replay_players`, as `{name, team, pov}` with the name the game shows, for the editor's intro.
 

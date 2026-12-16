@@ -1,12 +1,13 @@
 # Downloader
 
-One-shot job that downloads the replay file of one `ready` match and marks the match `downloaded`.
+One-shot job that downloads the replay file of one `ready` match and its players' stats, and marks the match `downloaded`.
 
 On each run it:
 
 1. Takes the oldest match with status `ready` and locks its row until the run ends. Rows locked by another downloader are skipped, so several downloaders can run at the same time.
-2. Downloads `download_url` with the ballchasing API token into `<ballchasing_id>.replay.part`, then renames it to `<ballchasing_id>.replay`. A `.replay` file is always complete.
-3. Records the replay in `match_files`, for the [cleaner](../cleaner/README.md), and sets the match to `downloaded`, then exits.
+2. Asks ballchasing for the replay's stats: each player's goals, assists, saves and so on. The [metadata job](../metadata/README.md#the-title-and-description) writes the title and description from them.
+3. Downloads `download_url` with the ballchasing API token into `<ballchasing_id>.replay.part`, then renames it to `<ballchasing_id>.replay`. A `.replay` file is always complete.
+4. Records the replay in `match_files`, for the [cleaner](../cleaner/README.md), stores the stats in `replay_stats` and sets the match to `downloaded`, then exits.
 
 If there is no `ready` match, it prints a message and exits without error.
 
@@ -44,3 +45,13 @@ To check the setup without downloading anything, from the `orchestrator` folder:
 ```
 
 It creates the replays folder if it is missing, connects to the DB and asks ballchasing whether it accepts `BALLCHASING_API_TOKEN`, then prints `Ready:`. A problem ends it with the message and the [exit code](../common/README.md#exit-codes) a run would give. The orchestrator runs this check before each run.
+
+## Tests
+
+The tests read the stats from made-up ballchasing answers, so they need neither ballchasing nor the DB. From the `downloader` folder:
+
+```bash
+python -m venv .venv
+.venv/bin/pip install -r requirements-dev.txt -e ../common
+.venv/bin/python -m pytest
+```

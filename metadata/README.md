@@ -10,7 +10,7 @@ On each run it:
 4. Cuts that frame out of the rendered video, `<folders.renders>/<ballchasing_id>.mp4`. The render has no boost HUD or intro on it. The frame is zoomed `zoom` times on the car and the ball (1.5 in the example), which leaves out the game's scoreboard and boost meter, and scaled to `thumbnail_width` x `thumbnail_height` (1280x720 in the example).
 5. Draws the thumbnail with headless Chromium, in the channel's language: the frame, with the badge and the POV player's name in a band across the top. The page is the editor's `overlays/thumbnail.html`, so it has the videos' look (see the editor's [overlays](../editor/README.md#overlays)).
 6. Saves it as `<folders.thumbnails>/<ballchasing_id>.png`. It is drawn in the work folder `<folders.thumbnails>/.partial/<ballchasing_id>/` first, then moved there once complete, and the work folder is deleted.
-7. Records the thumbnail in `match_files`, for the [cleaner](../cleaner/README.md), and writes the title and the description in `video_title` and `video_description` (see [the title and description](#the-title-and-description)), then prints the POV player, the moment, the title and how long it took.
+7. Records the thumbnail in `match_files`, for the [cleaner](../cleaner/README.md), and writes the title and the description in `video_title` and `video_description` (see [the title and description](#the-title-and-description)), then prints the POV player, the moment, the title, the description and how long it took.
 
 If there is no such match, it prints a message and exits without error.
 
@@ -45,16 +45,42 @@ The job projects the car and the ball through the camera to see where they show 
 
 ## The title and description
 
-The title is one of `title_phrases` in `[metadata]` of `settings.toml`, with the POV player's in-game name as `{name}`, the name the video's intro shows. For example, "SirRex dominando SSL, no tiene comparación". `title_tag`, such as ` | Rocket League competitivo de alto nivel`, is added when the title stays within YouTube's 100 characters. With the example's phrases, that is always the case for names of up to 22 characters.
+An LLM writes them, on this PC (see [llm](../llm/README.md)). It writes them in `channel.language`, in one of two tones:
 
-A player does not get a phrase they already had until they have had them all. `<` and `>` are dropped from the name, because YouTube does not allow them.
+- **A good match**, when the POV player won: positive, in the style of `title_phrases` in `[metadata]` of `settings.toml`. `title_tag`, such as ` | Rocket League competitivo de alto nivel`, is added when the title stays within YouTube's 100 characters.
+- **A bad match**, when they lost or drew: light teasing about the match, in the style of `bad_title_phrases`, without the tag.
 
-The description is `description`, the same for every video.
+Whether they won is `on_winning_team` of `rendered_player`, which the scraper took from ballchasing.
+
+### What the LLM is told
+
+The tone, 8 example phrases of that tone chosen at random, the `description` of the settings as an example, and what the POV player did: goals, assists, saves, shots, flip resets, demolitions, whether they had the most or the fewest points, and whether there was overtime. The [downloader](../downloader/README.md) stores those stats in `replay_stats`.
+
+It is never told the score or who won, so it can't give them away. It is never told a name either: it writes `{name}`, and the job puts the POV player's in-game name there, the one the video's intro shows. So it can't misspell a name, and a name can't give it orders. `<` and `>` are dropped from the name, because YouTube does not allow them.
+
+### What is checked
+
+It writes 5 titles and a description each time. A title can't be used if it:
+
+- doesn't have `{name}` exactly once, or has another brace, `<`, `>` or a link
+- is longer than 100 characters with the name
+- has a number that is not in the stats, or a score such as `4-3`
+- has one of `banned_words` in `[metadata.llm]`: words that tell who won, and insults
+- copies an example phrase
+
+The description follows the same rules, except that it can have the name any number of times or not at all, and up to 5,000 bytes. The job picks one of the titles that can be used, at random, and leaves out those the player already had if it can.
+
+The checks can't tell a wrong sentence from a right one: a number of one stat given to another, a number in words or a clumsy phrase gets through.
+
+### When it writes nothing usable
+
+If the description or all 5 titles can't be used, the job asks again, up to `retries` times in `[metadata.llm]`. If Ollama gives no answer, it waits 5 s before each retry. After the last one, the title is one of the example phrases of the match's tone, one the player didn't have yet if there is one left, and the description is `description`. The job saves why in the match's `warning`, which the orchestrator shows, and the video goes on as usual. A match downloaded before the stats were stored goes straight there.
 
 ## Failures
 
 - **The match has no POV log, or it is broken** (not a UTF-8 CSV file, or a row that is not a POV sample, such as a camera FOV outside 0 to 180): it was rendered before the renderer saved the POV log, or the file is broken. The match is set to `failed`, with the reason in its `error` column, and the job exits with code 1. To give it a thumbnail, set it back to `ready` so it goes through the jobs again: the [cleaner](../cleaner/README.md) deletes the files of a failed match.
-- **The POV player never hits the ball with it in front of their car and in the frame**, the match has no POV player, or their name is too long for any title: the match is set to `failed`, as above. The title is chosen first, so a name too long for any title leaves no thumbnail behind.
+- **The POV player never hits the ball with it in front of their car and in the frame**, the match has no POV player, or their name is too long for any title: the match is set to `failed`, as above. The title is written first, so a name too long for any title leaves no thumbnail behind.
+- **The LLM can't be reached, or writes nothing usable**: the match doesn't fail (see [above](#when-it-writes-nothing-usable)).
 - **ffmpeg or ffprobe cannot read the rendered video**: the match is set to `failed`, with the end of ffmpeg's output in its `error` column.
 - **Anything else**: nothing is written to the DB, so the match stays as it is. The exit code says what kind of error it was (see [common's exit codes](../common/README.md#exit-codes)):
   - **75** (temporary): headless Chromium fails, or ffmpeg was stopped by a signal, such as when memory runs out. The [orchestrator](../orchestrator/README.md) tries again after a wait.
@@ -63,9 +89,9 @@ The description is `description`, the same for every video.
 
 ## Setup
 
-1. Fill in the `POSTGRES_*` variables in the `.env` file at the repo root (see `.env.example`). Set `[metadata]` and `[metadata.moment]` in `settings.toml` (see the [orchestrator's settings](../orchestrator/README.md#settings)). `folders.renders` is where the renderer saves its videos and logs, and `folders.thumbnails` sets where the thumbnails go: `data/thumbnails` at the repo root in the example, which is ignored by git.
+1. Fill in the `POSTGRES_*` variables in the `.env` file at the repo root (see `.env.example`). Set `[metadata]`, `[metadata.llm]` and `[metadata.moment]` in `settings.toml` (see the [orchestrator's settings](../orchestrator/README.md#settings)). `folders.renders` is where the renderer saves its videos and logs, and `folders.thumbnails` sets where the thumbnails go: `data/thumbnails` at the repo root in the example, which is ignored by git.
 2. Put the SSL badge as `ssl.png`, or the name in `metadata.badge`, in `folders.assets`: `data/assets` at the repo root in the example. It is a PNG with a transparent background. It is not in git: add a picture you are allowed to use.
-3. The orchestrator starts the DB (see `db/README.md`) before it runs the job, which joins its `autohighlights` network.
+3. The orchestrator starts the DB (see `db/README.md`) and the LLM (see `llm/README.md`) before it runs the job, which joins their `autohighlights` network.
 
 ## Run
 
@@ -87,11 +113,11 @@ To check the setup without making any thumbnail, from the `orchestrator` folder:
 .venv-win\Scripts\python run_pipeline.py --job metadata --check
 ```
 
-It reads its settings, makes sure the badge in `folders.assets` is a valid SSL badge, as a run does first, and connects to the DB, then prints `Ready:`. A problem ends it with the message and the [exit code](../common/README.md#exit-codes) a run would give. The orchestrator runs this check before each run.
+It reads its settings, makes sure the badge in `folders.assets` is a valid SSL badge, as a run does first, and connects to the DB, then prints `Ready:`. It doesn't ask the LLM anything: the orchestrator starts it first, and with `--check` stops if it can't. A problem ends it with the message and the [exit code](../common/README.md#exit-codes) a run would give. The orchestrator runs this check before each run.
 
 ## Tests
 
-The tests check the phrases, pick moments from made-up flights at the ball, cut frames out of short generated videos and draw the page with Playwright's Chromium. They need `ffmpeg` and `ffprobe` on the PATH. From the `metadata` folder:
+The tests check the phrases and what the LLM writes, with a fake in its place, pick moments from made-up flights at the ball, cut frames out of short generated videos and draw the page with Playwright's Chromium. They need `ffmpeg` and `ffprobe` on the PATH. From the `metadata` folder:
 
 ```bash
 python -m venv .venv

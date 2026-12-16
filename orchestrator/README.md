@@ -14,7 +14,7 @@ On each run it:
 2. Makes sure Docker is running (`docker version`).
 3. Starts the DB if it is down (`docker compose up --detach --wait db` in `db/`), waits until it is healthy, and applies the pending migrations.
 4. Makes sure no other orchestrator run is in progress. If one is, it logs it and exits without running any job.
-5. Makes sure each job is ready: it runs each job's own check of its settings and of what it uses, such as ballchasing, YouTube, Rocket League and OBS. If anything is not ready, the run doesn't start. See [Ready to run](#ready-to-run).
+5. Starts the [LLM](../llm/README.md) that writes the titles and descriptions, and downloads its model if it isn't there yet. If it can't, the run goes on without it. Then makes sure each job is ready: it runs each job's own check of its settings and of what it uses, such as ballchasing, YouTube, Rocket League and OBS. If anything is not ready, the run doesn't start. See [Ready to run](#ready-to-run).
 6. Cleans up what earlier runs left, with the same two steps it runs after each batch (11 and 12): the uploader marks `uploaded` the earlier videos YouTube has finished processing, then the cleaner deletes their files. So the last batch's files are gone before the new batch is rendered.
 7. If earlier runs set matches aside until you fix what their render needs, asks you whether to put them back in line. See [When it needs you](#when-it-needs-you).
 8. Works out the next batch: as many matches as the videos still to make, up to `run.batch_size`. It logs `Batch <n>: <made> of <N> videos on YouTube so far.` The matches in progress fill the batch first (see [How many videos](#how-many-videos)).
@@ -47,6 +47,7 @@ A run only starts once everything it needs is ready, so it doesn't find a proble
 - the settings: every one in `settings.toml`, and `--videos`. It lists each one that is missing, unknown or invalid, and each key left in `.env` that `settings.toml` replaced (see [Settings](#settings)).
 - Docker: it is running.
 - the DB: it starts, and its migrations apply.
+- the LLM: Ollama starts, and has the model of `metadata.llm.model`. This is the only one a run goes on without: it logs a `Warning:`, which the pop-up at the end shows too, and the titles and descriptions come from the phrases in `settings.toml` (see [metadata](../metadata/README.md#when-it-writes-nothing-usable)). `--check` lists it as not ready, so you can fix it first.
 - each job: the run starts it with `--check`, in the order of the pipeline. The job reads the settings the run passes it, connects to the DB and reaches what it uses, as it does before it takes a match, then exits without taking one:
 
   | Job | It also makes sure that |
@@ -137,7 +138,7 @@ The orchestrator reaches you with Windows pop-ups. A question waits `run.answer_
 - the run put fewer videos on YouTube than you asked for, and why
 - uploads were paused, and why
 - matches set aside for you
-- warnings, such as a video that went public with a thumbnail YouTube picked, because YouTube refused the one the metadata job made
+- warnings, such as a video that went public with a thumbnail YouTube picked, because YouTube refused the one the metadata job made, or a title that came from `settings.toml`, because the LLM gave nothing usable
 
 This pop-up doesn't hold the run, and it is not in front of other windows, so it never takes the focus from Rocket League. It stays until you close it. Ctrl+C shows no pop-up.
 
@@ -219,6 +220,7 @@ A run that gets through every step exits with code 0, even if some matches faile
 | The renderer needs you (79): Rocket League or OBS is closed, the game lost focus | A pop-up asks you. See [When it needs you](#when-it-needs-you). If you choose Cancel: `Run stopped: you chose to stop it when the renderer needed you for match <match>: <reason>`. |
 | YouTube takes no more uploads (76): the daily quota, the channel's upload or thumbnail limit | `Uploads paused for this run: <reason> The videos stay edited, and the next run uploads them.` The upload stage and the next check of YouTube's processing are skipped. The cleaner still runs, then the run starts no more batches. |
 | A job exits with any other code without changing its match: a setting is wrong, the token or the sign-in is refused, a file is missing, the disk is full, an unexpected error | `Run stopped: <job> exited with code <n> and match <match> is still <status>: <its last line>`. The match stays where it was, for the next run. |
+| The LLM can't start: Docker can't use the GPU, or the model can't be downloaded | `Warning: The LLM can't start, so the titles and descriptions come from settings.toml: <step> exited with code <n>: <its last line>`, and the run goes on. With `--check`: `Not ready: <step> exited with code <n>: ...`. |
 | A step fails: the DB doesn't get healthy, a migration fails, the scraper or the cleaner fails other than temporarily | `Run stopped: <step> exited with code <n>: <its last line>`. The steps after it don't run: a cleaner that fails at the start stops the run before the scraper. |
 | The uploader's check, at the start of the run or after a batch, fails other than temporarily without changing any video: the YouTube sign-in is refused | `Run stopped: uploader exited with code <n>: <its last line>`. The steps after it don't run, the cleaner included. |
 | The scraper adds fewer replays than asked for: ballchasing has no more new ones | `The scraper added <n> of <m> new replays, so the run asks it for no more: <its last line>`. The run finishes the matches it has, then ends with `Nothing waits for any stage.` The pop-up at the end says how many videos it put on YouTube, with the scraper's last line. Exit code 0. |
@@ -246,7 +248,7 @@ Once per PC:
    .venv-win\Scripts\pip install -r requirements.txt -e ..\common
    ```
 
-2. **Docker Desktop**, with `docker` on the PATH.
+2. **Docker Desktop**, with `docker` on the PATH, and an NVIDIA GPU that containers can use, for the [LLM](../llm/README.md#setup).
 3. **The jobs.** Set up each job as its README says, in particular:
    - The [renderer](../renderer/README.md#setup): its `.venv-win`, Rocket League with BakkesMod and the AutoHighlights plugin, and OBS. The orchestrator runs it with `renderer\.venv-win\Scripts\python.exe`.
    - The [metadata job](../metadata/README.md#setup)'s SSL badge, `ssl.png` in `folders.assets`.
@@ -333,7 +335,7 @@ Every value a job can change lives in `settings.toml` at the repo root, which gi
 | `[scraper]` | Which replays it registers: the playlist and how many days back |
 | `[renderer]` | The video's size and frame rate, how many attempts a match gets, the free space it needs, the sound check, and the longest replay |
 | `[editor]`, `[editor.texts]` | The encoding, the fades, how long a demolition shows, and every text on the overlays |
-| `[metadata]`, `[metadata.moment]` | The title phrases and tag, the description, the badge, the thumbnail's size and zoom, and the rules for its moment |
+| `[metadata]`, `[metadata.llm]`, `[metadata.moment]` | The title phrases for good and bad matches, the tag and the description, the LLM's model, retries and banned words, the badge, the thumbnail's size and zoom, and the rules for its moment |
 | `[uploader]` | The publishing schedule, the YouTube fields, and the upload and thumbnail retries |
 
 `settings.toml` must list every setting. Before anything else, a run, `--check` and `--job` read it and list each setting that is missing, unknown or invalid, such as `editor.crf` over 51, a title phrase without `{name}` or a slot that is not `HH:MM`, and don't start until each one is fixed. Then the run passes each job the sections it reads, through its environment, and the folders as absolute paths.

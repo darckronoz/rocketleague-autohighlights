@@ -231,8 +231,8 @@ def list_problems(kind: str, problems: Iterable[str], run: Run) -> None:
 
 
 def run_job(step: Step, run: Run) -> StepResult:
-    """Run a job that doesn't take one match or video, such as the scraper, and run it again after a wait each time it fails
-    with a temporary error. Returns how its last run ended. Raises RunStopped once the retries are used up."""
+    """Run a job that doesn't take one match or video, such as the scraper, and run it again after a wait each time it
+    fails with a temporary error. Returns how its last run ended. Raises RunStopped once the retries are used up."""
     retry = 0
     while (result := start_step(step, run.log, run.execute)).exit_code == JobExit.TEMPORARY:
         retry += 1

@@ -1,7 +1,8 @@
-"""add_overlays on short generated videos and overlays. Needs ffmpeg and ffprobe on the PATH."""
+"""add_overlays and join on short generated videos and overlays. Needs ffmpeg and ffprobe on the PATH."""
 
 import itertools
 import re
+import shutil
 import subprocess
 from collections.abc import Iterator
 from fractions import Fraction
@@ -13,7 +14,7 @@ from autohighlights_common.media import MediaError, probe
 from autohighlights_common.settings import EditorJobSettings
 from autohighlights_common.testing import example_settings
 
-from media import FRAME_NAME, Box, HudStream, Overlay, add_overlays
+from media import FRAME_NAME, Box, HudStream, Overlay, add_overlays, join
 
 SETTINGS = example_settings(EditorJobSettings).editor
 HUD_FADE_SECONDS = SETTINGS.hud_fade_seconds
@@ -67,9 +68,28 @@ def overlays(tmp_path_factory) -> tuple[Overlay, Overlay]:
 
 @pytest.fixture(scope="module")
 def edited(source, overlays, tmp_path_factory) -> Path:
-    dest = tmp_path_factory.mktemp("edit") / "edited.mp4"
+    """The last part of a video: with the outro."""
+    dest = tmp_path_factory.mktemp("edit") / "edited.mov"
     add_overlays(source, probe(source), hud(SOURCE_SECONDS * FPS), *overlays, dest, SETTINGS)
     return dest
+
+
+@pytest.fixture(scope="module")
+def first_part(source, overlays, tmp_path_factory) -> Path:
+    """A part that another one follows: without the outro."""
+    dest = tmp_path_factory.mktemp("edit") / "first.mov"
+    add_overlays(source, probe(source), hud(SOURCE_SECONDS * FPS), overlays[0], None, dest, SETTINGS)
+    return dest
+
+
+@pytest.fixture(scope="module")
+def joined(first_part, edited, tmp_path_factory) -> Path:
+    folder = tmp_path_factory.mktemp("join")
+    parts = [folder / f"part_{number}.mov" for number in (1, 2, 3)]
+    for part, made in zip(parts, (first_part, first_part, edited)):
+        shutil.copy(made, part)
+    join(parts, folder / "joined.mp4", SETTINGS)
+    return folder / "joined.mp4"
 
 
 def shrunk_frame(video: Path, seconds: float, size: str, box: Box | None = None) -> bytes:
@@ -139,18 +159,56 @@ def test_keeps_the_game_sound_and_silences_the_end_card(edited):
     assert max_volume_db(edited, SOURCE_SECONDS + 0.05, SOURCE_SECONDS + OUTRO_SECONDS) < -60
 
 
+def test_a_part_without_the_outro_is_as_long_as_the_render_and_keeps_the_hud_until_its_end(first_part):
+    assert probe(first_part).seconds == pytest.approx(SOURCE_SECONDS, abs=0.001)
+    assert not hud_shows(first_part, INTRO_SECONDS - HUD_FADE_SECONDS - 0.1)
+    assert hud_shows(first_part, INTRO_SECONDS + 0.1)
+    assert hud_shows(first_part, SOURCE_SECONDS - 1 / FPS)
+
+
+def test_the_parts_are_joined_one_after_the_other_without_encoding_the_video_again(joined, first_part, edited):
+    info = probe(joined)
+
+    assert info.seconds == pytest.approx(3 * SOURCE_SECONDS + OUTRO_SECONDS, abs=1 / FPS)
+    assert (info.fps, info.width, info.height) == (Fraction(FPS), 320, 180)
+    # The very same pictures: the second part's intro, and the last one's end card.
+    assert shrunk_frame(joined, SOURCE_SECONDS + 0.2, "32:18") == shrunk_frame(first_part, 0.2, "32:18")
+    assert shrunk_frame(joined, 3 * SOURCE_SECONDS + 0.5, "32:18") == shrunk_frame(edited, SOURCE_SECONDS + 0.5, "32:18")
+
+
+def test_every_frame_of_the_joined_video_lasts_the_same(joined):
+    times = [float(line.strip(",")) for line in subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "v", "-show_entries", "frame=pts_time", "-of", "csv=p=0",
+         str(joined)], check=True, capture_output=True, text=True).stdout.split()]
+
+    assert len(times) == (3 * SOURCE_SECONDS + OUTRO_SECONDS) * FPS
+    assert all(after - before == pytest.approx(1 / FPS, abs=0.0005) for before, after in itertools.pairwise(times))
+
+
+def test_each_match_s_sound_fades_out_and_the_next_one_starts_at_its_own_time(joined):
+    for start in (0, SOURCE_SECONDS, 2 * SOURCE_SECONDS):
+        assert max_volume_db(joined, start + 0.1, start + 0.5) > -20
+        assert max_volume_db(joined, start + SOURCE_SECONDS - 0.05, start + SOURCE_SECONDS - 0.03) < -30
+
+
 def test_encodes_with_the_quality_preset_and_sound_bitrate_of_the_settings(source, overlays, edited, tmp_path):
     settings = SETTINGS.model_copy(update={"crf": 40, "preset": "ultrafast", "audio_bitrate_kbps": 64})
-    dest = tmp_path / "edited.mp4"
+    part, dest = tmp_path / "part.mov", tmp_path / "joined.mp4"
 
-    add_overlays(source, probe(source), hud(SOURCE_SECONDS * FPS), *overlays, dest, settings)
+    add_overlays(source, probe(source), hud(SOURCE_SECONDS * FPS), *overlays, part, settings)
+    join([part], dest, settings)
 
     # x264 writes the options it encoded with into the video.
     assert b"crf=40.0" in dest.read_bytes() and b"cabac=0" in dest.read_bytes()
-    assert dest.stat().st_size < edited.stat().st_size
+    assert part.stat().st_size < edited.stat().st_size
     sound = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "a", "-show_entries", "stream=bit_rate",
                             "-of", "csv=p=0", str(dest)], check=True, capture_output=True, text=True).stdout
     assert int(sound) <= 70_000
+
+
+def test_reports_parts_that_cannot_be_joined(tmp_path):
+    with pytest.raises(MediaError, match="ffmpeg exited"):
+        join([tmp_path / "missing.mov"], tmp_path / "joined.mp4", SETTINGS)
 
 
 def test_reports_a_video_ffmpeg_cannot_read(tmp_path):
@@ -163,7 +221,7 @@ def test_reports_a_video_ffmpeg_cannot_read(tmp_path):
 
 def test_reports_ffmpeg_failing_while_the_hud_streams(overlays, source, tmp_path):
     with pytest.raises(MediaError, match="ffmpeg exited"):
-        add_overlays(tmp_path / "missing.mp4", probe(source), hud(10**9), *overlays, tmp_path / "edited.mp4", SETTINGS)
+        add_overlays(tmp_path / "missing.mp4", probe(source), hud(10**9), *overlays, tmp_path / "edited.mov", SETTINGS)
 
 
 def test_stops_ffmpeg_when_the_hud_fails(overlays, source, tmp_path):
@@ -172,4 +230,4 @@ def test_stops_ffmpeg_when_the_hud_fails(overlays, source, tmp_path):
         raise RuntimeError("no more HUD")
 
     with pytest.raises(RuntimeError, match="no more HUD"):
-        add_overlays(source, probe(source), HudStream(HUD_BOX, broken()), *overlays, tmp_path / "edited.mp4", SETTINGS)
+        add_overlays(source, probe(source), HudStream(HUD_BOX, broken()), *overlays, tmp_path / "edited.mov", SETTINGS)

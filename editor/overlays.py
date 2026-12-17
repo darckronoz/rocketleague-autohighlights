@@ -70,6 +70,11 @@ def page_query(players: Sequence[MatchPlayer]) -> list[tuple[str, str]]:
     ]
 
 
+def intro_query(players: Sequence[MatchPlayer], number: int, total: int) -> list[tuple[str, str]]:
+    """The intro's query: the players, and which of the video's `total` matches it is."""
+    return [*page_query(players), ("number", str(number)), ("total", str(total))]
+
+
 def text_query(language: str, texts: OverlayTexts) -> list[tuple[str, str]]:
     """The query that gives a page the channel's `language` as lang, and each of `texts` under its name. A list of
     texts gives one value per item."""

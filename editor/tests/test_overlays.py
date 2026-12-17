@@ -24,6 +24,7 @@ from overlays import (
     SET_EVERY_ROW,
     OverlayRenderer,
     display_order,
+    intro_query,
     page_query,
     text_query,
 )
@@ -46,11 +47,12 @@ SETTINGS = example_settings(EditorJobSettings)
 LANGUAGE = SETTINGS.channel.language
 TEXTS = SETTINGS.editor.texts
 ENGLISH = OverlayTexts(
-    blue_team="BLUE", orange_team="ORANGE", header="{size}S RANKED", pov_header="WATCHING {name}", pov_tag="YOU",
+    match_number="MATCH {number} OF {total}", blue_team="BLUE", orange_team="ORANGE", header="{size}S RANKED", pov_header="WATCHING {name}", pov_tag="YOU",
     versus="VERSUS", ranks=["DIAMOND", "CHAMP", "GRAND CHAMP", "LEGEND"], subscribe_title="SUBSCRIBE",
     promise="TO REACH {rank} TOO", subscribe_button="JOIN", subscribed_button="JOINED", demolished="GONE!",
 )
 LONG = ENGLISH.model_copy(update={
+    "match_number": "THIS IS THE AMAZING MATCH NUMBER {number} OF THE {total} INCREDIBLE MATCHES OF TODAY'S VIDEO",
     "blue_team": "THE BLUE TEAM OF TODAY, TOMORROW AND ALWAYS",
     "orange_team": "THE ORANGE TEAM OF TODAY, TOMORROW AND ALWAYS",
     "versus": "AGAINST",
@@ -58,6 +60,7 @@ LONG = ENGLISH.model_copy(update={
     "subscribe_title": "SUBSCRIBE TO THE CHANNEL RIGHT NOW", "promise": "AND YOU TOO WILL REACH {rank} IN NO TIME",
     "subscribe_button": "SUBSCRIBE TO THE CHANNEL", "subscribed_button": "SUBSCRIBED TO THE CHANNEL",
 })
+INTRO = intro_query(PLAYERS, 2, 3)
 # The room the intro keeps between its texts and the sides of the screen.
 EDGE_GAP = 70
 TEXTS_OF = "selector => [...document.querySelectorAll(selector)].map(element => element.textContent)"
@@ -99,7 +102,7 @@ def page_with(texts: OverlayTexts, name: str, query: list[tuple[str, str]]) -> I
 
 @pytest.fixture(scope="module")
 def intro(renderer, tmp_path_factory):
-    return renderer.render("intro", page_query(PLAYERS), VIDEO, tmp_path_factory.mktemp("intro"))
+    return renderer.render("intro", INTRO, VIDEO, tmp_path_factory.mktemp("intro"))
 
 
 @pytest.fixture(scope="module")
@@ -130,6 +133,10 @@ def test_page_query_without_a_pov():
     assert page_query([MatchPlayer("TempoH", "blue")]) == [("blue", "TempoH")]
 
 
+def test_intro_query_says_which_match_of_how_many_it_is():
+    assert INTRO == [*page_query(PLAYERS), ("number", "2"), ("total", "3")]
+
+
 def test_text_query_gives_the_language_then_each_text_under_its_name_and_one_value_per_rank():
     query = text_query("en", ENGLISH)
 
@@ -140,12 +147,13 @@ def test_text_query_gives_the_language_then_each_text_under_its_name_and_one_val
 
 
 def test_intro_shows_the_texts_and_language_given():
-    with page_with(ENGLISH, "intro", page_query(PLAYERS)) as page:
+    with page_with(ENGLISH, "intro", INTRO) as page:
         assert page.evaluate("document.documentElement.lang") == "en"
         assert page.evaluate(TEXTS_OF, ".tag") == ["BLUE", "ORANGE"]
         assert page.evaluate(TEXTS_OF, ".pov") == ["YOU"]
         assert page.evaluate(TEXTS_OF, ".plate span") == ["VERSUS"]
-        assert page.evaluate(TEXTS_OF, "#header span") == ["2S RANKED / WATCHING ATOW"]
+        assert page.evaluate(TEXTS_OF, "#number span") == ["MATCH 2 OF 3"]
+        assert page.evaluate(TEXTS_OF, "#about span") == ["2S RANKED / WATCHING ATOW"]
 
 
 def test_outro_shows_the_texts_given_with_the_top_rank_in_the_promise():
@@ -168,9 +176,11 @@ def test_hud_shows_the_demolished_text_shrunk_to_fit_and_numbers_at_their_size()
         assert [font_size for *_, font_size in page.evaluate(STYLE_OF, ".value")] == [24] * len(PLAYERS)
 
 
-def test_intro_shrinks_long_tags_and_versus_to_fit():
-    with page_with(LONG, "intro", page_query(PLAYERS)) as page:
+def test_intro_shrinks_long_tags_versus_and_match_number_to_fit():
+    with page_with(LONG, "intro", INTRO) as page:
         page.evaluate(SEEK_ANIMATIONS, 2000)
+        [(width, _, _, font_size)] = page.evaluate(STYLE_OF, "#number span")
+        assert width <= 1500 and font_size < 46
         assert all(font_size < 30 for *_, font_size in page.evaluate(STYLE_OF, ".tag > span"))
         blue, orange = page.evaluate("[...document.querySelectorAll('.tag')].map(tag => tag.getBoundingClientRect())")
         assert blue["left"] >= EDGE_GAP and orange["right"] <= DESIGN_WIDTH - EDGE_GAP

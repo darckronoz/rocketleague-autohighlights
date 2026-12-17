@@ -7,18 +7,25 @@ import pytest
 
 from autohighlights_common.jobs import JobExit
 from autohighlights_common.matches import MatchStatus
+from autohighlights_common.videos import VideoStatus
 
 from fakes import (
+    DOWNLOADED,
     EXAMPLE_SETTINGS,
-    NO_NEW_REPLAYS,
+    READY,
+    RENDERED,
+    SETTINGS,
     FakeJobs,
     FakeMatches,
     FakeUser,
+    edited,
     exits,
+    fails_match,
     fake_run,
-    match,
+    found_line,
     succeeds,
-    takes_next,
+    uploaded_to_youtube,
+    video,
 )
 from popups import Answer, Buttons
 from readiness import CHECK
@@ -69,20 +76,21 @@ def test_the_stages_run_the_jobs_from_download_to_upload():
     assert [stage.step.name for stage in STAGES] == ["downloader", "renderer", "editor", "metadata", "uploader"]
 
 
-def test_each_stage_counts_the_matches_its_job_takes():
+def test_each_stage_counts_the_matches_or_videos_its_job_takes():
     matches = FakeMatches(
-        match(MatchStatus.READY),
-        match(MatchStatus.DOWNLOADED),
-        match(MatchStatus.DOWNLOADED),
-        match(MatchStatus.EDITED),
-        match(MatchStatus.EDITED, titled=True),
-        match(MatchStatus.EDITED, titled=True, thumbnail_set=True),
-        match(MatchStatus.WAITING_FOR_USER),
-        match(MatchStatus.FAILED),
-        match(MatchStatus.UPLOADED),
+        video(READY, DOWNLOADED, RENDERED),
+        video(DOWNLOADED, RENDERED),
+        video(RENDERED, RENDERED),
+        edited(),
+        edited(titled=True),
+        uploaded_to_youtube(),
+        video(READY, DOWNLOADED, status=VideoStatus.WAITING_FOR_USER),
+        video(READY, DOWNLOADED, status=VideoStatus.INCOMPLETE),
+        video(RENDERED, status=VideoStatus.FAILED),
+        video(RENDERED, status=VideoStatus.UPLOADED),
     )
 
-    assert [stage.queue.count(matches) for stage in STAGES] == [1, 2, 0, 1, 1]
+    assert [stage.queue.count(matches) for stage in STAGES] == [1, 2, 1, 1, 1]
 
 
 def batches(log, jobs: FakeJobs, videos: int, batch_size: int = 5, user: FakeUser | None = None) -> Run:
@@ -93,15 +101,15 @@ def batches(log, jobs: FakeJobs, videos: int, batch_size: int = 5, user: FakeUse
 
 
 def test_run_batches_cleans_scrapes_takes_the_batch_through_every_job_then_checks_youtube_and_cleans(log, caplog):
-    jobs = FakeJobs(FakeMatches(), new_replays=10)
+    jobs = FakeJobs(FakeMatches(), new_videos=10)
 
     run = batches(log, jobs, videos=2)
 
     assert jobs.calls == [
         "cleaner",
         "scraper",
-        "downloader", "downloader",
-        "renderer", "renderer",
+        *["downloader"] * 4,
+        *["renderer"] * 4,
         "editor", "editor",
         "metadata", "metadata",
         "uploader", "uploader",
@@ -109,25 +117,22 @@ def test_run_batches_cleans_scrapes_takes_the_batch_through_every_job_then_check
         "cleaner",
     ]
     assert jobs.scraped == [2]
-    assert [row.thumbnail_set for row in jobs.matches.rows.values()] == [True, True]
-    assert [(result.stage, result.done) for result in run.results] == [(stage, 2) for stage in STAGES]
+    assert jobs.matches.on_youtube() == [1, 2]
+    assert [(result.stage, result.done) for result in run.results] == list(zip(STAGES, [4, 4, 2, 2, 2]))
     assert caplog.messages[0] == "Putting 2 videos on YouTube, in batches of up to 5."
     assert caplog.messages[-1] == "Videos on YouTube: 2 of 2."
     assert run.notices == []
 
 
-def test_run_batches_finishes_the_matches_in_progress_and_scrapes_only_the_rest_of_the_videos(log, caplog):
-    matches = FakeMatches(
-        match(MatchStatus.DOWNLOADED), match(MatchStatus.RENDERED), match(MatchStatus.EDITED, titled=True),
-    )
-    jobs = FakeJobs(matches, new_replays=20)
+def test_run_batches_finishes_the_videos_in_progress_and_scrapes_only_the_rest(log, caplog):
+    matches = FakeMatches(video(DOWNLOADED, RENDERED, READY), video(RENDERED, RENDERED), edited(titled=True))
+    jobs = FakeJobs(matches, new_videos=20)
 
     run = batches(log, jobs, videos=10, batch_size=5)
 
     assert jobs.scraped == [2, 5]
-    assert len(matches.rows) == 10
-    assert all(row.thumbnail_set for row in matches.rows.values())
-    assert [result.done for result in run.results] == [7, 8, 9, 9, 10]
+    assert matches.on_youtube() == list(range(1, 11))
+    assert [result.done for result in run.results] == [15, 16, 9, 9, 10]
     assert [message for message in caplog.messages if message.startswith("Batch")] == [
         "Batch 1: 0 of 10 videos on YouTube so far.",
         "Batch 2: 5 of 10 videos on YouTube so far.",
@@ -136,131 +141,165 @@ def test_run_batches_finishes_the_matches_in_progress_and_scrapes_only_the_rest_
     assert run.notices == []
 
 
-def test_run_batches_finishes_only_the_matches_closest_to_youtube_when_more_are_in_progress_than_needed(log):
-    matches = FakeMatches(
-        *(match(MatchStatus.READY) for _ in range(4)),
-        match(MatchStatus.EDITED, titled=True),
-        match(MatchStatus.EDITED, titled=True),
-    )
-    jobs = FakeJobs(matches, new_replays=5)
+def test_run_batches_finishes_only_the_videos_closest_to_youtube_when_more_are_in_progress_than_needed(log):
+    matches = FakeMatches(*(video(READY, READY) for _ in range(4)), edited(titled=True), edited(titled=True))
+    jobs = FakeJobs(matches, new_videos=5)
 
     batches(log, jobs, videos=3)
 
     assert jobs.calls == [
         "cleaner",
-        "downloader", "renderer", "editor", "metadata", "uploader", "uploader", "uploader",
+        "downloader", "downloader", "renderer", "renderer", "editor", "metadata", "uploader", "uploader", "uploader",
         "uploader", "cleaner",
     ]
     assert jobs.scraped == []
-    assert matches.statuses() == [MatchStatus.EDITED] + [MatchStatus.READY] * 3 + [MatchStatus.EDITED] * 2
-    assert [row.thumbnail_set for row in matches.rows.values()] == [True, False, False, False, True, True]
+    assert matches.on_youtube() == [1, 5, 6]
+    assert [matches.statuses_of(video_id) for video_id in (2, 3, 4)] == [[READY, READY]] * 3
 
 
-def test_run_batches_counts_neither_matches_waiting_for_the_user_nor_failed_ones_nor_videos_youtube_has(log):
+def test_run_batches_gets_to_its_video_when_one_outside_the_batch_is_ahead_in_line(log):
+    """Video 2 is closer to YouTube, but the renderer takes the oldest video's match first."""
+    matches = FakeMatches(video(DOWNLOADED, READY), video(RENDERED, DOWNLOADED))
+    jobs = FakeJobs(matches)
+
+    batches(log, jobs, videos=1)
+
+    assert jobs.calls == ["cleaner", "renderer", "renderer", "editor", "metadata", "uploader", "uploader", "cleaner"]
+    assert matches.on_youtube() == [2]
+    assert matches.statuses_of(1) == [RENDERED, READY]
+
+
+def test_run_batches_counts_neither_videos_waiting_for_the_user_nor_failed_ones_nor_those_youtube_has(log):
     matches = FakeMatches(
-        match(MatchStatus.DOWNLOADED),
-        match(MatchStatus.FAILED),
-        match(MatchStatus.EDITED, titled=True, thumbnail_set=True),
-        match(MatchStatus.UPLOADED),
+        video(DOWNLOADED, DOWNLOADED, status=VideoStatus.WAITING_FOR_USER, error="OBS is not running."),
+        video(RENDERED, status=VideoStatus.FAILED),
+        uploaded_to_youtube(),
+        video(RENDERED, status=VideoStatus.UPLOADED),
     )
-    matches.wait_for_user(1, "OBS is not running.")
-    jobs = FakeJobs(matches, new_replays=5)
+    jobs = FakeJobs(matches, new_videos=5)
 
     batches(log, jobs, videos=2, user=FakeUser(Answer.NO))
 
     assert jobs.scraped == [2]
-    assert matches.rows[1].status == MatchStatus.WAITING_FOR_USER
-    assert [row.thumbnail_set for row in list(matches.rows.values())[4:]] == [True, True]
+    assert matches.videos[1].status == VideoStatus.WAITING_FOR_USER
+    assert matches.on_youtube() == [3, 5, 6]
 
 
-def test_run_batches_makes_up_for_a_failed_match_in_the_next_batch(log, caplog):
-    rejected = takes_next("renderer", exit_code=1, status=MatchStatus.FAILED, error="Render rejected: corrupted.")
-    jobs = FakeJobs(FakeMatches(), new_replays=5, renderer=[rejected])
+CORRUPTED = "Render rejected: corrupted."
+
+
+def test_run_batches_gives_a_video_that_lost_a_match_another_one_in_the_next_batch(log, caplog):
+    jobs = FakeJobs(FakeMatches(), new_videos=2, spare_matches=1, renderer=[fails_match("renderer", CORRUPTED)])
 
     run = batches(log, jobs, videos=2, batch_size=2)
 
     assert jobs.scraped == [2, 1]
-    assert jobs.matches.statuses() == [MatchStatus.FAILED, MatchStatus.EDITED, MatchStatus.EDITED]
-    assert [row.thumbnail_set for row in jobs.matches.rows.values()] == [False, True, True]
+    assert jobs.calls.count("downloader") == jobs.calls.count("renderer") == 5
+    assert jobs.matches.match_statuses() == [MatchStatus.FAILED, *[RENDERED] * 4]
+    assert jobs.matches.on_youtube() == [1, 2]
     assert caplog.messages[-1] == "Videos on YouTube: 2 of 2."
     assert run.notices == []
+
+
+def test_run_batches_makes_another_video_when_the_one_that_lost_a_match_is_let_go(log):
+    jobs = FakeJobs(FakeMatches(), new_videos=5, renderer=[fails_match("renderer", CORRUPTED)])
+
+    run = batches(log, jobs, videos=2, batch_size=2)
+
+    assert jobs.scraped == [2, 1]
+    assert jobs.matches.on_youtube() == [2, 3]
+    assert run.notices == []
+
+
+def test_run_batches_repairs_a_video_even_after_the_scraper_ran_out_of_new_ones(log):
+    jobs = FakeJobs(FakeMatches(), new_videos=1, spare_matches=1, editor=[fails_match("editor", "Edit failed.")])
+
+    run = batches(log, jobs, videos=2, batch_size=2)
+
+    assert jobs.scraped == [2, 2]
+    assert jobs.matches.on_youtube() == [1]
+    assert [len(result.failed) for result in run.results] == [0, 0, 1, 0, 0]
+    assert run.notices == [f"The run put 1 of 2 videos on YouTube: no more replays to make videos of: "
+                           f"{found_line(1, 2)}"]
 
 
 def test_run_batches_makes_up_for_a_video_youtube_could_not_process(log, caplog):
     def youtube_rejected_the_first(fake: FakeMatches) -> StepResult:
-        fake.change(1, status=MatchStatus.FAILED, error="YouTube reports the video as rejected (duplicate)")
+        fake.change_video(1, status=VideoStatus.FAILED, error="YouTube reports the video as rejected (duplicate)")
         return StepResult(1, "Failed: YouTube reports the video as rejected (duplicate). Marked as failed.")
 
     uploaded = succeeds("uploader")
-    jobs = FakeJobs(FakeMatches(), new_replays=5, uploader=[uploaded, uploaded, youtube_rejected_the_first])
+    jobs = FakeJobs(FakeMatches(), new_videos=5, uploader=[uploaded, uploaded, youtube_rejected_the_first])
 
     run = batches(log, jobs, videos=2, batch_size=2)
 
-    first = jobs.matches.rows[1].ballchasing_id
     assert jobs.scraped == [2, 1]
-    assert jobs.matches.statuses() == [MatchStatus.FAILED, MatchStatus.EDITED, MatchStatus.EDITED]
-    assert (run.results[-1].done, [note.ballchasing_id for note in run.results[-1].failed]) == (2, [first])
+    assert jobs.matches.video_statuses() == [VideoStatus.FAILED, VideoStatus.EDITED, VideoStatus.EDITED]
+    assert (run.results[-1].done, [note.name for note in run.results[-1].failed]) == (2, ["1 (P1)"])
     assert caplog.messages[-1] == "Videos on YouTube: 2 of 2."
     assert run.notices == []
 
 
-def test_run_batches_ends_below_the_videos_asked_for_when_the_scraper_runs_out_of_new_replays(log, caplog):
-    jobs = FakeJobs(FakeMatches(), new_replays=2)
+def test_run_batches_ends_below_the_videos_asked_for_when_the_scraper_runs_out_of_replays(log, caplog):
+    jobs = FakeJobs(FakeMatches(), new_videos=2)
 
     run = batches(log, jobs, videos=5)
 
-    ran_out = f"Registered 2 of 5: {NO_NEW_REPLAYS}"
+    ran_out = found_line(2, 5)
     assert jobs.scraped == [5]
-    assert [row.thumbnail_set for row in jobs.matches.rows.values()] == [True, True]
-    assert f"The scraper added 2 of 5 new replays, so the run asks it for no more: {ran_out}" in caplog.messages
+    assert jobs.matches.on_youtube() == [1, 2]
+    assert (f"The scraper found the replays of 2 of 5 videos, so the run asks it for no more: {ran_out}"
+            in caplog.messages)
     assert caplog.messages[-3:] == [
         "Batch 2: 2 of 5 videos on YouTube so far.",
         "Nothing waits for any stage.",
         "Videos on YouTube: 2 of 5.",
     ]
-    assert run.notices == [f"The run put 2 of 5 videos on YouTube: no more new replays to scrape: {ran_out}"]
+    assert run.notices == [f"The run put 2 of 5 videos on YouTube: no more replays to make videos of: {ran_out}"]
 
 
-def test_run_batches_still_finishes_what_earlier_runs_left_when_the_scraper_adds_nothing(log):
-    jobs = FakeJobs(FakeMatches(match(MatchStatus.RENDERED)))
+def test_run_batches_still_finishes_what_earlier_runs_left_when_the_scraper_finds_nothing(log):
+    jobs = FakeJobs(FakeMatches(video(RENDERED, RENDERED)))
 
     run = batches(log, jobs, videos=5)
 
     assert jobs.calls == ["cleaner", "scraper", "editor", "metadata", "uploader", "uploader", "cleaner"]
     assert jobs.scraped == [4]
-    assert run.notices == [f"The run put 1 of 5 videos on YouTube: no more new replays to scrape: {NO_NEW_REPLAYS}"]
+    assert run.notices == [f"The run put 1 of 5 videos on YouTube: no more replays to make videos of: "
+                           f"{found_line(0, 4)}"]
 
 
-def test_run_batches_ends_after_the_scraper_when_it_added_nothing_and_nothing_waits_for_a_stage(log, caplog):
-    matches = FakeMatches(match(MatchStatus.CLEANED), match(MatchStatus.FAILED), match(MatchStatus.DOWNLOADED))
-    matches.wait_for_user(3, "OBS is not running.")
+def test_run_batches_ends_after_the_scraper_when_it_found_nothing_and_nothing_waits_for_a_stage(log, caplog):
+    matches = FakeMatches(video(RENDERED, status=VideoStatus.CLEANED), video(RENDERED, status=VideoStatus.FAILED),
+                          video(DOWNLOADED, status=VideoStatus.WAITING_FOR_USER, error="OBS is not running."))
     jobs = FakeJobs(matches)
 
     run = batches(log, jobs, videos=5, user=FakeUser(Answer.NO))
 
     assert jobs.calls == ["cleaner", "scraper"]
     assert run.results == []
-    assert run.notices == [f"The run put 0 of 5 videos on YouTube: no more new replays to scrape: {NO_NEW_REPLAYS}"]
+    assert run.notices == [f"The run put 0 of 5 videos on YouTube: no more replays to make videos of: "
+                           f"{found_line(0, 5)}"]
     assert caplog.messages[-2:] == ["Nothing waits for any stage.", "Videos on YouTube: 0 of 5."]
 
 
-def test_run_batches_ends_after_the_batch_that_set_a_match_aside_for_the_user(log):
+def test_run_batches_ends_after_the_batch_that_set_a_video_aside_for_the_user(log):
     lost_focus = exits(JobExit.NEEDS_USER, "Rocket League lost the focus.")
-    jobs = FakeJobs(FakeMatches(), new_replays=10, renderer=[succeeds("renderer"), lost_focus])
+    jobs = FakeJobs(FakeMatches(), new_videos=10, renderer=[*[succeeds("renderer")] * 3, lost_focus])
 
     run = batches(log, jobs, videos=10, batch_size=2)
 
     assert jobs.calls == [
         "cleaner",
-        "scraper", "downloader", "downloader", "renderer", "renderer", "editor", "metadata", "uploader",
+        "scraper", *["downloader"] * 4, *["renderer"] * 4, "editor", "metadata", "uploader",
         "uploader", "cleaner",
     ]
-    assert jobs.matches.statuses() == [MatchStatus.EDITED, MatchStatus.WAITING_FOR_USER]
-    assert run.notices[-1] == "The run put 1 of 10 videos on YouTube: a match waits for you."
+    assert jobs.matches.video_statuses() == [VideoStatus.EDITED, VideoStatus.WAITING_FOR_USER]
+    assert run.notices[-1] == "The run put 1 of 10 videos on YouTube: a video waits for you."
 
 
 def test_run_batches_ends_after_the_batch_in_which_youtube_took_no_more_uploads(log):
-    jobs = FakeJobs(FakeMatches(), new_replays=10,
+    jobs = FakeJobs(FakeMatches(), new_videos=10,
                     uploader=[succeeds("uploader"), exits(JobExit.YOUTUBE_LIMIT, QUOTA)])
 
     run = batches(log, jobs, videos=10, batch_size=2)
@@ -274,8 +313,8 @@ def test_run_batches_ends_after_the_batch_in_which_youtube_took_no_more_uploads(
 
 
 def test_run_batches_stops_after_cleaning_up_the_batch_in_which_the_renderer_failed_too_many_matches(log):
-    rejected = takes_next("renderer", exit_code=1, status=MatchStatus.FAILED, error="Render rejected: corrupted.")
-    jobs = FakeJobs(FakeMatches(), new_replays=10, renderer=[succeeds("renderer"), rejected, rejected])
+    rejected = fails_match("renderer", CORRUPTED)
+    jobs = FakeJobs(FakeMatches(), new_videos=10, renderer=[*[succeeds("renderer")] * 2, rejected, rejected])
     run = fake_run(log, jobs)
 
     with pytest.raises(RunStopped, match=r"^the renderer failed 2 matches in a row\. Something other than the "
@@ -284,26 +323,24 @@ def test_run_batches_stops_after_cleaning_up_the_batch_in_which_the_renderer_fai
 
     assert jobs.calls[-5:] == ["editor", "metadata", "uploader", "uploader", "cleaner"]
     assert jobs.scraped == [5]
-    assert jobs.matches.statuses() == [
-        MatchStatus.EDITED, MatchStatus.FAILED, MatchStatus.FAILED, MatchStatus.DOWNLOADED, MatchStatus.DOWNLOADED,
-    ]
+    assert jobs.matches.video_statuses() == [
+        VideoStatus.EDITED, VideoStatus.INCOMPLETE, VideoStatus.INCOMPLETE, *[VideoStatus.ASSEMBLING] * 2]
 
 
 def test_run_batches_stops_at_a_stage_that_stops_and_does_not_clean_at_the_end(log):
-    matches = FakeMatches(match(MatchStatus.READY))
-    jobs = FakeJobs(matches, renderer=[exits(1)])
+    jobs = FakeJobs(FakeMatches(video(READY, READY)), renderer=[exits(1)])
     run = fake_run(log, jobs)
 
     with pytest.raises(RunStopped):
         run_batches(5, 5, run)
 
-    assert jobs.calls == ["cleaner", "scraper", "downloader", "renderer"]
+    assert jobs.calls == ["cleaner", "scraper", "downloader", "downloader", "renderer"]
     assert [result.stage for result in run.results] == list(STAGES[:2])
-    assert run.results[0].done == 1
+    assert run.results[0].done == 2
 
 
 def test_run_batches_stops_when_the_scraper_fails(log):
-    jobs = FakeJobs(FakeMatches(match(MatchStatus.READY)), scraper=[exits(1)])
+    jobs = FakeJobs(FakeMatches(video(READY, READY)), scraper=[exits(1)])
 
     with pytest.raises(RunStopped, match=r"^scraper exited with code 1\. It printed nothing\.$"):
         batches(log, jobs, videos=5)
@@ -312,10 +349,10 @@ def test_run_batches_stops_when_the_scraper_fails(log):
 
 
 def test_run_batches_first_marks_the_videos_youtube_processed_and_cleans_them(log):
-    matches = FakeMatches(match(MatchStatus.EDITED, titled=True, thumbnail_set=True), match(MatchStatus.READY))
+    matches = FakeMatches(uploaded_to_youtube(), video(READY, READY))
 
     def youtube_processed(fake: FakeMatches) -> StepResult:
-        fake.change(1, status=MatchStatus.UPLOADED)
+        fake.change_video(1, status=VideoStatus.UPLOADED)
         return StepResult(0)
 
     jobs = FakeJobs(matches, uploader=[youtube_processed])
@@ -324,14 +361,14 @@ def test_run_batches_first_marks_the_videos_youtube_processed_and_cleans_them(lo
 
     assert jobs.calls == [
         "uploader", "cleaner",
-        "downloader", "renderer", "editor", "metadata", "uploader",
+        "downloader", "downloader", "renderer", "renderer", "editor", "metadata", "uploader",
         "uploader", "cleaner",
     ]
-    assert matches.statuses() == [MatchStatus.UPLOADED, MatchStatus.EDITED]
+    assert matches.video_statuses() == [VideoStatus.UPLOADED, VideoStatus.EDITED]
 
 
 def test_run_batches_stops_before_scraping_when_the_first_clean_fails(log):
-    jobs = FakeJobs(FakeMatches(match(MatchStatus.UPLOADED)), cleaner=[exits(1)])
+    jobs = FakeJobs(FakeMatches(video(RENDERED, status=VideoStatus.UPLOADED)), cleaner=[exits(1)])
     run = fake_run(log, jobs)
 
     with pytest.raises(RunStopped, match=r"^cleaner exited with code 1\. It printed nothing\.$"):
@@ -342,7 +379,7 @@ def test_run_batches_stops_before_scraping_when_the_first_clean_fails(log):
 
 
 def test_run_batches_stops_before_cleaning_when_the_first_youtube_check_fails(log):
-    jobs = FakeJobs(FakeMatches(match(MatchStatus.EDITED, titled=True, thumbnail_set=True)), uploader=[exits(1)])
+    jobs = FakeJobs(FakeMatches(uploaded_to_youtube()), uploader=[exits(1)])
 
     with pytest.raises(RunStopped, match=r"^uploader exited with code 1\. It printed nothing\.$"):
         batches(log, jobs, videos=5)
@@ -433,19 +470,19 @@ OBS_CLOSED = "Cannot connect to OBS on port 4455. Is OBS open?"
 
 
 def test_run_pipeline_makes_sure_everything_is_ready_before_the_clean_up(log, caplog):
-    jobs = FakeJobs(FakeMatches(), new_replays=1)
+    jobs = FakeJobs(FakeMatches(), new_videos=1)
     run = fake_run(log, jobs)
 
     assert run_pipeline(run, EXAMPLE_SETTINGS, "1") is True
 
     assert jobs.calls[:len(START_CALLS) + len(CHECKED) + 2] == [*START_CALLS, *CHECKED, "cleaner", "scraper"]
     ready = caplog.messages.index("Everything is ready to run.")
-    assert ready < caplog.messages.index("Putting 1 video on YouTube, in batches of up to 5.")
+    assert ready < caplog.messages.index(f"Putting 1 video on YouTube, in batches of up to {SETTINGS.run.batch_size}.")
     assert run.notices == []
 
 
 def test_run_pipeline_does_not_start_the_run_until_every_check_passes(log, caplog):
-    jobs = FakeJobs(FakeMatches(), new_replays=1, checks={"renderer": [exits(JobExit.NEEDS_USER, OBS_CLOSED)]})
+    jobs = FakeJobs(FakeMatches(), new_videos=1, checks={"renderer": [exits(JobExit.NEEDS_USER, OBS_CLOSED)]})
     run = fake_run(log, jobs)
 
     assert run_pipeline(run, EXAMPLE_SETTINGS, "1") is False
@@ -480,7 +517,7 @@ def test_run_pipeline_leaves_the_jobs_to_another_run_in_progress_without_checkin
 
 
 def test_run_pipeline_check_only_makes_sure_everything_is_ready_and_runs_no_job(log, caplog):
-    jobs = FakeJobs(FakeMatches(), new_replays=5)
+    jobs = FakeJobs(FakeMatches(), new_videos=5)
     run = fake_run(log, jobs)
 
     assert run_pipeline(run, EXAMPLE_SETTINGS, None, check_only=True) is True
@@ -506,7 +543,7 @@ def test_run_pipeline_check_only_lists_what_is_not_ready(log, caplog):
 
 def test_run_pipeline_goes_on_without_the_llm_but_a_check_does_not_pass(log):
     for check_only, passes in [(False, True), (True, False)]:
-        jobs = FakeJobs(FakeMatches(), new_replays=1, ollama=[exits(1, "no GPU")])
+        jobs = FakeJobs(FakeMatches(), new_videos=1, ollama=[exits(1, "no GPU")])
         run = fake_run(log, jobs)
 
         assert run_pipeline(run, EXAMPLE_SETTINGS, "1", check_only) is passes
@@ -542,7 +579,7 @@ def tracked_run(log, jobs: FakeJobs, path) -> tuple[Run, list]:
 
 def test_run_pipeline_keeps_the_status_for_the_ui_while_it_holds_the_run_lock(log, tmp_path):
     path = status_file(tmp_path)
-    run, seen = tracked_run(log, FakeJobs(FakeMatches(), new_replays=1), path)
+    run, seen = tracked_run(log, FakeJobs(FakeMatches(), new_videos=1), path)
 
     assert run_pipeline(run, EXAMPLE_SETTINGS, "1") is True
 
@@ -552,7 +589,7 @@ def test_run_pipeline_keeps_the_status_for_the_ui_while_it_holds_the_run_lock(lo
         "ollama", "run", 1, 0, None, "Starting Ollama")
     name, last = seen[-1]
     assert (name, last.batch, last.videos_made, last.step) == (
-        "cleaner", 1, 1, "Cleaning the files of the uploaded and failed matches")
+        "cleaner", 1, 1, "Cleaning the files that are no longer needed")
     assert not path.exists()
 
 
@@ -589,74 +626,71 @@ def test_run_one_job_says_in_the_status_which_job_it_runs(log, tmp_path, check_o
     assert not path.exists()
 
 
-def waiting_matches(count: int) -> FakeMatches:
-    matches = FakeMatches(*(match(MatchStatus.DOWNLOADED) for _ in range(count)))
-    for match_id in matches.rows:
-        matches.wait_for_user(match_id, f"OBS is not running ({match_id}).")
-    return matches
+def waiting_videos(count: int) -> FakeMatches:
+    return FakeMatches(*(video(DOWNLOADED, DOWNLOADED, status=VideoStatus.WAITING_FOR_USER,
+                               error=f"OBS is not running ({number}).") for number in range(1, count + 1)))
 
 
-def test_ask_about_waiting_asks_nothing_when_no_match_waits(log):
+def test_ask_about_waiting_asks_nothing_when_no_video_waits(log):
     user = FakeUser()
 
-    ask_about_waiting(fake_run(log, FakeJobs(FakeMatches(match(MatchStatus.DOWNLOADED))), user=user))
+    ask_about_waiting(fake_run(log, FakeJobs(FakeMatches(video(DOWNLOADED))), user=user))
 
     assert user.questions == []
 
 
-def test_ask_about_waiting_puts_the_matches_back_in_line_when_the_user_says_yes(log, caplog):
-    matches = waiting_matches(2)
+def test_ask_about_waiting_puts_the_videos_back_in_line_when_the_user_says_yes(log, caplog):
+    matches = waiting_videos(2)
     user = FakeUser(Answer.YES)
     run = fake_run(log, FakeJobs(matches), user=user)
 
     ask_about_waiting(run)
 
-    first, second = matches.rows[1].ballchasing_id, matches.rows[2].ballchasing_id
     [(question, buttons)] = user.questions
-    assert question.startswith(f"Earlier runs set 2 matches aside until you fix what is wrong:\n\n"
-                               f"{first}: OBS is not running (1).\n{second}: OBS is not running (2).\n\n")
+    assert question.startswith("Earlier runs set 2 videos aside until you fix what is wrong:\n\n"
+                               "Video 1 (P1): OBS is not running (1).\nVideo 2 (P2): OBS is not running (2).\n\n")
     assert buttons == Buttons.YES_NO
-    assert matches.statuses() == [MatchStatus.DOWNLOADED, MatchStatus.DOWNLOADED]
-    assert [row.error for row in matches.rows.values()] == [None, None]
-    assert "Put 2 matches back in line, as you chose." in caplog.messages
+    assert matches.video_statuses() == [VideoStatus.ASSEMBLING, VideoStatus.ASSEMBLING]
+    assert [row.error for row in matches.videos.values()] == [None, None]
+    assert "Put 2 videos back in line, as you chose." in caplog.messages
     assert run.notices == []
 
 
-def test_ask_about_waiting_leaves_the_matches_waiting_when_the_user_says_no(log, caplog):
-    matches = waiting_matches(1)
+def test_ask_about_waiting_leaves_the_videos_waiting_when_the_user_says_no(log, caplog):
+    matches = waiting_videos(1)
     run = fake_run(log, FakeJobs(matches), user=FakeUser(Answer.NO))
 
     ask_about_waiting(run)
 
-    assert matches.statuses() == [MatchStatus.WAITING_FOR_USER]
-    assert "Left the 1 match waiting for you, as you chose." in caplog.messages
+    assert matches.video_statuses() == [VideoStatus.WAITING_FOR_USER]
+    assert "Left the 1 video waiting for you, as you chose." in caplog.messages
     assert run.notices == []
 
 
-def test_ask_about_waiting_leaves_the_matches_waiting_and_tells_at_the_end_when_nobody_answers(log, caplog):
-    matches = waiting_matches(1)
+def test_ask_about_waiting_leaves_the_videos_waiting_and_tells_at_the_end_when_nobody_answers(log, caplog):
+    matches = waiting_videos(1)
     run = fake_run(log, FakeJobs(matches))
 
     ask_about_waiting(run)
 
-    assert matches.statuses() == [MatchStatus.WAITING_FOR_USER]
-    assert "Left the 1 match waiting for you: nobody answered within 5 min." in caplog.messages
-    assert run.notices == ["1 match still waiting for you. The next run asks you again."]
+    assert matches.video_statuses() == [VideoStatus.WAITING_FOR_USER]
+    assert "Left the 1 video waiting for you: nobody answered within 5 min." in caplog.messages
+    assert run.notices == ["1 video still waiting for you. The next run asks you again."]
 
 
-def test_ask_about_waiting_lists_only_the_first_matches(log):
+def test_ask_about_waiting_lists_only_the_first_videos(log):
     user = FakeUser(Answer.NO)
 
-    ask_about_waiting(fake_run(log, FakeJobs(waiting_matches(WAITING_LISTED + 2)), user=user))
+    ask_about_waiting(fake_run(log, FakeJobs(waiting_videos(WAITING_LISTED + 2)), user=user))
 
     [(question, _)] = user.questions
     assert question.count("OBS is not running") == WAITING_LISTED
     assert "\n...and 2 more.\n\n" in question
 
 
-def test_run_batches_asks_about_the_waiting_matches_after_cleaning_and_renders_them_first(log):
-    matches = FakeMatches(match(MatchStatus.DOWNLOADED), match(MatchStatus.DOWNLOADED))
-    matches.wait_for_user(1, "OBS is not running.")
+def test_run_batches_asks_about_the_waiting_videos_after_cleaning_and_renders_them_first(log):
+    matches = FakeMatches(
+        video(DOWNLOADED, status=VideoStatus.WAITING_FOR_USER, error="OBS is not running."), video(DOWNLOADED))
     jobs = FakeJobs(matches)
     user = FakeUser(Answer.YES)
 
@@ -664,21 +698,21 @@ def test_run_batches_asks_about_the_waiting_matches_after_cleaning_and_renders_t
 
     assert jobs.calls[:2] == ["cleaner", "renderer"]
     assert len(user.questions) == 1
-    assert matches.rows[1].status == MatchStatus.EDITED
-    assert matches.rows[2].status == MatchStatus.DOWNLOADED
+    assert matches.on_youtube() == [1]
+    assert matches.statuses_of(2) == [DOWNLOADED]
 
 
 QUOTA = "YouTube API error: 403 quotaExceeded: Quota exceeded."
 
 
 def test_run_batches_skips_the_uploads_but_still_cleans_when_youtube_takes_no_more_from_the_start(log, caplog):
-    matches = FakeMatches(match(MatchStatus.EDITED, titled=True, thumbnail_set=True), match(MatchStatus.RENDERED))
+    matches = FakeMatches(uploaded_to_youtube(), video(RENDERED, RENDERED))
     jobs = FakeJobs(matches, uploader=[exits(JobExit.YOUTUBE_LIMIT, QUOTA)])
 
     run = batches(log, jobs, videos=5)
 
     assert jobs.calls == ["uploader", "cleaner", "scraper", "editor", "metadata", "cleaner"]
-    assert matches.rows[2].status == MatchStatus.EDITED and matches.rows[2].titled
+    assert matches.videos[2].status == VideoStatus.EDITED and matches.videos[2].titled
     assert run.uploads_paused == QUOTA
     assert run.results[-1].stage is UPLOAD and run.results[-1].done == 0
     assert "Skipping the uploads: they are paused for this run." in caplog.messages
@@ -686,7 +720,7 @@ def test_run_batches_skips_the_uploads_but_still_cleans_when_youtube_takes_no_mo
 
 
 def test_run_batches_skips_the_last_youtube_check_but_still_cleans_when_youtube_takes_no_more_uploads(log):
-    matches = FakeMatches(match(MatchStatus.EDITED, titled=True))
+    matches = FakeMatches(edited(titled=True))
     jobs = FakeJobs(matches, uploader=[exits(JobExit.YOUTUBE_LIMIT, QUOTA)])
 
     run = batches(log, jobs, videos=5)
@@ -740,16 +774,15 @@ def test_tell_notices_logs_when_the_pop_up_cannot_be_shown(log, caplog, tmp_path
     assert caplog.messages == ["Could not show what needs you in a pop-up: no python.exe"]
 
 
-def test_run_result_says_how_the_run_ended_what_it_tells_and_each_match_that_failed(log):
-    rejected = takes_next("renderer", exit_code=1, status=MatchStatus.FAILED, error="Render rejected: corrupted.")
-    jobs = FakeJobs(FakeMatches(), new_replays=5, renderer=[rejected])
+def test_run_result_says_how_the_run_ended_what_it_tells_and_what_failed(log):
+    jobs = FakeJobs(FakeMatches(), new_videos=5, renderer=[fails_match("renderer", CORRUPTED)])
     run = batches(log, jobs, videos=1, batch_size=1)
     run.notices.append(f"Uploads paused: {QUOTA}")
-    failed_id = jobs.matches.rows[1].ballchasing_id
+    failed_id = jobs.matches.matches[1].ballchasing_id
 
     assert run_result(run, True) == RunResult(
         succeeded=True, notices=[f"Uploads paused: {QUOTA}"],
-        failed=[f"Failed in the renderer: {failed_id}: Render rejected: corrupted."])
+        failed=[f"Failed in the renderer: {failed_id} of video 1 (P1): {CORRUPTED}"])
 
 
 def test_save_result_writes_the_result_for_the_ui(tmp_path):
@@ -786,7 +819,7 @@ def test_the_jobs_are_every_job_in_the_order_of_the_pipeline():
 
 @pytest.mark.parametrize("job", ["downloader", "editor", "metadata", "uploader", "cleaner"])
 def test_run_one_job_starts_as_a_run_does_then_runs_only_that_job_once(log, caplog, job):
-    jobs = FakeJobs(FakeMatches(match(MatchStatus.READY)))
+    jobs = FakeJobs(FakeMatches(video(READY)))
     run = fake_run(log, jobs)
 
     assert run_one_job(run, EXAMPLE_SETTINGS, job_run_step(job, None, False)) is True
@@ -798,7 +831,7 @@ def test_run_one_job_starts_as_a_run_does_then_runs_only_that_job_once(log, capl
 
 
 def test_run_one_job_runs_the_scraper_for_the_count_given(log):
-    jobs = FakeJobs(FakeMatches(), new_replays=5)
+    jobs = FakeJobs(FakeMatches(), new_videos=5)
 
     assert run_one_job(fake_run(log, jobs), EXAMPLE_SETTINGS, job_run_step("scraper", 2, False)) is True
 
@@ -826,7 +859,7 @@ def test_run_one_job_runs_the_metadata_job_without_the_llm_but_its_check_does_no
 
 
 def test_run_one_job_says_how_the_job_failed_without_trying_it_again(log, caplog):
-    jobs = FakeJobs(FakeMatches(match(MatchStatus.RENDERED)),
+    jobs = FakeJobs(FakeMatches(video(RENDERED)),
                     editor=[exits(JobExit.TEMPORARY, "Headless Chromium could not draw the overlays.")])
     run = fake_run(log, jobs)
 
@@ -859,8 +892,9 @@ def test_run_one_job_runs_nothing_with_an_invalid_setting(log):
     assert run.notices[0] == "The job stopped: 1 setting is invalid. Fix it, then try again."
 
 
-def test_job_run_step_describes_a_stage_job_s_run_for_the_next_match():
-    assert job_run_step("metadata", None, False).description == "Making the thumbnail and title for the next match"
+def test_job_run_step_describes_a_stage_job_s_run_for_the_next_match_or_video():
+    assert job_run_step("downloader", None, False).description == "Downloading the next match"
+    assert job_run_step("metadata", None, False).description == "Making the thumbnail and title for the next video"
     assert job_run_step("renderer", None, True).command[-1] == CHECK
 
 
@@ -877,7 +911,7 @@ def test_parse_arguments_reads_the_result_file_for_the_ui(tmp_path):
 
 
 @pytest.mark.parametrize(("argv", "error"), [
-    (["--job", "scraper"], "--job scraper needs --count N, how many new replays to register."),
+    (["--job", "scraper"], "--job scraper needs --count N, how many videos to find replays for."),
     (["--job", "scraper", "--count", "0"], "--count must be a whole number of 1 or more, not '0'."),
     (["--job", "editor", "--count", "3"], "--count only goes with --job scraper, without --check."),
     (["--job", "scraper", "--check", "--count", "3"], "--count only goes with --job scraper, without --check."),

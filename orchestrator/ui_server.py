@@ -1,4 +1,4 @@
-"""The orchestrator's page, served on this PC only: where the run is, how many matches wait for each stage, every
+"""The orchestrator's page, served on this PC only: where the run is, how many matches and videos wait for each stage, every
 setting of settings.toml to edit, a button that starts a run, and one that checks that everything is ready, with the
 result of the checks for as long as the server runs.
 
@@ -29,7 +29,8 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from autohighlights_common.jobs import use_published_db
-from autohighlights_common.matches import MatchRepository, MatchStatus
+from autohighlights_common.repository import MatchRepository
+from autohighlights_common.videos import VideoStatus
 
 from popups import NO_WINDOW
 from run_pipeline import RUN_LOCK, STAGES, run_settings
@@ -151,7 +152,7 @@ class RunLauncher:
 class CheckIndicator(BaseModel):
     """Whether everything was ready, for as long as this server runs, from the checks and runs started from the page.
     `unchecked` until a check ended, and `checking` while one goes on. `ready` once a check passed. `attention` once a
-    check failed, or, once a check passed, a run stopped or failed a match: then `problems` says what, and `cause`
+    check failed, or, once a check passed, a run stopped or failed a match or a video: then `problems` says what, and `cause`
     whether a check or a run found it. `checked_at` is when the last check ended."""
 
     state: CheckState = "unchecked"
@@ -190,16 +191,23 @@ class StageCount(BaseModel):
     waiting: int
 
 
-class MatchCounts(BaseModel):
-    """How many matches wait for each stage's job, in the order of the pipeline, and how many are past the stages."""
+class Counts(BaseModel):
+    """How many matches or videos wait for each stage's job, in the order of the pipeline, and how many of them wait
+    for no stage."""
 
     stages: list[StageCount]
-    # On YouTube with their thumbnail, waiting for YouTube to process them.
+    # The videos on YouTube with their thumbnail, waiting for YouTube to process them.
     processing: int
-    waiting_for_user: int
-    failed: int
     uploaded: int
     cleaned: int
+    # The videos waiting for the user.
+    waiting_for_user: int
+    # The videos that lost a match, waiting for the scraper to find another.
+    incomplete: int
+    failed_videos: int
+    failed_matches: int
+    # The replays saved until their player has enough for a whole video.
+    unused_replays: int
 
 
 class StatusAnswer(BaseModel):
@@ -209,7 +217,7 @@ class StatusAnswer(BaseModel):
 
     state: RunState
     run: RunStatus | None = None
-    matches: MatchCounts | None = None
+    counts: Counts | None = None
     db_error: str | None = None
     check: CheckIndicator
 
@@ -237,16 +245,19 @@ class Saved(BaseModel):
     version: str
 
 
-def match_counts(matches: MatchRepository) -> MatchCounts:
-    """The counts of the orchestrator's own queues, so a match counts where a run would take it."""
-    by_status = matches.count_by_status()
-    return MatchCounts(
+def read_counts(matches: MatchRepository) -> Counts:
+    """The counts of the orchestrator's own queues, so each match and video counts where a run would take it."""
+    videos = matches.count_videos_by_status()
+    return Counts(
         stages=[StageCount(job=stage.step.name, waiting=stage.queue.count(matches)) for stage in STAGES],
         processing=len(matches.processing_uploads()),
-        waiting_for_user=by_status[MatchStatus.WAITING_FOR_USER],
-        failed=by_status[MatchStatus.FAILED],
-        uploaded=by_status[MatchStatus.UPLOADED],
-        cleaned=by_status[MatchStatus.CLEANED],
+        uploaded=videos[VideoStatus.UPLOADED],
+        cleaned=videos[VideoStatus.CLEANED],
+        waiting_for_user=videos[VideoStatus.WAITING_FOR_USER],
+        incomplete=videos[VideoStatus.INCOMPLETE],
+        failed_videos=videos[VideoStatus.FAILED],
+        failed_matches=matches.count_failed_matches(),
+        unused_replays=matches.count_unused_replays(),
     )
 
 
@@ -283,7 +294,7 @@ def create_app(open_matches: OpenMatches, launcher: RunLauncher, settings_file: 
         try:
             with open_matches() as matches:
                 lock_held: bool | None = matches.lock_held(RUN_LOCK)
-                counts, db_error = match_counts(matches), None
+                counts, db_error = read_counts(matches), None
         except psycopg.Error as error:
             lock_held, counts, db_error = None, None, f"Could not read the DB: {str(error).strip()}"
         path = run_status_file()
@@ -295,7 +306,7 @@ def create_app(open_matches: OpenMatches, launcher: RunLauncher, settings_file: 
             state: RunState = "running"
         else:
             state, run = ("starting" if own else "idle"), None
-        return StatusAnswer(state=state, run=run, matches=counts, db_error=db_error, check=check)
+        return StatusAnswer(state=state, run=run, counts=counts, db_error=db_error, check=check)
 
     def refuse_while_busy(what: str) -> None:
         """Raises HTTPException with 409 unless nothing is in progress. Call it holding `guard`."""

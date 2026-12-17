@@ -125,8 +125,8 @@ def test_a_season_without_replays_makes_no_video():
     assert find(FakeMatches(), [], 2) == 0
 
 
-def incomplete(*replays: SavedReplay, player: Player = TOM) -> IncompleteVideo:
-    return IncompleteVideo(7, player, replays)
+def incomplete(*replays: SavedReplay, player: Player = TOM, video_id: int = 7) -> IncompleteVideo:
+    return IncompleteVideo(video_id, player, replays)
 
 
 def test_a_video_that_lost_a_match_gets_another_of_its_player_before_any_new_video_is_made(capsys):
@@ -156,6 +156,16 @@ def test_otherwise_its_matches_are_let_go_and_can_make_another_video(capsys):
     assert matches.repaired == {}
     assert matches.videos == [("Potato", [1, 50])]
     assert "Dropped:  video 7 (tom) lost a match" in capsys.readouterr().out
+
+
+def test_the_next_incomplete_video_is_repaired_when_one_before_it_is_let_go():
+    matches = FakeMatches(incomplete=[incomplete(saved(50, 2, POTATO), player=POTATO), incomplete(saved(60, 6), video_id=8),
+                                      incomplete(saved(70, 6), video_id=9)])
+
+    assert find(matches, [listed(1, 5, days_ago=1)], 1) == 1
+
+    assert matches.repaired == {8: [1]}
+    assert 50 in matches.unused
 
 
 def test_each_video_is_printed_with_its_matches(capsys):

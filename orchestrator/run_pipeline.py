@@ -1,7 +1,7 @@
 """Run the pipeline until the videos asked for are on YouTube: make sure Docker runs, start the DB and apply its
-migrations, and make sure every job is ready, which is all --check does. Then clean the files of the uploaded and failed
-matches, and ask about the matches waiting for the user. Then, batch after batch, finish the matches in progress, scrape
-new replays to fill the batch, take it through each job, from download to upload, and clean again.
+migrations, and make sure every job is ready, which is all --check does. Then clean the files that are no longer
+needed, and ask about the videos waiting for the user. Then, batch after batch, take the videos in progress, find the
+replays of new ones to fill the batch, take it through each job, from download to upload, and clean again.
 
 For developers, --job runs one job once, with the settings of settings.toml, after the same start as a run.
 
@@ -26,7 +26,8 @@ from dotenv import dotenv_values, load_dotenv
 
 import popups
 from autohighlights_common.jobs import counted, parse_count, use_published_db
-from autohighlights_common.matches import MatchRepository, MatchStatus
+from autohighlights_common.matches import MatchStatus
+from autohighlights_common.videos import VideoQueue
 
 from popups import Answer, Buttons
 from readiness import CHECKS, check_docker, check_ready, start_llm
@@ -41,20 +42,19 @@ from settings import (
     read_settings_file,
 )
 from stages import (
+    MatchesIn,
     Run,
     Stage,
     StageResult,
-    UPLOADS,
+    VideosIn,
     check_processing,
     describe_wait,
-    failed_matches,
+    failures,
     list_problems,
     log_summary,
-    matches_count,
     recount_unprocessed,
     run_or_stop,
     run_stage,
-    waiting_in,
     with_db,
 )
 from status import Mode, Progress, RunResult, status_file, write_result
@@ -65,7 +65,7 @@ LOG_DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
 INTERRUPTED_EXIT_CODE = 130
 # Held while a run lasts: two runs at once would drive OBS and the game together, and take each other's matches.
 RUN_LOCK = "orchestrator"
-# The most matches waiting for the user that the question at the start of a run lists, so it fits on the screen.
+# The most videos waiting for the user that the question at the start of a run lists, so it fits on the screen.
 WAITING_LISTED = 10
 
 START = (
@@ -74,29 +74,30 @@ START = (
 )
 # The job that asks the LLM.
 METADATA = "metadata"
-UPLOAD = Stage(job_step("uploader", "Uploading"), "Uploaded", UPLOADS)
+UPLOAD = Stage(job_step("uploader", "Uploading"), "Uploaded", VideosIn(VideoQueue.UPLOAD))
 STAGES = (
-    Stage(job_step("downloader", "Downloading"), "Downloaded", waiting_in(MatchStatus.READY)),
-    Stage(renderer_step("Rendering"), "Rendered", waiting_in(MatchStatus.DOWNLOADED), limit_failures=True),
-    Stage(job_step("editor", "Editing"), "Edited", waiting_in(MatchStatus.RENDERED)),
+    Stage(job_step("downloader", "Downloading"), "Downloaded", MatchesIn(MatchStatus.READY)),
+    Stage(renderer_step("Rendering"), "Rendered", MatchesIn(MatchStatus.DOWNLOADED), limit_failures=True),
+    Stage(job_step("editor", "Editing"), "Edited", VideosIn(VideoQueue.EDIT)),
     Stage(job_step(METADATA, "Making the thumbnail and title for"), "Thumbnail and title made",
-          waiting_in(MatchStatus.EDITED, without_title=True)),
+          VideosIn(VideoQueue.METADATA)),
     UPLOAD,
 )
 PROCESSING_CHECK = job_step("uploader", "Checking which uploaded videos YouTube finished processing")
-CLEAN = job_step("cleaner", "Cleaning the files of the uploaded and failed matches")
+CLEAN = job_step("cleaner", "Cleaning the files that are no longer needed")
 SCRAPER = "scraper"
 # The step of one run of each job for --job, as the pipeline runs it, and of its check. The scraper's takes --count.
 JOB_STEPS = {
-    stage.step.name: replace(stage.step, description=f"{stage.step.description} the next match") for stage in STAGES
+    stage.step.name: replace(stage.step, description=f"{stage.step.description} the next {stage.queue.noun}")
+    for stage in STAGES
 } | {CLEAN.name: CLEAN}
 JOB_CHECKS = {step.name: step for step in CHECKS}
 JOBS = tuple(JOB_CHECKS)
 
 
 def scrape_step(count: int) -> Step:
-    """One run of the scraper that registers up to `count` new replays."""
-    return job_step("scraper", f"Scraping {counted(count, 'new replay')}", SCRAPE_COUNT=str(count))
+    """One run of the scraper that finds the replays of up to `count` videos."""
+    return job_step("scraper", f"Finding the replays of {counted(count, 'video')}", SCRAPE_COUNT=str(count))
 
 
 def run_settings(raw: Mapping[str, Any], videos_argument: str | None,
@@ -146,7 +147,7 @@ def open_log(folder: Path, day: date) -> Iterator[logging.Logger]:
 
 def clean_up(run: Run) -> None:
     """Mark uploaded the videos YouTube finished processing, unless uploads are paused, and stop counting those it
-    could not process. Then delete the files of every uploaded or failed match. Raises RunStopped if a step fails."""
+    could not process. Then delete the files that are no longer needed. Raises RunStopped if a step fails."""
     if not run.uploads_paused:
         check_processing(PROCESSING_CHECK, run)
     if uploads := upload_result(run):
@@ -155,39 +156,33 @@ def clean_up(run: Run) -> None:
 
 
 def ask_about_waiting(run: Run) -> None:
-    """If earlier runs set matches aside until the user can fix what they need, ask whether they did. Yes puts the
-    matches back in line, ahead of newer ones. No, or no answer in time, leaves them waiting for the next run."""
+    """If earlier runs set videos aside until the user can fix what they need, ask whether they did. Yes puts the
+    videos back in line, ahead of newer ones. No, or no answer in time, leaves them waiting for the next run."""
     waiting = with_db(run.open_matches, lambda matches: matches.waiting_for_user())
     if not waiting:
         return
-    listed = "\n".join(f"{match.ballchasing_id}: {match.reason}" for match in waiting[:WAITING_LISTED])
+    listed = "\n".join(f"Video {video.label}: {video.reason}" for video in waiting[:WAITING_LISTED])
     if len(waiting) > WAITING_LISTED:
         listed += f"\n...and {len(waiting) - WAITING_LISTED} more."
-    waiting_count = matches_count(len(waiting))
+    waiting_count = counted(len(waiting), "video")
     timeout = run.settings.answer_timeout
     run.log.warning("Asking you whether to put the %s waiting for you back in line.", waiting_count)
     answer = run.ask(
         f"Earlier runs set {waiting_count} aside until you fix what is wrong:\n\n{listed}\n\n"
-        "Fixed? Yes puts every match set aside back in line, ahead of newer matches. No leaves them waiting, and the "
+        "Fixed? Yes puts every video set aside back in line, ahead of newer videos. No leaves them waiting, and the "
         f"next run asks again. Without an answer within {describe_wait(timeout)}, it works as No.",
         Buttons.YES_NO,
         timeout,
     )
     if answer == Answer.YES:
         resumed = with_db(run.open_matches, lambda matches: matches.resume_waiting())
-        run.log.info("Put %s back in line, as you chose.", matches_count(resumed))
+        run.log.info("Put %s back in line, as you chose.", counted(resumed, "video"))
     elif answer == Answer.NO:
         run.log.info("Left the %s waiting for you, as you chose.", waiting_count)
     else:
         run.log.warning("Left the %s waiting for you: nobody answered within %s.", waiting_count,
                         describe_wait(timeout))
         run.notices.append(f"{waiting_count} still waiting for you. The next run asks you again.")
-
-
-def in_progress(matches: MatchRepository, stages: Sequence[Stage] = STAGES) -> int:
-    """How many matches wait for one of `stages`. For all of them, the default, these are the matches in progress.
-    A match waiting for the user, a failed one and one whose video YouTube has wait for no stage."""
-    return sum(stage.queue.count(matches) for stage in stages)
 
 
 def upload_result(run: Run) -> StageResult | None:
@@ -201,51 +196,53 @@ def videos_made(run: Run) -> int:
     return uploads.done if uploads else 0
 
 
-def fill_batch(size: int, run: Run) -> bool:
-    """Scrape the new replays it takes to have `size` matches in progress, unless the scraper ran out of new replays
-    earlier in the run. Returns whether any match waits for a stage."""
-    waiting = with_db(run.open_matches, in_progress)
-    wanted = size - waiting
-    if wanted <= 0 or run.no_more_replays:
-        return waiting > 0
-    result = run_or_stop(scrape_step(wanted), run)
-    added = with_db(run.open_matches, in_progress) - waiting
-    if added < wanted:
-        run.no_more_replays = f"no more new replays to scrape{result.reason()}"
-        run.log.warning("The scraper added %d of %s, so the run asks it for no more%s", added,
-                        counted(wanted, "new replay"), result.reason())
-    return waiting + added > 0
+def fill_batch(size: int, run: Run) -> list[int]:
+    """The IDs of the batch's videos: up to `size` of those in progress, the closest to YouTube first. If there are
+    fewer, ask the scraper for the rest: it finds other matches for the videos that lost one, and replays for new
+    videos. Once it found fewer than asked for earlier in the run, only the videos that lost a match since are left
+    to ask for."""
+    in_progress, incomplete = with_db(
+        run.open_matches, lambda matches: (matches.videos_in_progress(), matches.count_incomplete_videos()))
+    wanted = size - len(in_progress)
+    if wanted > 0 and (incomplete or not run.no_more_replays):
+        result = run_or_stop(scrape_step(wanted), run)
+        found = len(in_progress)
+        in_progress = with_db(run.open_matches, lambda matches: matches.videos_in_progress())
+        found = len(in_progress) - found
+        if found < wanted:
+            run.no_more_replays = f"no more replays to make videos of{result.reason()}"
+            run.log.warning("The scraper found the replays of %d of %s, so the run asks it for no more%s", found,
+                            counted(wanted, "video"), result.reason())
+    return in_progress[:size]
 
 
-def run_batch(size: int, run: Run) -> None:
-    """Take a batch of `size` matches through the stages. Each stage takes only what the batch still needs from it:
-    the matches already past it count, so the batch finishes the matches closest to YouTube. Each stage's result is
-    added to the run's results as it starts."""
-    for index, stage in enumerate(STAGES):
+def run_batch(batch: Sequence[int], run: Run) -> None:
+    """Take the videos whose IDs are in `batch` through the stages. Each stage's result is added to the run's results
+    as it starts."""
+    for stage in STAGES:
         result = run.result(stage)
         if stage is UPLOAD and run.uploads_paused:
             run.log.info("Skipping the uploads: they are paused for this run.")
             continue
-        ahead = with_db(run.open_matches, lambda matches: in_progress(matches, STAGES[index + 1:]))
-        run_stage(stage, size - ahead, result, run)
+        run_stage(stage, batch, result, run)
 
 
 def why_no_more_batches(run: Run) -> str | None:
-    """Why the run starts no more batches, if a batch paused uploads or set a match aside for the user."""
+    """Why the run starts no more batches, if a batch paused uploads or set a video aside for the user."""
     if run.uploads_paused:
         return "uploads are paused."
     if any(result.waiting for result in run.results):
-        return "a match waits for you."
+        return "a video waits for you."
     return None
 
 
 def run_batches(videos: int, batch_size: int, run: Run) -> None:
-    """Clean up what earlier runs left and ask about the matches waiting for the user. Then take batches of up to
-    `batch_size` matches through the stages, cleaning up after each, until `videos` videos are on YouTube. The matches
-    in progress count toward them and go first, and a later batch makes up for each match that failed.
+    """Clean up what earlier runs left and ask about the videos waiting for the user. Then take batches of up to
+    `batch_size` videos through the stages, cleaning up after each, until `videos` videos are on YouTube. The videos
+    in progress count toward them and go first, and a later batch makes up for each one that failed or lost a match.
 
-    The run makes fewer videos, and tells the user why at the end, if the scraper runs out of new replays, or once a
-    batch sets a match aside for the user or pauses uploads. Raises RunStopped if the run can't go on, and after the
+    The run makes fewer videos, and tells the user why at the end, if the scraper runs out of replays, or once a
+    batch sets a video aside for the user or pauses uploads. Raises RunStopped if the run can't go on, and after the
     clean-up of a batch in which the renderer failed too many matches."""
     run.log.info("Putting %s on YouTube, in batches of up to %d.", counted(videos, "video"), batch_size)
     clean_up(run)
@@ -256,11 +253,12 @@ def run_batches(videos: int, batch_size: int, run: Run) -> None:
         run.progress.batch(batch)
         run.log.info("Batch %d: %d of %s on YouTube so far.", batch, made, counted(videos, "video"))
         size = min(batch_size, videos - made)
-        if not fill_batch(size, run):
+        videos_in_batch = fill_batch(size, run)
+        if not videos_in_batch:
             run.log.info("Nothing waits for any stage.")
             short_because = run.no_more_replays
             break
-        run_batch(size, run)
+        run_batch(videos_in_batch, run)
         clean_up(run)
         if run.halted:
             raise RunStopped(run.halted)
@@ -350,7 +348,7 @@ def run_pipeline(run: Run, raw_settings: Mapping[str, Any], videos_argument: str
 
 def job_run_step(job: str, count: int | None, check_only: bool) -> Step:
     """The step --job runs: the job's check with `check_only`, else one run of it as the pipeline runs it, which for
-    the scraper registers up to `count` new replays."""
+    the scraper finds the replays of up to `count` videos."""
     if check_only:
         return JOB_CHECKS[job]
     return scrape_step(count) if job == SCRAPER else JOB_STEPS[job]
@@ -390,9 +388,9 @@ def save_result(path: Path, result: RunResult) -> None:
 
 
 def run_result(run: Run, succeeded: bool) -> RunResult:
-    """How the run ended: whether it got through it all, what it tells the user at the end, and each match that failed
-    in it."""
-    return RunResult(succeeded=succeeded, notices=run.notices, failed=failed_matches(run))
+    """How the run ended: whether it got through it all, what it tells the user at the end, and each match or
+    video that failed in it."""
+    return RunResult(succeeded=succeeded, notices=run.notices, failed=failures(run))
 
 
 def tell_notices(run: Run, log_path: Path) -> None:
@@ -410,7 +408,7 @@ def parse_arguments(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Run the pipeline until the videos asked for are on YouTube.")
     parser.add_argument(
         "--videos", metavar="N",
-        help="how many videos to put on YouTube, counting the matches already in progress (default: run.video_count in "
+        help="how many videos to put on YouTube, counting those already in progress (default: run.video_count in "
              "settings.toml)",
     )
     parser.add_argument(
@@ -422,7 +420,7 @@ def parse_arguments(argv: Sequence[str] | None = None) -> argparse.Namespace:
         help="for developers: run only this job, once, with the settings of settings.toml, as the pipeline runs it, "
              "without trying it again; with --check, only its check",
     )
-    parser.add_argument("--count", metavar="N", help="with --job scraper: how many new replays to register")
+    parser.add_argument("--count", metavar="N", help="with --job scraper: how many videos to find replays for")
     parser.add_argument("--result", metavar="FILE", type=Path,
                         help="for the UI: once it ends, write how it ended to this file, as JSON")
     arguments = parser.parse_args(argv)
@@ -433,7 +431,7 @@ def parse_arguments(argv: Sequence[str] | None = None) -> argparse.Namespace:
         parser.error("--count only goes with --job scraper, without --check.")
     if scraping:
         if arguments.count is None:
-            parser.error("--job scraper needs --count N, how many new replays to register.")
+            parser.error("--job scraper needs --count N, how many videos to find replays for.")
         try:
             arguments.count = parse_count("--count", arguments.count)
         except ValueError as error:

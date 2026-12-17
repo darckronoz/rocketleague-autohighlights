@@ -9,7 +9,7 @@ from status import Progress, RunStatus, read_result, read_status, status_file
 from steps import REPO_DIR, Step, StepResult
 
 NOW = datetime(2026, 12, 9, 9, 30, tzinfo=timezone(timedelta(hours=-5)))
-STEP = Step("renderer", "Rendering match 2 of 5: 0b7d3f61-2c9e-4a85-b4f0-7e1d6a2c9b38", REPO_DIR, ("python",))
+STEP = Step("renderer", "Rendering match 2 of 5: 0b7d3f61-2c9e-4a85-b4f0-7e1d6a2c9b38 of video 12 (tom)", REPO_DIR, ("python",))
 
 
 @pytest.fixture

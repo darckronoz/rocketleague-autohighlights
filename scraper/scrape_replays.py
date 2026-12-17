@@ -79,7 +79,11 @@ def scrape_count() -> int:
 def find_videos(matches: MatchRepository, season: SeasonReplays, rules: VideoRules, count: int) -> int:
     """Get up to `count` videos ready to download. The videos that lost a match go first. Then new ones, from the
     recent replays, and only if those are not enough, from the whole season's. Returns how many it got ready."""
-    found = sum(repair(video, matches, season, rules) for video in matches.incomplete_videos()[:count])
+    found = 0
+    for video in matches.incomplete_videos():
+        if found == count:
+            break
+        found += repair(video, matches, season, rules)
     for unused in (season.recent, season.all):
         if found == count:
             break

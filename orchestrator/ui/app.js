@@ -5,18 +5,21 @@ const POLL_MS = 3000;
 // The text settings written over several lines.
 const MULTILINE = new Set(["metadata.description"]);
 const STAGE_LABELS = {
-  downloader: "Waiting for download",
-  renderer: "Waiting for render",
-  editor: "Waiting for edit",
-  metadata: "Waiting for thumbnail and title",
-  uploader: "Waiting for upload",
+  downloader: "Matches waiting for download",
+  renderer: "Matches waiting for render",
+  editor: "Videos waiting for edit",
+  metadata: "Videos waiting for thumbnail and title",
+  uploader: "Videos waiting for upload",
 };
-const PAST_STAGES = [
-  ["processing", "Processing on YouTube"],
-  ["uploaded", "Uploaded, files not cleaned yet"],
-  ["cleaned", "Cleaned"],
-  ["waiting_for_user", "Waiting for you"],
-  ["failed", "Failed"],
+const OTHER_LABELS = [
+  ["processing", "Videos processing on YouTube"],
+  ["uploaded", "Videos uploaded, files not cleaned yet"],
+  ["cleaned", "Videos cleaned"],
+  ["waiting_for_user", "Videos waiting for you"],
+  ["incomplete", "Videos that lost a match, waiting for another"],
+  ["failed_videos", "Videos failed"],
+  ["failed_matches", "Matches failed"],
+  ["unused_replays", "Replays saved until their player has enough for a video"],
 ];
 
 const page = {
@@ -33,7 +36,7 @@ const page = {
   videos: document.getElementById("videos"),
   start: document.getElementById("start"),
   startProblems: document.getElementById("start-problems"),
-  matchCounts: document.getElementById("match-counts"),
+  counts: document.getElementById("counts"),
   settingsNew: document.getElementById("settings-new"),
   settingsRunning: document.getElementById("settings-running"),
   settingsMessage: document.getElementById("settings-message"),
@@ -181,16 +184,16 @@ function showRun(status) {
   page.settingsRunning.hidden = status.state === "idle";
 }
 
-function showMatches(matches) {
-  if (!matches) {
-    page.matchCounts.replaceChildren();
+function showCounts(counts) {
+  if (!counts) {
+    page.counts.replaceChildren();
     return;
   }
   const rows = [
-    ...matches.stages.map((stage) => [STAGE_LABELS[stage.job] || stage.job, stage.waiting]),
-    ...PAST_STAGES.map(([key, label]) => [label, matches[key]]),
+    ...counts.stages.map((stage) => [STAGE_LABELS[stage.job] || stage.job, stage.waiting]),
+    ...OTHER_LABELS.map(([key, label]) => [label, counts[key]]),
   ];
-  page.matchCounts.replaceChildren(...rows.map(([label, count]) => {
+  page.counts.replaceChildren(...rows.map(([label, count]) => {
     const row = element("tr");
     row.append(element("td", label), element("td", String(count)));
     return row;
@@ -200,7 +203,7 @@ function showMatches(matches) {
 function showStatus(status) {
   showCheck(status.check);
   showRun(status);
-  showMatches(status.matches);
+  showCounts(status.counts);
 }
 
 async function poll() {

@@ -1,89 +1,182 @@
-import json
 from collections.abc import Iterator, Sequence
 from contextlib import nullcontext
-from datetime import datetime, timedelta, timezone
+from uuid import UUID
 
 import pytest
 import requests
 
 from autohighlights_common.ballchasing import API_BASE_URL
 from autohighlights_common.jobs import TOKEN_HINT, JobExit
-from autohighlights_common.matches import MatchRepository, ProPlayer
+from autohighlights_common.matches import Player, ProPlayer, Replay, SavedReplay
+from autohighlights_common.repository import MatchRepository
+from autohighlights_common.settings import ScraperJobSettings
+from autohighlights_common.testing import example_settings
+from autohighlights_common.videos import IncompleteVideo
 
-from ballchasing import iter_recent_pro_replays
-from scrape_replays import check_ready, register_new_replays, scrape_count
+from builders import NOW, POTATO, TOM, ids, saved
+from grouping import VideoRules
+from scrape_replays import SeasonReplays, check_ready, find_videos, scrape_count, summary
+
+SETTINGS = example_settings(ScraperJobSettings).scraper
+RULES = VideoRules.from_settings(SETTINGS)
 
 
 class FakeMatches:
-    def __init__(self, tracked: Sequence[str] = ()):
-        self.ids = list(tracked)
+    """The replays no video uses, by ID, and the videos made of them. `waiting` were saved by earlier runs."""
 
-    def insert_if_new(self, ballchasing_id: str, download_url: str, pro_players: Sequence[ProPlayer]) -> bool:
-        if ballchasing_id in self.ids:
+    def __init__(self, *waiting: SavedReplay, incomplete: Sequence[IncompleteVideo] = ()):
+        self.unused = {replay.match_id: replay for replay in waiting}
+        self.incomplete = list(incomplete)
+        self.videos: list[tuple[str, list[int]]] = []
+        self.repaired: dict[int, list[int]] = {}
+
+    def save_replay(self, replay: Replay) -> bool:
+        match_id = UUID(replay.ballchasing_id).int
+        if match_id in self.unused:
             return False
-        self.ids.append(ballchasing_id)
+        self.unused[match_id] = SavedReplay(match_id, UUID(replay.ballchasing_id), replay.pro_players,
+                                            replay.played_at, replay.duration_seconds)
         return True
 
+    def unused_replays(self, season: int, playlist: str) -> list[SavedReplay]:
+        assert (season, playlist) == (24, SETTINGS.playlist)
+        return sorted(self.unused.values(), key=lambda replay: replay.played_at, reverse=True)
 
-def replay(replay_id: str, platform_id: str | None = "76561198000000000") -> dict:
-    pro = {"name": "Pro", "pro": True, "id": {"platform": "steam", "id": platform_id} if platform_id else {}}
-    return {
-        "id": replay_id,
-        "replay_title": f"Replay {replay_id}",
-        "date": "2026-12-05T12:00:00-05:00",
-        "blue": {"goals": 3, "players": [pro, {"name": "Teammate", "id": {"platform": "epic", "id": "e1"}}]},
-        "orange": {"goals": 1, "players": [{"name": "Rival", "id": {"platform": "epic", "id": "e2"}}]},
-    }
+    def create_video(self, player: Player, match_ids: Sequence[int]) -> int:
+        self._use(match_ids)
+        self.videos.append((player.name, list(match_ids)))
+        return len(self.videos)
+
+    def incomplete_videos(self) -> list[IncompleteVideo]:
+        return self.incomplete
+
+    def repair_video(self, video_id: int, match_ids: Sequence[int]) -> None:
+        self._use(match_ids)
+        self.repaired[video_id] = list(match_ids)
+
+    def release_video(self, video_id: int) -> None:
+        [video] = [video for video in self.incomplete if video.id == video_id]
+        self.unused |= {replay.match_id: replay for replay in video.replays}
+
+    def _use(self, match_ids: Sequence[int]) -> None:
+        for match_id in match_ids:
+            del self.unused[match_id]
 
 
-def replays_then_fail(replays: Sequence[dict]) -> Iterator[dict]:
+def listed(match_id: int, minutes: float, *pros: ProPlayer, days_ago: float) -> Replay:
+    """The same replay as `saved` gives, as ballchasing lists it."""
+    replay = saved(match_id, minutes, *pros, days_ago=days_ago)
+    return Replay(str(replay.ballchasing_id), "https://example/replay", replay.pro_players, SETTINGS.playlist, 24,
+                  replay.played_at, replay.duration_seconds)
+
+
+def then_fail(*replays: Replay) -> Iterator[Replay]:
     yield from replays
     raise AssertionError("Read past the replays it needed.")
 
 
-def test_register_new_replays_stops_at_the_count_without_reading_further():
+def find(matches: FakeMatches, replays, count: int) -> int:
+    return find_videos(matches, SeasonReplays(matches, replays, SETTINGS, NOW), RULES, count)
+
+
+def test_videos_come_from_the_recent_replays_without_reading_the_rest_of_the_season():
     matches = FakeMatches()
 
-    registered = register_new_replays(replays_then_fail([replay("a"), replay("b")]), matches, 2)
+    found = find(matches, then_fail(listed(1, 6, days_ago=1), listed(2, 6, days_ago=2), listed(3, 6, days_ago=8)), 1)
 
-    assert registered == 2
-    assert matches.ids == ["a", "b"]
-
-
-def test_register_new_replays_skips_the_tracked_ones():
-    matches = FakeMatches(tracked=["a", "c"])
-
-    registered = register_new_replays([replay(replay_id) for replay_id in "abcd"], matches, 2)
-
-    assert registered == 2
-    assert matches.ids == ["a", "c", "b", "d"]
+    assert found == 1
+    assert matches.videos == [("tom", [1, 2])]
+    assert ids(matches.unused.values()) == [3]
 
 
-def test_register_new_replays_skips_a_pro_without_a_platform_id():
+def test_a_player_with_recent_replays_goes_before_one_who_needs_older_ones():
     matches = FakeMatches()
+    season = [listed(1, 6, POTATO, days_ago=1), listed(2, 6, days_ago=2), listed(3, 6, days_ago=3),
+              listed(4, 6, POTATO, days_ago=30)]
 
-    registered = register_new_replays([replay("a", platform_id=None), replay("b")], matches, 2)
-
-    assert registered == 1
-    assert matches.ids == ["b"]
-
-
-def test_register_new_replays_registers_fewer_when_the_list_runs_out():
-    matches = FakeMatches(tracked=["b"])
-
-    registered = register_new_replays([replay("a"), replay("b")], matches, 5)
-
-    assert registered == 1
-    assert matches.ids == ["b", "a"]
+    assert find(matches, season, 2) == 2
+    assert matches.videos == [("tom", [2, 3]), ("Potato", [1, 4])]
 
 
-def test_register_new_replays_prints_each_registered_replay(capsys):
-    register_new_replays([replay("a")], FakeMatches(), 1)
+def test_a_replay_saved_by_an_earlier_run_is_used_once_its_player_has_enough():
+    matches = FakeMatches(saved(9, 5, days_ago=20))
 
-    output = capsys.readouterr().out
-    assert "Title:    Replay a" in output
-    assert "Pros:     Pro (steam, blue)" in output
-    assert "Download: https://ballchasing.com/api/replays/a/file" in output
+    assert find(matches, [listed(1, 6, days_ago=1)], 1) == 1
+    assert matches.videos == [("tom", [1, 9])]
+
+
+def test_what_makes_no_video_is_saved_for_later():
+    matches = FakeMatches()
+    season = SeasonReplays(matches, [listed(1, 6, days_ago=1), listed(2, 9, POTATO, days_ago=40)], SETTINGS, NOW)
+
+    assert find_videos(matches, season, RULES, 3) == 0
+    assert ids(matches.unused.values()) == [1, 2]
+    assert season.saved == 2
+
+
+def test_matches_that_are_too_short_are_never_used():
+    matches = FakeMatches(saved(1, 1, days_ago=1), saved(2, 9.5, days_ago=1))
+
+    assert find(matches, [listed(3, 1.5, days_ago=2)], 1) == 0
+    assert ids(matches.unused.values()) == [1, 2]
+
+
+def test_a_season_without_replays_makes_no_video():
+    assert find(FakeMatches(), [], 2) == 0
+
+
+def incomplete(*replays: SavedReplay, player: Player = TOM) -> IncompleteVideo:
+    return IncompleteVideo(7, player, replays)
+
+
+def test_a_video_that_lost_a_match_gets_another_of_its_player_before_any_new_video_is_made(capsys):
+    matches = FakeMatches(incomplete=[incomplete(saved(50, 6))])
+    season = [listed(1, 5, POTATO, days_ago=1), listed(2, 6, POTATO, days_ago=1), listed(3, 6, days_ago=60)]
+
+    assert find(matches, season, 1) == 1
+
+    assert matches.repaired == {7: [3]}
+    assert matches.videos == []
+    assert "Repaired: 7 (tom), with 1 new match: 2 matches, 12:00" in capsys.readouterr().out
+
+
+def test_without_another_match_it_goes_on_if_it_still_lasts_long_enough():
+    matches = FakeMatches(incomplete=[incomplete(saved(50, 6), saved(51, 6))])
+
+    assert find(matches, [listed(1, 9, days_ago=1)], 1) == 1
+    assert matches.repaired == {7: []}
+
+
+def test_otherwise_its_matches_are_let_go_and_can_make_another_video(capsys):
+    """Potato was in a match of tom's video too."""
+    matches = FakeMatches(incomplete=[incomplete(saved(50, 6, TOM, POTATO))])
+
+    assert find(matches, [listed(1, 6, POTATO, days_ago=1)], 1) == 1
+
+    assert matches.repaired == {}
+    assert matches.videos == [("Potato", [1, 50])]
+    assert "Dropped:  video 7 (tom) lost a match" in capsys.readouterr().out
+
+
+def test_each_video_is_printed_with_its_matches(capsys):
+    find(FakeMatches(), [listed(1, 6, days_ago=1), listed(2, 6.5, days_ago=2)], 1)
+
+    assert capsys.readouterr().out.splitlines()[:3] == [
+        "Video:    1 (tom): 2 matches, 12:30",
+        f"Match:    2026-12-15 12:00 UTC, 6:00, https://ballchasing.com/replay/{UUID(int=1)}",
+        f"Match:    2026-12-14 12:00 UTC, 6:30, https://ballchasing.com/replay/{UUID(int=2)}",
+    ]
+
+
+@pytest.mark.parametrize("found, line", [
+    (2, "Found:    the replays of 2 videos."),
+    (1, "Found the replays of 1 of 2 videos: no other player has 2 to 4 unused ranked-doubles replays of this season "
+        "that last 10 to 15 minutes together."),
+    (0, "Found the replays of 0 of 2 videos: no player has 2 to 4 unused ranked-doubles replays of this season that "
+        "last 10 to 15 minutes together."),
+])
+def test_the_last_line_says_why_there_are_fewer_videos(found, line):
+    assert summary(found, 2, SETTINGS) == line
 
 
 def test_scrape_count_reads_a_whole_number(monkeypatch):
@@ -142,29 +235,3 @@ def test_check_ready_exits_with_setup_when_ballchasing_refuses_the_token(db, cap
 
     assert exited.value.code == JobExit.SETUP
     assert capsys.readouterr().err.strip().endswith(TOKEN_HINT)
-
-
-class OnePageSession:
-    """A ballchasing session with one page of replays, which keeps what it was asked for."""
-
-    def __init__(self, replays: Sequence[dict]):
-        self.replays = list(replays)
-        self.params: dict | None = None
-
-    def get(self, url: str, params: dict | None = None, timeout: float | None = None) -> requests.Response:
-        self.params = params
-        response = requests.Response()
-        response.status_code = 200
-        response._content = json.dumps({"list": self.replays}).encode()
-        return response
-
-
-def test_iter_recent_pro_replays_asks_for_the_playlist_and_the_days_of_the_settings():
-    session = OnePageSession([replay("a")])
-    started = datetime.now(timezone.utc)
-
-    assert [found["id"] for found in iter_recent_pro_replays(session, "ranked-standard", 3)] == ["a"]
-
-    assert session.params["playlist"] == "ranked-standard"
-    after = datetime.fromisoformat(session.params["replay-date-after"])
-    assert started - timedelta(days=3, seconds=1) <= after <= datetime.now(timezone.utc) - timedelta(days=3)

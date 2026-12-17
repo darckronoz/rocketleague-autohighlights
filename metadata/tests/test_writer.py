@@ -6,8 +6,8 @@ import pytest
 from autohighlights_common.matches import Match, MatchPlayer, MatchStats, PlayerStats, ProPlayer
 from autohighlights_common.settings import MAX_TITLE_LENGTH, MetadataJobSettings
 from autohighlights_common.testing import example_settings
+from autohighlights_common.videos import Video
 
-from errors import MetadataFailed
 from llm import LlmError
 from writer import (
     RETRY_WAIT_SECONDS,
@@ -38,8 +38,13 @@ TITLE = "{name} y sus 3 goles en SSL"
 DRAFT = Draft(titles=[TITLE] * TITLES, description="{name} vuela por el campo. ¡Dale like y suscríbete!")
 
 
-def match(player: ProPlayer | None = WINNER, stats: MatchStats | None = STATS) -> Match:
-    return Match(1, uuid4(), "https://example/replay", (), (MatchPlayer("SirRex", "blue", pov=True),), player, stats)
+def video(player: ProPlayer = WINNER, stats: MatchStats | None = STATS) -> Video:
+    """A video whose first match is the one that counts."""
+    players = (MatchPlayer("SirRex", "blue", pov=True),)
+    first = Match(1, 7, uuid4(), "https://example/replay", player, players, stats)
+    other = Match(2, 7, uuid4(), "https://example/replay", LOSER, players, MatchStats(True, (
+        replace(PRO_STATS, goals=9, score=9999),)))
+    return Video(7, player, (first, other))
 
 
 class FakeLlm:
@@ -57,12 +62,12 @@ class FakeLlm:
             raise answer
         return answer
 
-    def write(self, of: Match):
+    def write(self, of: Video):
         return write_text(of, "SirRex", (), SETTINGS, self, self.waits.append)
 
 
 def test_a_match_the_player_won_gets_the_llm_s_title_with_the_tag():
-    text = FakeLlm(DRAFT).write(match(WINNER))
+    text = FakeLlm(DRAFT).write(video(WINNER))
 
     assert text.title == f"SirRex y sus 3 goles en SSL{METADATA.title_tag}"
     assert text.description == "SirRex vuela por el campo. ¡Dale like y suscríbete!"
@@ -70,7 +75,7 @@ def test_a_match_the_player_won_gets_the_llm_s_title_with_the_tag():
 
 
 def test_a_match_the_player_did_not_win_gets_the_llm_s_title_without_the_tag():
-    assert FakeLlm(DRAFT).write(match(LOSER)).title == "SirRex y sus 3 goles en SSL"
+    assert FakeLlm(DRAFT).write(video(LOSER)).title == "SirRex y sus 3 goles en SSL"
 
 
 def test_the_llm_is_told_the_tone_the_stats_and_phrases_of_that_tone():
@@ -78,19 +83,19 @@ def test_the_llm_is_told_the_tone_the_stats_and_phrases_of_that_tone():
                                   (LOSER, "bad match", METADATA.bad_title_phrases)]:
         llm = FakeLlm(DRAFT)
 
-        llm.write(match(player))
+        llm.write(video(player))
 
         (instructions, question), = llm.asked
         assert 'the language "es"' in instructions
         assert tone in question
-        assert "- goals: 3" in question
+        assert "- goals: 3" in question and "9" not in question
         assert sum(f"- {phrase}\n" in question for phrase in phrases) == 8
 
 
 def test_the_llm_is_never_told_a_name_nor_the_players_points():
     llm = FakeLlm(DRAFT)
 
-    llm.write(match())
+    llm.write(video())
 
     told = " ".join(llm.asked[0])
     assert "SirRex" not in told and "Pro" not in told and "734" not in told
@@ -99,7 +104,7 @@ def test_the_llm_is_never_told_a_name_nor_the_players_points():
 def test_asks_again_at_once_when_the_answer_can_t_be_used():
     llm = FakeLlm(Draft(titles=["Sin nombre"] * TITLES, description="Hola"), DRAFT)
 
-    assert llm.write(match()).warning is None
+    assert llm.write(video()).warning is None
     assert len(llm.asked) == 2
     assert llm.waits == []
 
@@ -107,7 +112,7 @@ def test_asks_again_at_once_when_the_answer_can_t_be_used():
 def test_waits_before_asking_again_when_there_is_no_answer():
     llm = FakeLlm(LlmError("Ollama is down"), DRAFT)
 
-    assert llm.write(match()).warning is None
+    assert llm.write(video()).warning is None
     assert llm.waits == [RETRY_WAIT_SECONDS]
 
 
@@ -118,7 +123,7 @@ def test_waits_before_asking_again_when_there_is_no_answer():
 def test_uses_the_settings_phrases_after_the_last_retry(player, phrases, tag):
     llm = FakeLlm(*[LlmError("Ollama is down")] * 4)
 
-    text = llm.write(match(player))
+    text = llm.write(video(player))
 
     assert text.title in {phrase.replace("{name}", "SirRex") + tag for phrase in phrases}
     assert text.description == METADATA.description
@@ -131,16 +136,11 @@ def test_uses_the_settings_phrases_after_the_last_retry(player, phrases, tag):
 def test_uses_the_settings_phrases_without_asking_when_the_player_has_no_stats(stats):
     llm = FakeLlm()
 
-    text = llm.write(match(stats=stats))
+    text = llm.write(video(stats=stats))
 
-    assert text.warning == ("The title and description come from settings.toml: the match has no stats of its POV "
-                            "player")
+    assert text.warning == ("The title and description come from settings.toml: the first match has no stats of "
+                            "the player")
     assert llm.asked == []
-
-
-def test_fails_a_match_without_its_rendered_player():
-    with pytest.raises(MetadataFailed, match="rendered_player"):
-        FakeLlm().write(match(player=None))
 
 
 def test_the_facts_of_a_good_match_leave_out_what_the_player_did_not_do():

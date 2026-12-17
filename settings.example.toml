@@ -119,8 +119,9 @@ demolished = "DEMO"
 # The thumbnail, the title and the description.
 [metadata]
 # An LLM writes each video's title and description (see [metadata.llm]). It writes titles in the style of these phrases
-# when the POV player won, with their name as {name}, exactly once. When it can't, the title is one of them: a player's
-# videos only repeat a phrase once every phrase was used. No < or >: YouTube refuses them.
+# when the player won the video's first match, their best one, with their name as {name}, exactly once. When it can't,
+# the title is one of them: a player's videos only repeat a phrase once every phrase was used. No < or >: YouTube
+# refuses them.
 title_phrases = [
     "{name} dominando SSL, no tiene comparación",
     "Así juega un PRO en SSL: {name}",
@@ -163,7 +164,8 @@ title_phrases = [
     "{name} manda en el lobby de SSL",
     "Cuando un PRO juega ranked: {name}",
 ]
-# The same, for a match the POV player lost or drew: light teasing about the match, nothing about the person.
+# The same, for a video whose matches the player all lost or drew: light teasing about the match, nothing about the
+# person.
 bad_title_phrases = [
     "{name} nos demuestra que en SSL también son humanos",
     "{name} nos muestra cómo no jugar en SSL",
@@ -181,7 +183,7 @@ bad_title_phrases = [
     "Nadie es invencible: {name} en SSL",
     "{name} y el ranked hoy no se llevaron bien",
 ]
-# Added to the title of a match the POV player won, when it still fits in YouTube's 100 characters.
+# Added to the title when the player won the first match and it still fits in YouTube's 100 characters.
 title_tag = " | Rocket League competitivo de alto nivel"
 # The LLM writes each description in the style of this one. When it can't, the description is this one. Up to 5000
 # bytes. No < or >.

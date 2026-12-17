@@ -9,9 +9,9 @@ import psycopg
 import pytest
 from fastapi.testclient import TestClient
 
-from autohighlights_common.matches import MatchStatus
+from autohighlights_common.videos import VideoStatus
 
-from fakes import EXAMPLE_SETTINGS, FakeMatches, match
+from fakes import DOWNLOADED, EXAMPLE_SETTINGS, READY, RENDERED, FakeMatches, edited, uploaded_to_youtube, video
 from popups import NO_WINDOW
 from settings import EXAMPLE_FILE, Settings, read_settings_file, settings_version
 from status import RunResult, RunStatus, status_file
@@ -90,14 +90,15 @@ def write_status(files, pid: int = OWN_PID) -> None:
     status_file(files / "logs").write_text(run.model_dump_json(), encoding="utf-8")
 
 
-def test_status_counts_the_matches_waiting_for_each_stage_and_past_them(files):
+def test_status_counts_what_waits_for_each_stage_and_what_waits_for_none(files):
     matches = FakeMatches(
-        match(MatchStatus.READY), match(MatchStatus.READY), match(MatchStatus.DOWNLOADED),
-        match(MatchStatus.RENDERED), match(MatchStatus.EDITED), match(MatchStatus.EDITED, titled=True),
-        match(MatchStatus.EDITED, titled=True, thumbnail_set=True), match(MatchStatus.UPLOADED),
-        match(MatchStatus.CLEANED), match(MatchStatus.CLEANED), match(MatchStatus.FAILED),
-        match(MatchStatus.WAITING_FOR_USER),
+        video(READY, READY, DOWNLOADED), video(RENDERED, RENDERED), edited(), edited(titled=True),
+        uploaded_to_youtube(), video(RENDERED, status=VideoStatus.UPLOADED),
+        video(RENDERED, status=VideoStatus.CLEANED), video(RENDERED, status=VideoStatus.CLEANED),
+        video(RENDERED, status=VideoStatus.FAILED), video(DOWNLOADED, status=VideoStatus.WAITING_FOR_USER),
+        video(READY, RENDERED),
     )
+    matches.fail_match(len(matches.matches), "Render rejected.")
 
     answer = client(files, matches).get("/api/status")
 
@@ -105,11 +106,12 @@ def test_status_counts_the_matches_waiting_for_each_stage_and_past_them(files):
     assert answer.json() == {
         "state": "idle",
         "run": None,
-        "matches": {
+        "counts": {
             "stages": [{"job": "downloader", "waiting": 2}, {"job": "renderer", "waiting": 1},
                        {"job": "editor", "waiting": 1}, {"job": "metadata", "waiting": 1},
                        {"job": "uploader", "waiting": 1}],
-            "processing": 1, "waiting_for_user": 1, "failed": 1, "uploaded": 1, "cleaned": 2,
+            "processing": 1, "uploaded": 1, "cleaned": 2, "waiting_for_user": 1, "incomplete": 1,
+            "failed_videos": 1, "failed_matches": 1, "unused_replays": matches.count_unused_replays(),
         },
         "db_error": None,
         "check": UNCHECKED,
@@ -155,7 +157,7 @@ def test_status_without_the_db_trusts_only_the_status_of_its_own_run(files):
 
     assert (own["state"], own["run"]["pid"]) == ("running", OWN_PID)
     assert (other["state"], other["run"]) == ("starting", None)
-    assert (none["state"], none["run"], none["matches"]) == ("idle", None, None)
+    assert (none["state"], none["run"], none["counts"]) == ("idle", None, None)
     assert none["db_error"] == "Could not read the DB: connection refused"
 
 
@@ -363,7 +365,7 @@ CHECK_FAILED = RunResult(succeeded=False, notices=[
     "Not ready: renderer exited with code 79: Cannot connect to OBS on port 4455. Is OBS open?"])
 DOCKER_DOWN = RunResult(succeeded=False, notices=[
     "The run stopped: Docker is not running. Start Docker Desktop, then try again.",
-    "Match 0b7d waits for you: OBS is not running. The next run asks you about it."])
+    "Video 7 (tom) waits for you: OBS is not running. The next run asks you about it."])
 FAILED_MATCH = "Failed in the renderer: 0b7d: Render rejected: corrupted."
 
 

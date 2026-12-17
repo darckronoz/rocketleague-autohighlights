@@ -15,7 +15,6 @@ from overlays import BOOST_VALUES, DEMOLISHED, HudSprites, display_order
 
 # The renderer saves the timeline next to the render as <ballchasing_id><BOOST_SUFFIX>.
 BOOST_SUFFIX = ".boost.csv"
-RENDER_AGAIN = "Set the match back to 'ready' to download and render it again."
 
 
 @dataclass(frozen=True)
@@ -36,16 +35,15 @@ def read_boost_timeline(path: Path, players: Sequence[MatchPlayer], video_second
         with path.open(newline="", encoding="utf-8") as file:
             rows = list(csv.reader(file))
     except FileNotFoundError:
-        raise EditFailed(f"{path.name} not found: the match was rendered before the renderer saved boost, which the HUD "
-                         f"needs. {RENDER_AGAIN}") from None
+        raise EditFailed(f"{path.name}, the boost that the HUD shows, was not found.") from None
     except (UnicodeDecodeError, csv.Error) as error:
-        raise EditFailed(f"{path.name} is not a UTF-8 CSV file: {error}. {RENDER_AGAIN}") from None
+        raise EditFailed(f"{path.name} is not a UTF-8 CSV file: {error}.") from None
     if len(rows) < 2:
-        raise EditFailed(f"{path.name} has no boost samples. {RENDER_AGAIN}")
+        raise EditFailed(f"{path.name} has no boost samples.")
     header, *samples = rows
     names = [player.name for player in players]
     if header[1:] != names:
-        raise EditFailed(f"{path.name} has the boost of {header[1:]}, not of the match's players {names}. {RENDER_AGAIN}")
+        raise EditFailed(f"{path.name} has the boost of {header[1:]}, not of the match's players {names}.")
 
     allowed = set(BOOST_VALUES)
     seconds, values = [], []
@@ -56,7 +54,7 @@ def read_boost_timeline(path: Path, players: Sequence[MatchPlayer], video_second
         except (ValueError, IndexError):
             boosts = ()
         if len(boosts) != len(players) or not allowed.issuperset(boosts):
-            raise EditFailed(f"{path.name} line {line} is not a boost sample: {sample}. {RENDER_AGAIN}")
+            raise EditFailed(f"{path.name} line {line} is not a boost sample: {sample}.")
         values.append(boosts)
     return without_short_gaps(BoostTimeline(tuple(seconds), tuple(values)), min_demolished_seconds)
 

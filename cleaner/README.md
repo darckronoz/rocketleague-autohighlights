@@ -1,38 +1,44 @@
 # Cleaner
 
-One-shot job that deletes the files of every `uploaded` match and marks each one `cleaned`, the last status a match reaches. The [uploader](../uploader/README.md) only sets a match to `uploaded` once YouTube has processed its video and has its thumbnail, so none of its files are needed anymore. It also deletes the files of every `failed` match, which stays `failed` with its error.
+One-shot job that deletes the files nothing needs any more:
+
+- of every `uploaded` video and its matches. It marks the video `cleaned`, the last status a video reaches. The [uploader](../uploader/README.md) only sets a video to `uploaded` once YouTube has processed it and has its thumbnail.
+- of every `failed` video and its matches. The video stays `failed`, with its error.
+- of every match that no video uses: a `failed` one, which keeps its error, or a `pending` one whose video let it go. If another video takes that one, it is downloaded and rendered again.
 
 On each run it:
 
 1. Notes which of the four data folders are empty, before it deletes anything.
-2. Takes the oldest `uploaded` match and locks its row. Rows locked by another cleaner are skipped.
-3. Reads the match's files from `match_files`. Each job records the files it saves there, as a data folder and a file name:
+2. Takes the oldest `uploaded` video and locks its row. Rows locked by another cleaner are skipped.
+3. Reads the video's files from `video_files` and its matches' from `match_files`. Each job records the files it saves there, as a data folder and a file name:
 
-   | Folder | Files | Recorded by |
-   |---|---|---|
-   | `folders.replays` | `<ballchasing_id>.replay` | [downloader](../downloader/README.md) |
-   | `folders.renders` | `<ballchasing_id>.mp4`, `.boost.csv` and `.pov.csv` | [renderer](../renderer/README.md) |
-   | `folders.edits` | `<ballchasing_id>.mp4` | [editor](../editor/README.md) |
-   | `folders.thumbnails` | `<ballchasing_id>.png` | [metadata job](../metadata/README.md) |
+   | Folder | Files | Table | Recorded by |
+   |---|---|---|---|
+   | `folders.replays` | `<ballchasing_id>.replay` | `match_files` | [downloader](../downloader/README.md) |
+   | `folders.renders` | `<ballchasing_id>.mp4`, `.boost.csv` and `.pov.csv` | `match_files` | [renderer](../renderer/README.md) |
+   | `folders.edits` | `<video id>.mp4` | `video_files` | [editor](../editor/README.md) |
+   | `folders.thumbnails` | `<video id>.png` | `video_files` | [metadata job](../metadata/README.md) |
 
-4. Deletes them, and prints each deleted file with its size. A file that is already gone is printed as `Missing:`, and the match is still cleaned.
-5. Sets the match to `cleaned` and prints how much space it freed. Each match is committed on its own.
-6. Goes back to step 2 until no `uploaded` match is left.
-7. Does the same for each `failed` match that still has files in `match_files`, printed as `Match: <ballchasing_id> (failed)`. Instead of changing its status, it deletes the match's rows in `match_files`, so the match keeps its `failed` status and its `error`, and isn't taken again.
-8. Prints the total, such as `Cleaned:  3 uploaded and 1 failed matches, 4.10 GB freed`.
+   The edits and thumbnails from before 2026-12-16 are named after their match.
 
-If there is no `uploaded` match and no `failed` match with files, it prints `No uploaded or failed matches to clean.` and exits without error.
+4. Deletes them, and prints each deleted file with its size. A file that is already gone is printed as `Missing:`, and the video is still cleaned.
+5. Sets the video to `cleaned` and prints how much space it freed. Each video is committed on its own.
+6. Goes back to step 2 until no `uploaded` video is left.
+7. Does the same for each `failed` video, then for each match that no video uses, if they still have files recorded. Instead of changing their status, it deletes those rows, so they aren't taken again.
+8. Prints the total, such as `Cleaned:  3 uploaded videos, 1 failed video, 2 unused matches. 5.50 GB freed`.
 
-It deletes nothing else. It leaves alone the files of matches in any other status, `waiting_for_user` included, the `.partial` work folders, which their jobs clear themselves, and anything in the folders that `match_files` does not list.
+If there is nothing to clean, it prints `Nothing to clean.` and exits without error.
+
+It deletes nothing else. It leaves alone the files of every other video, `incomplete` and `waiting_for_user` included, the `.partial` work folders, which their jobs clear themselves, and anything in the folders that the two tables do not list.
 
 ## Failures
 
 Each failure below stops the job with code 78 (setup, see [common's exit codes](../common/README.md#exit-codes)), so the [orchestrator](../orchestrator/README.md) stops its run.
 
 - **A data folder doesn't exist**: the job stops before it reads the DB.
-- **A match has files in a folder that was empty when the run started**: the job stops before deleting any of that match's files, and the match stays as it was. This usually means a folder in `[folders]` in `settings.toml` is wrong: Docker creates a missing host folder empty when it mounts it, and cleaning against it would mark the match cleaned while its files stay on disk. Fix the setting and run it again. If you deleted the match's files by hand, set an `uploaded` match to `cleaned`, or delete a `failed` match's rows in `match_files`, yourself.
-- **A file can't be deleted, or a disk or DB error**: the job stops. The match being cleaned stays as it was, and the next run cleans it again. The files this run already deleted are then printed as `Missing:`.
-- **The job is killed mid-run**: matches already cleaned stay cleaned. The one in progress stays as it was, and the next run finishes it.
+- **A file is recorded in a folder that was empty when the run started**: the job stops before deleting any file of that video or match, which stays as it was. This usually means a folder in `[folders]` in `settings.toml` is wrong: Docker creates a missing host folder empty when it mounts it, and cleaning against it would mark the video cleaned while its files stay on disk. Fix the setting and run it again. If you deleted the files by hand, the message says what to change in the DB.
+- **A file can't be deleted, or a disk or DB error**: the job stops. The video or match being cleaned stays as it was, and the next run cleans it again. The files this run already deleted are then printed as `Missing:`.
+- **The job is killed mid-run**: what it already cleaned stays cleaned. The one in progress stays as it was, and the next run finishes it.
 
 ## Setup
 

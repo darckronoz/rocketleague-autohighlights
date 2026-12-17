@@ -1,13 +1,14 @@
-"""In-memory stand-ins for the matches table and the jobs, so the stages run without Docker, the game or the DB."""
+"""In-memory stand-ins for the DB's tables and the jobs, so the stages run without Docker, the game or the DB."""
 
 import logging
-from collections.abc import Callable
-from dataclasses import replace
+from collections.abc import Callable, Collection
+from dataclasses import dataclass, replace
 from datetime import timedelta
 from types import SimpleNamespace
-from uuid import uuid4
+from uuid import UUID
 
-from autohighlights_common.matches import MatchProgress, MatchStatus, WaitingMatch
+from autohighlights_common.matches import MatchProgress, MatchStatus, Player
+from autohighlights_common.videos import VideoProgress, VideoQueue, VideoStatus, WaitingVideo
 
 from popups import Answer, Buttons
 from readiness import CHECK
@@ -20,23 +21,49 @@ from steps import Step, StepResult
 EXAMPLE_SETTINGS = read_settings_file(EXAMPLE_FILE)
 SETTINGS = check_settings(EXAMPLE_SETTINGS)
 
-# A fake job run: it changes the matches as the real job would, and returns how it ended.
+READY, DOWNLOADED, RENDERED = MatchStatus.READY, MatchStatus.DOWNLOADED, MatchStatus.RENDERED
+# How many matches each video that the fake scraper makes has.
+MATCHES_PER_VIDEO = 2
+
+# A fake job run: it changes the DB as the real job would, and returns how it ended.
 Job = Callable[["FakeMatches"], StepResult]
 
 
-def match(status: MatchStatus, **fields) -> MatchProgress:
-    return replace(MatchProgress(uuid4(), status, 0, False, False, None), **fields)
+@dataclass(frozen=True)
+class FakeVideo:
+    """A video to put in FakeMatches: the status of each of its matches, and its own fields."""
+
+    matches: tuple[MatchStatus, ...]
+    fields: dict
+
+
+def video(*matches: MatchStatus, status: VideoStatus = VideoStatus.ASSEMBLING, **fields) -> FakeVideo:
+    return FakeVideo(matches, {"status": status, **fields})
+
+
+def edited(**fields) -> FakeVideo:
+    return video(RENDERED, RENDERED, status=VideoStatus.EDITED, **fields)
+
+
+def uploaded_to_youtube() -> FakeVideo:
+    """With its thumbnail, waiting for YouTube to process it."""
+    return edited(titled=True, thumbnail_set=True)
 
 
 class FakeMatches:
-    """The matches table, oldest first, with the queries the orchestrator reads. Calling it opens it, as
-    `MatchRepository.from_env` and `with` do. With `locked`, another run holds the run lock."""
+    """The videos and their matches, with the queries the orchestrator uses. IDs count from 1, in the order given, and
+    each video's player is called after its ID, as in "P1". Calling it opens it, as `MatchRepository.from_env` and
+    `with` do. With `locked`, another run holds the run lock."""
 
-    def __init__(self, *matches: MatchProgress, locked: bool = False):
-        self.rows = dict(enumerate(matches, start=1))
-        # The status each match waiting for the user goes back to.
-        self.resume: dict[int, MatchStatus] = {}
+    def __init__(self, *videos: FakeVideo, locked: bool = False):
+        self.videos: dict[int, VideoProgress] = {}
+        self.matches: dict[int, MatchProgress] = {}
+        # The video each match is in. A failed one is in none.
+        self.video_of: dict[int, int] = {}
         self.locked = locked
+        self._last_video_id = 0
+        for new in videos:
+            self.add(new)
 
     def __call__(self) -> "FakeMatches":
         return self
@@ -47,91 +74,171 @@ class FakeMatches:
     def __exit__(self, *exc_info) -> None:
         pass
 
+    def add(self, new: FakeVideo) -> None:
+        self._last_video_id += 1
+        video_id = self._last_video_id
+        self.videos[video_id] = VideoProgress(video_id, Player(f"P{video_id}", "steam", str(video_id)), **new.fields)
+        for status in new.matches:
+            self.add_match(video_id, status)
+
+    def add_match(self, video_id: int, status: MatchStatus = READY) -> None:
+        match_id = len(self.matches) + 1
+        self.matches[match_id] = MatchProgress(UUID(int=match_id), status)
+        self.video_of[match_id] = video_id
+
     def try_lock(self, name: str) -> bool:
         return not self.locked
 
     def lock_held(self, name: str) -> bool:
         return self.locked
 
-    def count_by_status(self) -> dict[MatchStatus, int]:
-        counts = {status: 0 for status in MatchStatus}
-        for row in self.rows.values():
-            counts[row.status] += 1
-        return counts
+    def count_matches(self, status: MatchStatus, videos: Collection[int] | None = None) -> int:
+        return len(self._matches_in(status, videos))
 
-    def next_match(self, status: MatchStatus, without_title: bool = False) -> SimpleNamespace | None:
-        waiting = self._waiting_in(status, without_title)
-        return SimpleNamespace(id=waiting[0]) if waiting else None
+    def next_match(self, status: MatchStatus) -> SimpleNamespace | None:
+        waiting = self._matches_in(status)
+        if not waiting:
+            return None
+        match_id = min(waiting, key=lambda each: (self.video_of[each], each))
+        return SimpleNamespace(id=match_id, video_id=self.video_of[match_id],
+                               ballchasing_id=self.matches[match_id].ballchasing_id)
 
-    def count_waiting(self, status: MatchStatus, without_title: bool = False) -> int:
-        return len(self._waiting_in(status, without_title))
+    def match_progress(self, match_id: int) -> MatchProgress:
+        return self.matches[match_id]
 
-    def next_upload(self) -> SimpleNamespace | None:
-        waiting = self._waiting_upload()
-        return SimpleNamespace(match_id=waiting[0]) if waiting else None
+    def count_videos(self, queue: VideoQueue, videos: Collection[int] | None = None) -> int:
+        return len(self._videos_in(queue, videos))
 
-    def count_uploads(self) -> int:
-        return len(self._waiting_upload())
+    def next_video(self, queue: VideoQueue) -> int | None:
+        return min(self._videos_in(queue), default=None)
 
-    def processing_uploads(self) -> list[MatchProgress]:
-        return [row for row in self.rows.values() if row.status == MatchStatus.EDITED and row.thumbnail_set]
+    def video_progress(self, video_id: int) -> VideoProgress:
+        if video_id not in self.videos:
+            raise LookupError(f"Video {video_id} does not exist.")
+        return self.videos[video_id]
 
-    def progress(self, match_id: int) -> MatchProgress:
-        if match_id not in self.rows:
-            raise LookupError(f"Match {match_id} does not exist.")
-        return self.rows[match_id]
+    def videos_in_progress(self) -> list[int]:
+        order = [*self._videos_in(VideoQueue.UPLOAD), *self._videos_in(VideoQueue.METADATA),
+                 *self._videos_in(VideoQueue.EDIT)]
+        assembling = [video_id for video_id, row in self.videos.items()
+                      if row.status == VideoStatus.ASSEMBLING and video_id not in order]
+        return order + sorted(assembling, key=lambda video_id: READY in self.statuses_of(video_id))
 
-    def wait_for_user(self, match_id: int, reason: str) -> None:
-        self.resume[match_id] = self.rows[match_id].status
-        self.change(match_id, status=MatchStatus.WAITING_FOR_USER, error=reason)
+    def count_incomplete_videos(self) -> int:
+        return self.count_videos_by_status()[VideoStatus.INCOMPLETE]
 
-    def waiting_for_user(self) -> list[WaitingMatch]:
-        return [WaitingMatch(match_id, self.rows[match_id].ballchasing_id, self.rows[match_id].error)
-                for match_id in self.resume]
+    def count_videos_by_status(self) -> dict[VideoStatus, int]:
+        return {status: sum(row.status == status for row in self.videos.values()) for status in VideoStatus}
+
+    def count_failed_matches(self) -> int:
+        return sum(row.failed for row in self.matches.values())
+
+    def count_unused_replays(self) -> int:
+        return 7
+
+    def next_upload(self) -> int | None:
+        return self.next_video(VideoQueue.UPLOAD)
+
+    def processing_uploads(self) -> list[VideoProgress]:
+        return [row for row in self.videos.values() if row.status == VideoStatus.EDITED and row.thumbnail_set]
+
+    def wait_for_user(self, video_id: int, reason: str) -> None:
+        self.change_video(video_id, status=VideoStatus.WAITING_FOR_USER, error=reason)
+
+    def waiting_for_user(self) -> list[WaitingVideo]:
+        return [WaitingVideo(row.id, row.player, row.error) for row in self.videos.values()
+                if row.status == VideoStatus.WAITING_FOR_USER]
 
     def resume_waiting(self) -> int:
-        for match_id, status in self.resume.items():
-            self.change(match_id, status=status, error=None)
-        resumed, self.resume = len(self.resume), {}
-        return resumed
+        waiting = self.waiting_for_user()
+        for each in waiting:
+            self.change_video(each.id, status=VideoStatus.ASSEMBLING, error=None)
+        return len(waiting)
 
-    def change(self, match_id: int, **fields) -> None:
-        self.rows[match_id] = replace(self.rows[match_id], **fields)
+    def change_video(self, video_id: int, **fields) -> None:
+        self.videos[video_id] = replace(self.videos[video_id], **fields)
 
-    def statuses(self) -> list[MatchStatus]:
-        return [row.status for row in self.rows.values()]
+    def change_match(self, match_id: int, **fields) -> None:
+        self.matches[match_id] = replace(self.matches[match_id], **fields)
 
-    def _waiting_in(self, status: MatchStatus, without_title: bool) -> list[int]:
-        return [match_id for match_id, row in self.rows.items()
-                if row.status == status and not (without_title and row.titled)]
+    def fail_match(self, match_id: int, error: str) -> None:
+        self.change_match(match_id, status=MatchStatus.FAILED, error=error)
+        self.change_video(self.video_of.pop(match_id), status=VideoStatus.INCOMPLETE,
+                          error=f"It lost match {self.matches[match_id].ballchasing_id}: {error}")
 
-    def _waiting_upload(self) -> list[int]:
-        return [match_id for match_id, row in self.rows.items()
-                if row.status == MatchStatus.EDITED and row.titled and not row.thumbnail_set]
+    def release(self, video_id: int) -> None:
+        """Delete the video. Its matches wait for another."""
+        del self.videos[video_id]
+        for match_id in [each for each, of in self.video_of.items() if of == video_id]:
+            del self.video_of[match_id]
+            self.change_match(match_id, status=MatchStatus.PENDING)
+
+    def statuses_of(self, video_id: int) -> list[MatchStatus]:
+        return [self.matches[match_id].status for match_id, of in self.video_of.items() if of == video_id]
+
+    def match_statuses(self) -> list[MatchStatus]:
+        return [row.status for row in self.matches.values()]
+
+    def video_statuses(self) -> list[VideoStatus]:
+        return [row.status for row in self.videos.values()]
+
+    def on_youtube(self) -> list[int]:
+        """The IDs of the videos YouTube has, with their thumbnail."""
+        return [row.id for row in self.videos.values() if row.thumbnail_set and not row.failed]
+
+    def _matches_in(self, status: MatchStatus, videos: Collection[int] | None = None) -> list[int]:
+        return [match_id for match_id, video_id in self.video_of.items()
+                if self.matches[match_id].status == status
+                and self.videos[video_id].status == VideoStatus.ASSEMBLING and (videos is None or video_id in videos)]
+
+    def _videos_in(self, queue: VideoQueue, videos: Collection[int] | None = None) -> list[int]:
+        def waits(row: VideoProgress) -> bool:
+            if queue == VideoQueue.EDIT:
+                return row.status == VideoStatus.ASSEMBLING and set(self.statuses_of(row.id)) == {RENDERED}
+            if row.status != VideoStatus.EDITED:
+                return False
+            return not row.titled if queue == VideoQueue.METADATA else row.titled and not row.thumbnail_set
+
+        return [row.id for row in self.videos.values() if waits(row) and (videos is None or row.id in videos)]
 
 
 STAGE_OF = {stage.step.name: stage for stage in STAGES}
 SCRAPE_COUNT = "SCRAPE_COUNT="
-NO_NEW_REPLAYS = "No new ranked-doubles pro replays in the last 7 days."
-# What each stage's job writes about the match it takes when it succeeds.
+NO_MORE_REPLAYS = "no other player has enough unused replays."
+# What each stage's job writes about the match or video it takes when it succeeds.
 SUCCESS = {
-    "downloader": {"status": MatchStatus.DOWNLOADED},
-    "renderer": {"status": MatchStatus.RENDERED},
-    "editor": {"status": MatchStatus.EDITED},
+    "downloader": {"status": DOWNLOADED},
+    "renderer": {"status": RENDERED},
+    "editor": {"status": VideoStatus.EDITED},
     "metadata": {"titled": True},
     "uploader": {"thumbnail_set": True},
 }
 
 
 def takes_next(job: str, exit_code: int = 0, last_line: str = "", **fields) -> Job:
-    """A run of the stage's job that writes `fields` on the match it takes, if one waits, and exits with `exit_code`
-    after printing `last_line`."""
+    """A run of the stage's job that writes `fields` on the match or video it takes, if one waits, and exits with
+    `exit_code` after printing `last_line`."""
 
     def run(matches: FakeMatches) -> StepResult:
-        match_id = STAGE_OF[job].queue.next_match(matches)
-        if match_id is not None and fields:
-            matches.change(match_id, **fields)
+        queue = STAGE_OF[job].queue
+        item = queue.next(matches)
+        if item is not None and fields:
+            (matches.change_match if queue.noun == "match" else matches.change_video)(item.id, **fields)
         return StepResult(exit_code, last_line)
+
+    return run
+
+
+def fails_match(job: str, error: str) -> Job:
+    """A run of the downloader, the renderer or the editor that fails a match: the one it takes, or the first one of
+    the video it takes. Its video is then incomplete."""
+
+    def run(matches: FakeMatches) -> StepResult:
+        item = STAGE_OF[job].queue.next(matches)
+        match_id = item.id if STAGE_OF[job].queue.noun == "match" else next(
+            each for each, video_id in matches.video_of.items() if video_id == item.id)
+        matches.fail_match(match_id, error)
+        return StepResult(1, f"Marked as failed. {error}")
 
     return run
 
@@ -147,18 +254,20 @@ def exits(exit_code: int, last_line: str = "") -> Job:
 
 class FakeJobs:
     """A fake `run_step`. Each run of a job takes the next of its `queued` runs. Otherwise a stage's job succeeds, the
-    scraper registers as many of the `new_replays` left on ballchasing as it is asked for, and any other job changes
-    nothing. A job's check, its run with --check, takes the next of its `checks`, and is ready once they run out."""
+    scraper finds as many of the `new_videos` left on ballchasing as it is asked for, after giving each incomplete
+    video one of the `spare_matches`, or letting it go once they run out, and any other job changes nothing. A job's
+    check, its run with --check, takes the next of its `checks`, and is ready once they run out."""
 
-    def __init__(self, matches: FakeMatches, new_replays: int = 0, checks: dict[str, list[Job]] | None = None,
-                 **queued: list[Job]):
+    def __init__(self, matches: FakeMatches, new_videos: int = 0, spare_matches: int = 0,
+                 checks: dict[str, list[Job]] | None = None, **queued: list[Job]):
         self.matches = matches
-        self.new_replays = new_replays
+        self.new_videos = new_videos
+        self.spare_matches = spare_matches
         self.checks = checks or {}
         self.queued = queued
         # The name of each step run, followed by --check for a check.
         self.calls: list[str] = []
-        # How many new replays each run of the scraper was asked for.
+        # How many videos each run of the scraper was asked for.
         self.scraped: list[int] = []
 
     def __call__(self, step: Step, log: logging.Logger) -> StepResult:
@@ -177,24 +286,40 @@ class FakeJobs:
         elif step.name in STAGE_OF:
             job = succeeds(step.name)
         elif step.name == "scraper":
-            job = self._registers(self.scraped[-1])
+            job = self._finds(self.scraped[-1])
         else:
             job = exits(0)
         return job(self.matches)
 
-    def _registers(self, count: int) -> Job:
-        """A run of the scraper that registers up to `count` of the new replays left, as ready matches."""
+    def _finds(self, count: int) -> Job:
+        """A run of the scraper that gets up to `count` videos ready to download."""
 
         def run(matches: FakeMatches) -> StepResult:
-            added = min(count, self.new_replays)
-            self.new_replays -= added
-            for _ in range(added):
-                matches.rows[len(matches.rows) + 1] = match(MatchStatus.READY)
-            if added == count:
-                return StepResult(0, f"Registered: {added} new replays.")
-            return StepResult(0, f"Registered {added} of {count}: {NO_NEW_REPLAYS}" if added else NO_NEW_REPLAYS)
+            found = 0
+            for video_id in [row.id for row in matches.videos.values() if row.status == VideoStatus.INCOMPLETE]:
+                if found == count:
+                    break
+                if self.spare_matches:
+                    self.spare_matches -= 1
+                    matches.add_match(video_id)
+                    matches.change_video(video_id, status=VideoStatus.ASSEMBLING, error=None)
+                    found += 1
+                else:
+                    matches.release(video_id)
+            while found < count and self.new_videos:
+                self.new_videos -= 1
+                matches.add(video(*[READY] * MATCHES_PER_VIDEO))
+                found += 1
+            return StepResult(0, found_line(found, count))
 
         return run
+
+
+def found_line(found: int, count: int) -> str:
+    """The scraper's last line."""
+    if found == count:
+        return f"Found:    the replays of {found} videos."
+    return f"Found the replays of {found} of {count} videos: {NO_MORE_REPLAYS}"
 
 
 class FakeUser:
@@ -214,7 +339,7 @@ class FakeUser:
 
 def fake_run(log: logging.Logger, jobs: FakeJobs, waits: list[float] | None = None, user: FakeUser | None = None,
              told: list[str] | None = None, settings: RunSettings = SETTINGS.run) -> Run:
-    """A run of the fake jobs on their matches table, with the run's `settings`. It adds each wait to `waits` instead
+    """A run of the fake jobs on their fake DB, with the run's `settings`. It adds each wait to `waits` instead
     of sleeping, asks `user`, who answers nothing by default, adds what it tells the user to `told`, and passes the
     jobs their settings in an environment of its own."""
     run = Run(

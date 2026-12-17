@@ -1,6 +1,6 @@
-"""The video's YouTube title and description, which an LLM writes from the POV player's stats: positive if they won, and
-lightly teasing otherwise. What it writes is checked before it is used. When it writes nothing usable, they come from
-the settings instead."""
+"""The video's YouTube title and description, which an LLM writes from the player's stats in the video's first match,
+their best one: positive if they won it, and lightly teasing otherwise. What it writes is checked before it is used.
+When it writes nothing usable, they come from the settings instead."""
 
 import random
 import re
@@ -12,12 +12,11 @@ from typing import Annotated
 from pydantic import BaseModel, Field
 
 from autohighlights_common.jobs import counted
-from autohighlights_common.matches import Match, MatchStats, PlayerStats
+from autohighlights_common.matches import MatchStats, PlayerStats
 from autohighlights_common.settings import MAX_DESCRIPTION_BYTES, MAX_TITLE_LENGTH, MetadataJobSettings
+from autohighlights_common.videos import Video
 
-from errors import MetadataFailed
 from llm import LlmError
-from moment import RENDER_AGAIN
 from phrases import choose_title
 
 # How many titles the LLM writes at once, to choose from those that can be used.
@@ -35,7 +34,8 @@ LINK = re.compile(r"https?:|www\.", re.IGNORECASE)
 
 INSTRUCTIONS = """\
 You write the title and the description of YouTube videos for a Rocket League channel, in the language "{language}".
-Each video is one whole ranked match in SSL, the highest rank, from the point of view of a professional player.
+Each video has several whole ranked matches in SSL, the highest rank, one after the other, from the point of view of a
+professional player. The title and the description are about the first match, their best one of the video.
 
 Rules:
 - Write everything in the language "{language}", as its Rocket League players talk, with correct spelling and accents.
@@ -45,8 +45,9 @@ Rules:
 - Each title has {name} exactly once and at most 60 characters, and no hashtags or emojis.
 - For each of the {titles} titles, take a different example and write a new title with the same idea and the same
   tone, in other words. One of them can use a stat. Never copy an example.
-- The description is plain text: 2 short sentences about how {name} played, with the tone of the titles and at most 2
-  stats, then one that asks viewers to like the video and subscribe to the channel, in your own words.
+- The description is plain text: 2 short sentences about how {name} played in the first match, with the tone of the
+  titles and at most 2 stats, then one that asks viewers to like the video and subscribe to the channel, in your own
+  words. Say that it was in the first match of the video, as the stats are not those of the whole video.
 - Only use numbers from the stats, for the stat they belong to. Don't invent plays, records or rivals.
 - Never say who won or lost, or the score of the match.
 - No links, no < and no >."""
@@ -81,22 +82,20 @@ class Unusable(Exception):
     """What the LLM wrote can't be used. The message says why."""
 
 
-def write_text(match: Match, name: str, used_titles: Collection[str], settings: MetadataJobSettings, ask: AskLlm,
+def write_text(video: Video, name: str, used_titles: Collection[str], settings: MetadataJobSettings, ask: AskLlm,
                sleep: Callable[[float], None] = time.sleep) -> VideoText:
-    """The title and description of the match's video, whose POV player shows as `name`. The LLM is asked again, up to
-    the settings' `retries`, while it gives nothing usable."""
+    """The title and description of the video, from its first match, whose POV player shows as `name`. The LLM is asked
+    again, up to the settings' `retries`, while it gives nothing usable."""
     metadata = settings.metadata
-    if match.rendered_player is None:
-        raise MetadataFailed(f"It has no rendered_player. {RENDER_AGAIN}")
-    good = match.rendered_player.on_winning_team
+    match = video.matches[0]
+    good = match.won
     phrases = metadata.title_phrases if good else metadata.bad_title_phrases
     tag = metadata.title_tag if good else ""
 
-    stats = match.stats.of(match.rendered_player) if match.stats else None
-    if stats is None:
-        problem = "the match has no stats of its POV player"
+    if match.player_stats is None:
+        problem = "the first match has no stats of the player"
     else:
-        facts = describe_stats(stats, match.stats, good)
+        facts = describe_stats(match.player_stats, match.stats, good)
         instructions = INSTRUCTIONS.replace("{language}", settings.channel.language).replace("{titles}", str(TITLES))
         for attempt in range(metadata.llm.retries + 1):
             try:
@@ -145,7 +144,7 @@ def question(facts: Sequence[str], good: bool, phrases: Sequence[str], descripti
     examples = random.sample(phrases, min(EXAMPLES, len(phrases)))
     return "\n".join([
         GOOD_TONE if good else BAD_TONE,
-        "\nThe player's stats in this match:", *(f"- {fact}" for fact in facts),
+        "\nThe player's stats in the first match:", *(f"- {fact}" for fact in facts),
         "\nExamples of titles, for the style:", *(f"- {example}" for example in examples),
         "\nAn example of a description, for the style:", description,
     ])

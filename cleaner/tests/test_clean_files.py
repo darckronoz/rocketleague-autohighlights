@@ -1,23 +1,28 @@
 from collections.abc import Iterator
 from contextlib import contextmanager
+from functools import partial
 from pathlib import Path
-from uuid import uuid4
+from uuid import UUID
 
 import pytest
 
 from autohighlights_common.jobs import JobExit
-from autohighlights_common.matches import Match, MatchFile, MatchFolder, MatchStatus
+from autohighlights_common.matches import Match, MatchFile, MatchFolder, MatchProgress, MatchStatus, Player
+from autohighlights_common.videos import Video, VideoQueue, VideoStatus
 
 from clean_files import (
     FOLDER_ENV,
     GB,
     Cleanup,
     EmptyFolder,
-    clean_matches,
+    clean,
     delete_files,
     empty_folders,
+    failed_video,
     load_folders,
     total,
+    unused_match,
+    uploaded_video,
 )
 
 MATCH = "b39df974-7911-4c08-840f-2b64698264a4"
@@ -133,87 +138,132 @@ def test_load_folders_exits_with_setup_when_a_folder_does_not_exist(folders, mon
 
 
 class FakeMatches:
-    """The matches table and match_files, with the queries the cleaner uses."""
+    """The videos and their matches, with the files recorded for each, and the queries the cleaner uses. `videos` maps
+    each video's ID to its status and matches, and `unused` the ID of each match without a video to its status."""
 
-    def __init__(self, *rows: tuple[MatchStatus, list[MatchFile]]):
-        self.status = {match_id: status for match_id, (status, _) in enumerate(rows, start=1)}
-        self.recorded = {match_id: list(files) for match_id, (_, files) in enumerate(rows, start=1)}
+    def __init__(self, videos: dict[int, tuple[VideoStatus, list[int]]], unused: dict[int, MatchStatus]):
+        self.videos = {video_id: status for video_id, (status, _) in videos.items()}
+        self.matches_of = {video_id: match_ids for video_id, (_, match_ids) in videos.items()}
+        self.unused = unused
+        self.of_video = {video_id: [MatchFile(MatchFolder.EDITS, f"video{video_id}.mp4")] for video_id in videos}
+        self.of_match = {match_id: [MatchFile(MatchFolder.REPLAYS, f"{match_id}.replay"),
+                                    MatchFile(MatchFolder.RENDERS, f"{match_id}.mp4")]
+                         for match_id in [*(each for _, ids in videos.values() for each in ids), *unused]}
 
     @contextmanager
-    def claim_next(self, status: MatchStatus) -> Iterator[Match | None]:
-        yield self._first(lambda match_id: self.status[match_id] == status)
+    def claim_next_video(self, queue: VideoQueue) -> Iterator[Video | None]:
+        status = {VideoQueue.CLEAN: VideoStatus.UPLOADED, VideoQueue.CLEAN_FAILED: VideoStatus.FAILED}[queue]
+        video_id = next((video_id for video_id in self.videos if self.videos[video_id] == status
+                         and (queue == VideoQueue.CLEAN or self.of_video[video_id])), None)
+        yield None if video_id is None else Video(video_id, Player("tom", "steam", "1"), tuple(
+            Match(match_id, video_id, UUID(int=match_id), "https://example/replay", None)
+            for match_id in self.matches_of[video_id]))
 
     @contextmanager
-    def claim_next_failed_with_files(self) -> Iterator[Match | None]:
-        yield self._first(lambda match_id: self.status[match_id] == MatchStatus.FAILED and self.recorded[match_id])
+    def claim_next_unused_with_files(self) -> Iterator[tuple[int, MatchProgress] | None]:
+        match_id = next((match_id for match_id in self.unused if self.of_match[match_id]), None)
+        yield None if match_id is None else (match_id, MatchProgress(UUID(int=match_id), self.unused[match_id]))
 
-    def files(self, match_id: int) -> list[MatchFile]:
-        return self.recorded[match_id]
+    def video_files(self, video_id: int) -> list[MatchFile]:
+        return self.of_video[video_id]
 
-    def update_status(self, match_id: int, status: MatchStatus) -> None:
-        self.status[match_id] = status
+    def match_files(self, match_id: int) -> list[MatchFile]:
+        return self.of_match[match_id]
 
-    def forget_files(self, match_id: int) -> None:
-        self.recorded[match_id] = []
+    def update_video_status(self, video_id: int, status: VideoStatus) -> None:
+        self.videos[video_id] = status
 
-    def _first(self, waits) -> Match | None:
-        match_id = next((match_id for match_id in self.status if waits(match_id)), None)
-        return None if match_id is None else Match(match_id, uuid4(), "https://example/replay", ())
+    def forget_video_files(self, video_id: int) -> None:
+        self.of_video[video_id] = []
+        self.of_match |= {match_id: [] for match_id in self.matches_of[video_id]}
+
+    def forget_match_files(self, match_id: int) -> None:
+        self.of_match[match_id] = []
 
 
-def files_of(name: str) -> list[MatchFile]:
-    return [MatchFile(MatchFolder.REPLAYS, f"{name}.replay"), MatchFile(MatchFolder.RENDERS, f"{name}.mp4")]
+@pytest.fixture
+def matches() -> FakeMatches:
+    return FakeMatches(
+        {1: (VideoStatus.UPLOADED, [10, 11]), 2: (VideoStatus.FAILED, [20, 21]), 3: (VideoStatus.ASSEMBLING, [30]),
+         4: (VideoStatus.INCOMPLETE, [40]), 5: (VideoStatus.UPLOADED, [50])},
+        {60: MatchStatus.FAILED, 61: MatchStatus.PENDING})
 
 
-def test_clean_matches_cleans_each_uploaded_match(folders):
-    matches = FakeMatches((MatchStatus.UPLOADED, files_of("one")), (MatchStatus.FAILED, files_of("two")),
-                          (MatchStatus.UPLOADED, files_of("three")))
-    paths = [write(folders[file.folder] / file.name, 4) for files in matches.recorded.values() for file in files]
+def write_all(matches: FakeMatches, folders: dict[MatchFolder, Path]) -> None:
+    """Every file recorded, 4 bytes each."""
+    for files in [*matches.of_video.values(), *matches.of_match.values()]:
+        for file in files:
+            write(folders[file.folder] / file.name, 4)
 
-    cleanups = clean_matches(matches, folders, set(), failed=False)
+
+def left(folders: dict[MatchFolder, Path]) -> set[str]:
+    return {file.name for path in folders.values() for file in path.iterdir()}
+
+
+def test_an_uploaded_video_is_cleaned_with_its_matches(folders, matches, capsys):
+    write_all(matches, folders)
+    everything = left(folders)
+
+    cleanups = clean(partial(uploaded_video, matches), folders, set())
+
+    assert [cleanup.freed for cleanup in cleanups] == [20, 12]
+    assert everything - left(folders) == {
+        "video1.mp4", "10.replay", "10.mp4", "11.replay", "11.mp4", "video5.mp4", "50.replay", "50.mp4"}
+    assert (matches.videos[1], matches.videos[5]) == (VideoStatus.CLEANED, VideoStatus.CLEANED)
+    assert capsys.readouterr().out.startswith("Video:    1 (tom)\nDeleted:  ")
+
+
+def test_a_failed_video_is_cleaned_once_and_stays_failed(folders, matches, capsys):
+    write_all(matches, folders)
+    everything = left(folders)
+
+    cleanups = clean(partial(failed_video, matches), folders, set())
+
+    assert [cleanup.freed for cleanup in cleanups] == [20]
+    assert everything - left(folders) == {"video2.mp4", "20.replay", "20.mp4", "21.replay", "21.mp4"}
+    assert matches.videos[2] == VideoStatus.FAILED
+    assert "Video:    2 (tom) (failed)" in capsys.readouterr().out
+    assert clean(partial(failed_video, matches), folders, set()) == []
+
+
+def test_a_match_that_no_video_uses_is_cleaned_once(folders, matches, capsys):
+    write_all(matches, folders)
+    everything = left(folders)
+
+    cleanups = clean(partial(unused_match, matches), folders, set())
 
     assert [cleanup.freed for cleanup in cleanups] == [8, 8]
-    assert matches.status == {1: MatchStatus.CLEANED, 2: MatchStatus.FAILED, 3: MatchStatus.CLEANED}
-    assert [path.exists() for path in paths] == [False, False, True, True, False, False]
+    assert everything - left(folders) == {"60.replay", "60.mp4", "61.replay", "61.mp4"}
+    output = capsys.readouterr().out
+    assert f"Match:    {UUID(int=60)} (failed)" in output and f"Match:    {UUID(int=61)} (pending)" in output
+    assert clean(partial(unused_match, matches), folders, set()) == []
 
 
-def test_clean_matches_cleans_each_failed_match_once_and_keeps_it_failed(folders):
-    matches = FakeMatches((MatchStatus.FAILED, files_of("one")), (MatchStatus.READY, []),
-                          (MatchStatus.WAITING_FOR_USER, files_of("waiting")))
-    gone = [write(folders[file.folder] / file.name, 3) for file in files_of("one")]
-    kept = [write(folders[file.folder] / file.name, 3) for file in files_of("waiting")]
-
-    cleanups = clean_matches(matches, folders, set(), failed=True)
-
-    assert [cleanup.freed for cleanup in cleanups] == [6]
-    assert matches.status[1] == MatchStatus.FAILED
-    assert matches.recorded[1] == []
-    assert not any(path.exists() for path in gone)
-    assert all(path.exists() for path in kept)
-    assert clean_matches(matches, folders, set(), failed=True) == []
-
-
-@pytest.mark.parametrize(("failed", "hint"), [(False, "set it to 'cleaned'"), (True, "delete its rows in match_files")])
-def test_clean_matches_stops_with_setup_when_a_file_is_in_a_folder_that_was_empty(folders, capsys, failed, hint):
-    status = MatchStatus.FAILED if failed else MatchStatus.UPLOADED
-    matches = FakeMatches((status, files_of("one")))
+@pytest.mark.parametrize(("claim_next", "hint"), [
+    (uploaded_video, "set it to 'cleaned'"),
+    (failed_video, "delete its rows in video_files and those of its matches in match_files"),
+    (unused_match, "delete its rows in match_files"),
+])
+def test_stops_with_setup_when_a_file_is_in_a_folder_that_was_empty(folders, matches, capsys, claim_next, hint):
+    write_all(matches, folders)
+    everything = left(folders)
 
     with pytest.raises(SystemExit) as exited:
-        clean_matches(matches, folders, {MatchFolder.RENDERS}, failed=failed)
+        clean(partial(claim_next, matches), folders, {MatchFolder.RENDERS})
 
     assert exited.value.code == JobExit.SETUP
-    assert matches.status[1] == status
+    assert left(folders) == everything
+    assert matches.videos[1] == VideoStatus.UPLOADED and matches.of_video[2] and matches.of_match[60]
     assert f"Check RENDERS_HOST_DIR. If you deleted its files by hand, {hint} yourself." in capsys.readouterr().err
 
 
-@pytest.mark.parametrize(("uploaded", "failed", "line"), [
-    ([], [], "No uploaded or failed matches to clean."),
-    ([GB], [], "Cleaned:  1 uploaded match, 1.00 GB freed"),
-    ([GB, GB, GB], [GB // 2], "Cleaned:  3 uploaded and 1 failed matches, 3.50 GB freed"),
-    ([], [GB, GB], "Cleaned:  2 failed matches, 2.00 GB freed"),
+@pytest.mark.parametrize(("sizes", "line"), [
+    (([], [], []), "Nothing to clean."),
+    (([GB], [], []), "Cleaned:  1 uploaded video. 1.00 GB freed"),
+    (([GB, GB, GB], [GB // 2], [GB, GB]),
+     "Cleaned:  3 uploaded videos, 1 failed video, 2 unused matches. 5.50 GB freed"),
+    (([], [], [GB]), "Cleaned:  1 unused match. 1.00 GB freed"),
 ])
-def test_total_counts_each_kind_of_match_and_the_space_freed(uploaded, failed, line):
-    def cleanups(sizes: list[int]) -> list[Cleanup]:
-        return [Cleanup(deleted={Path(f"file{index}"): size}) for index, size in enumerate(sizes)]
-
-    assert total(cleanups(uploaded), cleanups(failed)) == line
+def test_total_counts_each_kind_and_the_space_freed(sizes, line):
+    assert total(*([Cleanup(deleted={Path(f"file{index}"): size}) for index, size in enumerate(of_kind)]
+                   for of_kind in sizes)) == line

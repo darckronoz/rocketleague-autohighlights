@@ -38,7 +38,7 @@ class RunStatus(BaseModel):
     videos: int | None = None
     videos_made: int | None = None
     batch: int | None = None
-    # The last step it started, such as "Rendering match 2 of 5: <id>", and when.
+    # The last step it started, such as "Rendering match 2 of 5: <id> of video 12 (tom)", and when.
     step: str | None = None
     step_started_at: datetime | None = None
     # The question a pop-up waits for an answer to.
@@ -47,7 +47,7 @@ class RunStatus(BaseModel):
 
 class RunResult(BaseModel):
     """How a run, check or job ended: whether it got through it all, what it told the user, as in the pop-up at the
-    end, and each match that failed in it."""
+    end, and each match or video that failed in it."""
 
     succeeded: bool
     notices: list[str] = []

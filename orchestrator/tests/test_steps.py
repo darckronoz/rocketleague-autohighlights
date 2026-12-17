@@ -39,14 +39,14 @@ def test_run_step_runs_in_the_step_folder(log, caplog, tmp_path):
 
 
 def test_compose_step_runs_compose_from_the_job_folder():
-    step = compose_step("scraper", "Scraping new replays", "scraper", "run", "--rm", "scraper")
+    step = compose_step("scraper", "Finding the replays of new videos", "scraper", "run", "--rm", "scraper")
 
-    assert step == Step("scraper", "Scraping new replays", REPO_DIR / "scraper",
+    assert step == Step("scraper", "Finding the replays of new videos", REPO_DIR / "scraper",
                         ("docker", "compose", "run", "--rm", "scraper"))
 
 
 def test_job_step_runs_the_job_service_once_on_a_fresh_build_with_unbuffered_output():
-    step = job_step("scraper", "Scraping new replays")
+    step = job_step("scraper", "Finding the replays of new videos")
 
     assert step.folder == REPO_DIR / "scraper"
     assert step.command[2:] == (
@@ -55,7 +55,7 @@ def test_job_step_runs_the_job_service_once_on_a_fresh_build_with_unbuffered_out
 
 
 def test_job_step_sets_the_variables_given_for_this_run():
-    step = job_step("scraper", "Scraping 3 new replays", SCRAPE_COUNT="3")
+    step = job_step("scraper", "Finding the replays of 3 videos", SCRAPE_COUNT="3")
 
     assert step.command[2:] == (
         "run", "--rm", "--build", "--quiet-build", "-T", "-e", "PYTHONUNBUFFERED=1", "-e", "SCRAPE_COUNT=3", "scraper",

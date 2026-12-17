@@ -1,12 +1,17 @@
-"""Delete the files of every uploaded match, which YouTube no longer needs, and mark each match as cleaned. Then
-delete the files of every failed match, which keeps its status and error."""
+"""Delete the files of every uploaded video and of its matches, which YouTube no longer needs, and mark each video as
+cleaned. Then delete those of every failed video, and those of every match that no video uses: it failed, or its video
+let it go."""
 
-from collections.abc import Collection, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 
-from autohighlights_common.jobs import JobExit, exit_job, exit_on_error, parse_job_arguments, require_env
-from autohighlights_common.matches import Match, MatchFile, MatchFolder, MatchRepository, MatchStatus
+from autohighlights_common.jobs import JobExit, counted, exit_job, exit_on_error, parse_job_arguments, require_env
+from autohighlights_common.matches import Match, MatchFile, MatchFolder
+from autohighlights_common.repository import MatchRepository
+from autohighlights_common.videos import VideoQueue, VideoStatus
 
 FOLDER_ENV = {
     MatchFolder.REPLAYS: "REPLAYS_DIR",
@@ -17,8 +22,21 @@ FOLDER_ENV = {
 GB = 1024**3
 
 
+@dataclass(frozen=True)
+class Leftovers:
+    """Files that nothing needs any more, of a video with its matches or of one match."""
+
+    # What the log calls their owner.
+    owner: str
+    files: list[MatchFile]
+    # Records that they are gone, so they aren't taken again.
+    forget: Callable[[], None]
+    # What does the same by hand.
+    by_hand: str
+
+
 class EmptyFolder(Exception):
-    """A match has files in a folder that was empty when the run started: most likely the wrong folder is mounted."""
+    """Files are recorded in a folder that was empty when the run started: most likely the wrong folder is mounted."""
 
 
 @dataclass
@@ -34,7 +52,7 @@ class Cleanup:
 
 
 def load_folders() -> dict[MatchFolder, Path]:
-    """Each data folder, which must exist: deleting from a wrong folder would find nothing and still clean the match."""
+    """Each data folder, which must exist: deleting from a wrong folder would find nothing and still clean."""
     folders = {folder: Path(require_env(name)) for folder, name in FOLDER_ENV.items()}
     for folder, path in folders.items():
         if not path.is_dir():
@@ -56,7 +74,7 @@ def file_path(folders: Mapping[MatchFolder, Path], file: MatchFile) -> Path:
 
 def delete_files(files: Iterable[MatchFile], folders: Mapping[MatchFolder, Path],
                  empty: Collection[MatchFolder]) -> Cleanup:
-    """Delete the match's files. Nothing is deleted if a name is not a bare file name, or if a file is in a folder that
+    """Delete the files. Nothing is deleted if a name is not a bare file name, or if a file is in a folder that
     was empty when the run started: that folder cannot hold the file, so it is likely the wrong one."""
     paths = []
     for file in files:
@@ -78,49 +96,78 @@ def delete_files(files: Iterable[MatchFile], folders: Mapping[MatchFolder, Path]
     return cleanup
 
 
-def clean_matches(matches: MatchRepository, folders: Mapping[MatchFolder, Path], empty: Collection[MatchFolder],
-                  failed: bool) -> list[Cleanup]:
-    """Delete the files of each uploaded match, or with `failed` of each failed match that still has files recorded,
-    one match at a time. An uploaded match is then set to cleaned. A failed match stays failed, with its error, and
-    its rows in match_files go, so it isn't taken again."""
+@contextmanager
+def uploaded_video(matches: MatchRepository) -> Iterator[Leftovers | None]:
+    """The next uploaded video's files and its matches'."""
+    with matches.claim_next_video(VideoQueue.CLEAN) as video:
+        yield video and Leftovers(f"Video:    {video.label}", files_of(video.id, video.matches, matches),
+                                  partial(matches.update_video_status, video.id, VideoStatus.CLEANED),
+                                  "set it to 'cleaned'")
+
+
+@contextmanager
+def failed_video(matches: MatchRepository) -> Iterator[Leftovers | None]:
+    """The next failed video's files and its matches'. The video stays failed, with its error."""
+    with matches.claim_next_video(VideoQueue.CLEAN_FAILED) as video:
+        yield video and Leftovers(f"Video:    {video.label} (failed)", files_of(video.id, video.matches, matches),
+                                  partial(matches.forget_video_files, video.id),
+                                  "delete its rows in video_files and those of its matches in match_files")
+
+
+@contextmanager
+def unused_match(matches: MatchRepository) -> Iterator[Leftovers | None]:
+    """The files of the next match that no video uses. A failed one stays failed. One that waits for another video is
+    downloaded again when it gets one."""
+    with matches.claim_next_unused_with_files() as claim:
+        if claim is None:
+            yield None
+            return
+        match_id, match = claim
+        yield Leftovers(f"Match:    {match.label} ({match.status})", matches.match_files(match_id),
+                        partial(matches.forget_match_files, match_id), "delete its rows in match_files")
+
+
+def files_of(video_id: int, video_matches: Iterable[Match], matches: MatchRepository) -> list[MatchFile]:
+    return [*matches.video_files(video_id), *(file for match in video_matches for file in matches.match_files(match.id))]
+
+
+def clean(claim_next: Callable[[], AbstractContextManager[Leftovers | None]], folders: Mapping[MatchFolder, Path],
+          empty: Collection[MatchFolder]) -> list[Cleanup]:
+    """Delete the files that `claim_next` gives, until it gives none."""
     cleanups = []
     while True:
-        claim = matches.claim_next_failed_with_files() if failed else matches.claim_next(MatchStatus.UPLOADED)
-        # Each match commits on its own. If deleting fails, it stays as it was and the next run tries again.
-        with claim as match:
-            if match is None:
+        # Each one commits on its own. If deleting fails, it stays as it was and the next run tries again.
+        with claim_next() as leftovers:
+            if leftovers is None:
                 return cleanups
+            print(leftovers.owner)
             try:
-                cleanup = delete_files(matches.files(match.id), folders, empty)
+                cleanup = delete_files(leftovers.files, folders, empty)
             except EmptyFolder as error:
-                done_by_hand = "delete its rows in match_files" if failed else "set it to 'cleaned'"
-                exit_job(JobExit.SETUP, f"Match {match.ballchasing_id} not cleaned: {error} If you deleted its files "
-                                        f"by hand, {done_by_hand} yourself.")
-            if failed:
-                matches.forget_files(match.id)
-            else:
-                matches.update_status(match.id, MatchStatus.CLEANED)
-        report(match, cleanup, failed)
+                exit_job(JobExit.SETUP, f"Not cleaned: {error} If you deleted its files by hand, {leftovers.by_hand} "
+                                        "yourself.")
+            leftovers.forget()
+        report(cleanup)
         cleanups.append(cleanup)
 
 
-def total(uploaded: Collection[Cleanup], failed: Collection[Cleanup]) -> str:
-    """The run's last line: how many matches of each kind it cleaned, and the space it freed."""
-    if not uploaded and not failed:
-        return "No uploaded or failed matches to clean."
-    kinds = [f"{len(cleanups)} {kind}" for kind, cleanups in (("uploaded", uploaded), ("failed", failed)) if cleanups]
-    count = len(uploaded) + len(failed)
-    freed = sum(cleanup.freed for cleanup in [*uploaded, *failed])
-    return f"Cleaned:  {' and '.join(kinds)} {'match' if count == 1 else 'matches'}, {freed / GB:.2f} GB freed"
-
-
-def report(match: Match, cleanup: Cleanup, failed: bool) -> None:
-    print(f"Match:    {match.ballchasing_id}{' (failed)' if failed else ''}")
+def report(cleanup: Cleanup) -> None:
     for path, size in cleanup.deleted.items():
         print(f"Deleted:  {path} ({size:,} bytes)")
     for path in cleanup.missing:
         print(f"Missing:  {path}")
     print(f"Freed:    {cleanup.freed / GB:.2f} GB")
+
+
+def total(uploaded: Collection[Cleanup], failed: Collection[Cleanup], unused: Collection[Cleanup]) -> str:
+    """The run's last line: how many videos and matches of each kind it cleaned, and the space it freed."""
+    kinds = [(uploaded, "uploaded video", None), (failed, "failed video", None),
+             (unused, "unused match", "unused matches")]
+    cleaned = [counted(len(cleanups), noun, plural) for cleanups, noun, plural in kinds if cleanups]
+    if not cleaned:
+        return "Nothing to clean."
+    freed = sum(cleanup.freed for cleanup in [*uploaded, *failed, *unused])
+    return f"Cleaned:  {', '.join(cleaned)}. {freed / GB:.2f} GB freed"
 
 
 def main() -> None:
@@ -135,10 +182,10 @@ def main() -> None:
     with exit_on_error(), MatchRepository.from_env() as matches:
         # Taken before deleting anything: this run's deletions can empty a folder.
         empty = empty_folders(folders)
-        uploaded = clean_matches(matches, folders, empty, failed=False)
-        failed = clean_matches(matches, folders, empty, failed=True)
+        cleanups = [clean(partial(claim_next, matches), folders, empty)
+                    for claim_next in (uploaded_video, failed_video, unused_match)]
 
-    print(total(uploaded, failed))
+    print(total(*cleanups))
 
 
 if __name__ == "__main__":

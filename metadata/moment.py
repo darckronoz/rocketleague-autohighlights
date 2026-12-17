@@ -23,7 +23,6 @@ COLUMNS = [
 CAR_COLUMNS = slice(1, 9)
 BALL_COLUMNS = slice(9, 12)
 CAMERA_COLUMNS = slice(12, 19)
-RENDER_AGAIN = "Set the match back to 'ready' to download and render it again."
 # Rotations are in UnrealRot: 65536 per turn.
 RADIANS_PER_UNREAL_ROTATION = 2 * math.pi / 65536
 
@@ -132,21 +131,20 @@ def read_pov_timeline(path: Path, video_seconds: float) -> list[Sample]:
         with path.open(newline="", encoding="utf-8") as file:
             rows = list(csv.reader(file))
     except FileNotFoundError:
-        raise MetadataFailed(f"{path.name} not found: the match was rendered before the renderer saved the POV log, "
-                             f"which the thumbnail needs. {RENDER_AGAIN}") from None
+        raise MetadataFailed(f"{path.name}, the POV log that the thumbnail's moment comes from, was not found.") from None
     except (UnicodeDecodeError, csv.Error) as error:
-        raise MetadataFailed(f"{path.name} is not a UTF-8 CSV file: {error}. {RENDER_AGAIN}") from None
+        raise MetadataFailed(f"{path.name} is not a UTF-8 CSV file: {error}.") from None
     if len(rows) < 2:
-        raise MetadataFailed(f"{path.name} has no POV samples. {RENDER_AGAIN}")
+        raise MetadataFailed(f"{path.name} has no POV samples.")
     header, *rows = rows
     if header != COLUMNS:
-        raise MetadataFailed(f"{path.name} does not have the POV log's columns: {header}. {RENDER_AGAIN}")
+        raise MetadataFailed(f"{path.name} does not have the POV log's columns: {header}.")
     samples = []
     for line, row in enumerate(rows, start=2):
         try:
             samples.append(parse_sample(row, video_seconds))
         except ValueError:
-            raise MetadataFailed(f"{path.name} line {line} is not a POV sample: {row}. {RENDER_AGAIN}") from None
+            raise MetadataFailed(f"{path.name} line {line} is not a POV sample: {row}.") from None
     return samples
 
 

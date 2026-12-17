@@ -1,10 +1,10 @@
-"""Draw the boost HUD, the intro and the outro on the rendered video of the oldest rendered match, and mark the match
-as edited."""
+"""Make the next video whose matches are all rendered: draw the boost HUD and an intro with the match's number on each
+match, and the outro on the last one, join them, the best match first, and mark the video as edited."""
 
 import shutil
 import sys
 import time
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -12,24 +12,37 @@ from pathlib import Path
 from playwright.sync_api import Error as BrowserError
 
 from autohighlights_common.jobs import JobExit, exit_job, exit_on_error, parse_job_arguments, require_env
-from autohighlights_common.matches import Match, MatchFolder, MatchRepository, MatchStatus
+from autohighlights_common.matches import Match, MatchFolder
 from autohighlights_common.media import MediaError, VideoInfo, exit_unless_match_fault, probe
-from autohighlights_common.settings import EditorJobSettings
+from autohighlights_common.repository import MatchRepository
+from autohighlights_common.settings import EditorJobSettings, EditorSettings
+from autohighlights_common.videos import Video, VideoQueue, VideoStatus
 
 from hud import BOOST_SUFFIX, hud_stream, read_boost_timeline
-from media import EditFailed, add_overlays
-from overlays import OverlayRenderer, page_query
+from media import EditFailed, add_overlays, join
+from overlays import OverlayRenderer, intro_query, page_query
 
 VIDEO_SUFFIX = ".mp4"
-# Work files of a match being edited go in <EDITS_DIR>/.partial/<ballchasing_id>/.
+# Work files of a video being edited go in <EDITS_DIR>/.partial/<video id>/.
 PARTIAL_DIR_NAME = ".partial"
 
 
+class MatchFailed(Exception):
+    """A match of the video can't be edited, so the video needs another one instead of it. The message says why."""
+
+    def __init__(self, match: Match, reason: Exception):
+        super().__init__(f"Edit failed: {reason}")
+        self.match = match
+
+
 @dataclass(frozen=True)
-class Edit:
+class Render:
+    """A match's files from the renderer."""
+
+    match: Match
     video: Path
-    rendered: VideoInfo
-    edited: VideoInfo
+    boost: Path
+    info: VideoInfo
 
 
 @contextmanager
@@ -42,32 +55,80 @@ def exit_on_browser_error() -> Iterator[None]:
         exit_job(JobExit.TEMPORARY, f"Headless Chromium could not draw the overlays: {error}")
 
 
+@contextmanager
+def blaming(match: Match) -> Iterator[None]:
+    """Raise MatchFailed for `match` if the block finds its files at fault."""
+    try:
+        yield
+    except EditFailed as error:
+        raise MatchFailed(match, error) from error
+    except MediaError as error:
+        exit_unless_match_fault(error)
+        raise MatchFailed(match, error) from error
+
+
+def find_renders(video: Video, renders_dir: Path) -> list[Render]:
+    """The renders of the video's matches, in playing order, checked before any of the long work starts."""
+    renders = []
+    for match in video.matches:
+        source = renders_dir / f"{match.ballchasing_id}{VIDEO_SUFFIX}"
+        if not source.is_file():
+            exit_job(JobExit.SETUP, f"Rendered video not found: {source}. Check folders.renders in settings.toml, "
+                                    f"or set match {match.id} back to 'downloaded' to render it again.")
+        with blaming(match):
+            if not match.players:
+                raise EditFailed("The replay's players, which the intro needs, are not in the DB.")
+            renders.append(Render(match, source, renders_dir / f"{match.ballchasing_id}{BOOST_SUFFIX}", probe(source)))
+    check_same_format(renders)
+    return renders
+
+
+def check_same_format(renders: Sequence[Render]) -> None:
+    """Exit unless every render has the same size and frame rate, without which they can't be joined. They only differ
+    if OBS's settings changed from one to another."""
+    formats = [f"{render.info.width}x{render.info.height} at {float(render.info.fps):g} fps" for render in renders]
+    if len(set(formats)) > 1:
+        listed = ", ".join(f"match {render.match.id} is {is_like}" for render, is_like in zip(renders, formats))
+        exit_job(JobExit.SETUP, f"The renders of one video must have the same size and frame rate: {listed}. Set the "
+                                "matches recorded with the wrong OBS settings back to 'downloaded' to render them again.")
+
+
 def check_free_space(folder: Path, needed: int) -> None:
     free = shutil.disk_usage(folder).free
     if free < needed:
         exit_job(JobExit.SETUP, f"Only {free / 1024**3:.1f} GB free in {folder}. "
-                                f"Editing this match needs {needed / 1024**3:.1f} GB.")
+                                f"Editing this video needs {needed / 1024**3:.1f} GB.")
 
 
-def edit(match: Match, source: Path, boost: Path, edits_dir: Path, work_dir: Path, settings: EditorJobSettings) -> Edit:
-    if not match.players:
-        raise EditFailed("It was rendered before the renderer stored the replay's players, which the intro needs. "
-                         "Set it back to 'ready' to download and render it again.")
-    # The overlay frames and the edited video together take less than the rendered video. The HUD is never stored.
-    check_free_space(edits_dir, source.stat().st_size)
-    rendered = probe(source)
-    timeline = read_boost_timeline(boost, match.players, rendered.seconds, settings.editor.min_demolished_seconds)
+def edit_match(render: Render, number: int, total: int, overlays: OverlayRenderer, work_dir: Path,
+               settings: EditorSettings) -> Path:
+    """Write the video's part with match `number` of `total` in `work_dir`, and return it."""
+    players, info = render.match.players, render.info
+    timeline = read_boost_timeline(render.boost, players, info.seconds, settings.min_demolished_seconds)
+    frames_dir = work_dir / f"overlays_{number}"
+    intro = overlays.render("intro", intro_query(players, number, total), info, frames_dir / "intro")
+    outro = overlays.render("outro", [], info, frames_dir / "outro") if number == total else None
+    hud = hud_stream(overlays.render_hud(page_query(players), info), timeline, players, info)
+    part = work_dir / f"part_{number}.mov"
+    add_overlays(render.video, info, hud, intro, outro, part, settings)
+    shutil.rmtree(frames_dir)
+    return part
+
+
+def edit(renders: Sequence[Render], dest: Path, work_dir: Path, settings: EditorJobSettings) -> VideoInfo:
+    """Write the whole video to `dest`, and return what it is like."""
+    # The parts and the video joined from them take less than the renders. The HUD is never stored.
+    check_free_space(work_dir, sum(render.video.stat().st_size for render in renders))
+    parts = []
     with OverlayRenderer(settings.channel.language, settings.editor.texts) as overlays:
-        intro = overlays.render("intro", page_query(match.players), rendered, work_dir / "intro")
-        outro = overlays.render("outro", [], rendered, work_dir / "outro")
-        sprites = overlays.render_hud(page_query(match.players), rendered)
-    partial = work_dir / source.name
-    hud = hud_stream(sprites, timeline, match.players, rendered)
-    add_overlays(source, rendered, hud, intro, outro, partial, settings.editor)
-    edited = probe(partial)
-    video = edits_dir / source.name
-    partial.replace(video)
-    return Edit(video, rendered, edited)
+        for number, render in enumerate(renders, start=1):
+            with blaming(render.match):
+                parts.append(edit_match(render, number, len(renders), overlays, work_dir, settings.editor))
+    joined = work_dir / dest.name
+    join(parts, joined, settings.editor)
+    info = probe(joined)
+    joined.replace(dest)
+    return info
 
 
 def main() -> None:
@@ -81,43 +142,42 @@ def main() -> None:
             MatchRepository.check_connection()
             print("Ready:    the DB accepts the settings.")
             return
-        with MatchRepository.from_env() as matches, matches.claim_next(MatchStatus.RENDERED) as match:
-            if match is None:
-                print("No rendered matches to edit.")
+        with MatchRepository.from_env() as matches, matches.claim_next_video(VideoQueue.EDIT) as video:
+            if video is None:
+                print("No videos with every match rendered to edit.")
                 return
 
-            source = renders_dir / f"{match.ballchasing_id}{VIDEO_SUFFIX}"
-            boost = renders_dir / f"{match.ballchasing_id}{BOOST_SUFFIX}"
-            if not source.is_file():
-                exit_job(JobExit.SETUP, f"Rendered video not found: {source}. Check folders.renders in settings.toml, "
-                                        f"or set match {match.id} back to 'downloaded' to render it again.")
-            # Cleared first: a killed run leaves its work files, and the match is claimed again on the next run.
-            work_dir = edits_dir / PARTIAL_DIR_NAME / str(match.ballchasing_id)
+            # Cleared first: a killed run leaves its work files, and the video is claimed again on the next run.
+            work_dir = edits_dir / PARTIAL_DIR_NAME / str(video.id)
             shutil.rmtree(work_dir, ignore_errors=True)
             work_dir.mkdir(parents=True)
+            dest = edits_dir / f"{video.id}{VIDEO_SUFFIX}"
 
             started = time.monotonic()
+            failure = None
             try:
-                result = edit(match, source, boost, edits_dir, work_dir, settings)
-            except (EditFailed, MediaError) as error:
-                if isinstance(error, MediaError):
-                    exit_unless_match_fault(error)
-                failure = f"Edit failed: {error}"
-                matches.mark_failed(match.id, failure)
+                renders = find_renders(video, renders_dir)
+                edited = edit(renders, dest, work_dir, settings)
+            except MatchFailed as error:
+                matches.mark_match_failed(error.match, str(error))
+                failure = f"Match {error.match.ballchasing_id} marked as failed. {error}"
+            except MediaError as error:
+                exit_unless_match_fault(error)
+                matches.mark_video_failed(video.id, f"Joining its matches failed: {error}")
+                failure = f"Video {video.label} marked as failed. Joining its matches failed: {error}"
             else:
-                failure = None
-                matches.add_files(match.id, MatchFolder.EDITS, [result.video.name])
-                matches.update_status(match.id, MatchStatus.EDITED)
+                matches.add_video_files(video.id, MatchFolder.EDITS, [dest.name])
+                matches.update_video_status(video.id, VideoStatus.EDITED)
             finally:
                 shutil.rmtree(work_dir, ignore_errors=True)
 
         if failure:
-            sys.exit(f"Match {match.ballchasing_id} marked as failed. {failure}")
-        pov = next((player.name for player in match.players if player.pov), "unknown")
-        print(f"Match:    {match.ballchasing_id}")
-        print(f"POV:      {pov}")
-        print(f"Video:    {result.video} ({result.video.stat().st_size:,} bytes)")
-        print(f"Length:   {result.rendered.seconds:.0f} s rendered, {result.edited.seconds:.0f} s edited")
+            sys.exit(failure)
+        print(f"Video:    {video.label}")
+        for number, render in enumerate(renders, start=1):
+            print(f"Match {number}:  {render.match.ballchasing_id}, {render.info.seconds:.0f} s")
+        print(f"Saved:    {dest} ({dest.stat().st_size:,} bytes)")
+        print(f"Length:   {edited.seconds:.0f} s")
         print(f"Took:     {time.monotonic() - started:.0f} s")
 
 

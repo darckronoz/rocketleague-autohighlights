@@ -1,5 +1,5 @@
-"""Give the video of the oldest edited match without a title its thumbnail, YouTube title and description, which lets
-the uploader take it."""
+"""Give the next edited video without a title its YouTube title, description and thumbnail, from its first match, the
+best one, which lets the uploader take it."""
 
 import functools
 import shutil
@@ -14,35 +14,47 @@ from PIL import Image
 from playwright.sync_api import Error as BrowserError
 
 from autohighlights_common.jobs import JobExit, exit_job, exit_on_error, parse_job_arguments, require_env
-from autohighlights_common.matches import Match, MatchFolder, MatchPlayer, MatchRepository, MatchStatus
-from autohighlights_common.media import MediaError, exit_unless_match_fault, probe
-from autohighlights_common.settings import MetadataJobSettings
+from autohighlights_common.matches import Match, MatchFolder, MatchPlayer
+from autohighlights_common.media import MediaError, VideoInfo, exit_unless_match_fault, probe
+from autohighlights_common.repository import MatchRepository
+from autohighlights_common.settings import MetadataJobSettings, MetadataSettings
+from autohighlights_common.videos import Video, VideoQueue
 
 from errors import MetadataFailed
 from framing import Crop
 from llm import ask
-from moment import POV_SUFFIX, RENDER_AGAIN, Moment, pick_moment, read_pov_timeline
+from moment import POV_SUFFIX, Moment, pick_moment, read_pov_timeline
 from phrases import clean_name
 from thumbnail import draw_thumbnail, extract_frame, trimmed_badge
 from writer import AskLlm, Draft, VideoText, write_text
 
 VIDEO_SUFFIX = ".mp4"
 THUMBNAIL_SUFFIX = ".png"
-# Work files of a match go in <THUMBNAILS_DIR>/.partial/<ballchasing_id>/.
+# Work files of a video go in <THUMBNAILS_DIR>/.partial/<video id>/.
 PARTIAL_DIR_NAME = ".partial"
+
+
+@dataclass(frozen=True)
+class Shot:
+    """Where the thumbnail's frame comes from."""
+
+    match: Match
+    render: Path
+    info: VideoInfo
+    moment: Moment
 
 
 @dataclass(frozen=True)
 class Metadata:
     name: str
-    moment: Moment
+    shot: Shot
     thumbnail: Path
     text: VideoText
 
 
 @contextmanager
 def exit_on_browser_error() -> Iterator[None]:
-    """Headless Chromium failing is not the match's fault: nothing is written to the DB, and it may work if tried
+    """Headless Chromium failing is not the video's fault: nothing is written to the DB, and it may work if tried
     again."""
     try:
         yield
@@ -63,26 +75,51 @@ def load_badge(path: Path) -> Image.Image:
 def pov_name(players: Sequence[MatchPlayer]) -> str:
     name = next((player.name for player in players if player.pov), None)
     if name is None:
-        raise MetadataFailed(f"It has no POV player in replay_players. {RENDER_AGAIN}")
+        raise MetadataFailed("The first match has no POV player in replay_players.")
     return clean_name(name)
 
 
-def create(match: Match, render: Path, badge: Image.Image, used_titles: Collection[str], work_dir: Path,
+def find_render(video: Video, match: Match, renders_dir: Path) -> Path:
+    render = renders_dir / f"{match.ballchasing_id}{VIDEO_SUFFIX}"
+    if not render.is_file():
+        exit_job(JobExit.SETUP, f"Rendered video not found: {render}. Check folders.renders in settings.toml. To render "
+                                f"it again, set match {match.id} back to 'downloaded' and video {video.id} back to "
+                                "'assembling'.")
+    return render
+
+
+def find_shot(video: Video, renders_dir: Path, settings: MetadataSettings) -> Shot:
+    """The thumbnail's moment, from the first of the video's matches that has one."""
+    problems = []
+    for match in video.matches:
+        render = find_render(video, match, renders_dir)
+        try:
+            info = probe(render)
+            samples = read_pov_timeline(render.with_name(f"{match.ballchasing_id}{POV_SUFFIX}"), info.seconds)
+            moment = pick_moment(samples, info.seconds, info.width / info.height, settings.moment, Crop(settings.zoom))
+            return Shot(match, render, info, moment)
+        except MediaError as error:
+            exit_unless_match_fault(error)
+            problems.append(f"match {match.ballchasing_id}: {error}")
+        except MetadataFailed as error:
+            problems.append(f"match {match.ballchasing_id}: {error}")
+    raise MetadataFailed(f"No match has a moment for the thumbnail. {' '.join(problems)}")
+
+
+def create(video: Video, renders_dir: Path, badge: Image.Image, used_titles: Collection[str], work_dir: Path,
            thumbnails_dir: Path, settings: MetadataJobSettings, ask_llm: AskLlm) -> Metadata:
     metadata = settings.metadata
-    name = pov_name(match.players)
-    # Written first: a name no title fits fails the match before any thumbnail is saved.
-    text = write_text(match, name, used_titles, settings, ask_llm)
-    video = probe(render)
-    samples = read_pov_timeline(render.with_name(f"{match.ballchasing_id}{POV_SUFFIX}"), video.seconds)
-    moment = pick_moment(samples, video.seconds, video.width / video.height, metadata.moment, Crop(metadata.zoom))
+    name = pov_name(video.matches[0].players)
+    shot = find_shot(video, renders_dir, metadata)
+    # Written before the thumbnail is saved: a name no title fits fails the video without leaving a file behind.
+    text = write_text(video, name, used_titles, settings, ask_llm)
     frame, badge_file, partial = work_dir / "frame.png", work_dir / "badge.png", work_dir / "thumbnail.png"
-    extract_frame(render, video, moment.seconds, moment.crop_top, metadata, frame)
+    extract_frame(shot.render, shot.info, shot.moment.seconds, shot.moment.crop_top, metadata, frame)
     badge.save(badge_file)
     draw_thumbnail(frame, badge_file, name, settings.channel.language, metadata.thumbnail_width, partial)
-    thumbnail = thumbnails_dir / f"{match.ballchasing_id}{THUMBNAIL_SUFFIX}"
+    thumbnail = thumbnails_dir / f"{video.id}{THUMBNAIL_SUFFIX}"
     partial.replace(thumbnail)
-    return Metadata(name, moment, thumbnail, text)
+    return Metadata(name, shot, thumbnail, text)
 
 
 def describe(moment: Moment) -> str:
@@ -104,41 +141,37 @@ def main() -> None:
             MatchRepository.check_connection()
             print(f"Ready:     the DB accepts the settings, and {settings.metadata.badge} is a valid badge.")
             return
-        with MatchRepository.from_env() as matches, matches.claim_next(MatchStatus.EDITED, without_title=True) as match:
-            if match is None:
-                print("No edited matches without a title.")
+        with MatchRepository.from_env() as matches, matches.claim_next_video(VideoQueue.METADATA) as video:
+            if video is None:
+                print("No edited videos without a title.")
                 return
 
-            render = renders_dir / f"{match.ballchasing_id}{VIDEO_SUFFIX}"
-            if not render.is_file():
-                exit_job(JobExit.SETUP, f"Rendered video not found: {render}. Check folders.renders in settings.toml, "
-                                        f"or set match {match.id} back to 'downloaded' to render it again.")
-            # Cleared first: a killed run leaves its work files, and the match is claimed again on the next run.
-            work_dir = thumbnails_dir / PARTIAL_DIR_NAME / str(match.ballchasing_id)
+            # Cleared first: a killed run leaves its work files, and the video is claimed again on the next run.
+            work_dir = thumbnails_dir / PARTIAL_DIR_NAME / str(video.id)
             shutil.rmtree(work_dir, ignore_errors=True)
             work_dir.mkdir(parents=True)
 
             started = time.monotonic()
             try:
-                result = create(match, render, badge, matches.video_titles(), work_dir, thumbnails_dir, settings,
+                result = create(video, renders_dir, badge, matches.video_titles(), work_dir, thumbnails_dir, settings,
                                 ask_llm)
             except (MetadataFailed, MediaError) as error:
                 if isinstance(error, MediaError):
                     exit_unless_match_fault(error)
                 failure = f"Metadata failed: {error}"
-                matches.mark_failed(match.id, failure)
+                matches.mark_video_failed(video.id, failure)
             else:
                 failure = None
-                matches.add_files(match.id, MatchFolder.THUMBNAILS, [result.thumbnail.name])
-                matches.set_metadata(match.id, result.text.title, result.text.description, result.text.warning)
+                matches.add_video_files(video.id, MatchFolder.THUMBNAILS, [result.thumbnail.name])
+                matches.set_metadata(video.id, result.text.title, result.text.description, result.text.warning)
             finally:
                 shutil.rmtree(work_dir, ignore_errors=True)
 
         if failure:
-            sys.exit(f"Match {match.ballchasing_id} marked as failed. {failure}")
-        print(f"Match:     {match.ballchasing_id}")
+            sys.exit(f"Video {video.label} marked as failed. {failure}")
+        print(f"Video:     {video.label}")
         print(f"POV:       {result.name}")
-        print(f"Moment:    {describe(result.moment)}")
+        print(f"Moment:    {describe(result.shot.moment)}, in match {video.matches.index(result.shot.match) + 1}")
         print(f"Thumbnail: {result.thumbnail}")
         print(f"Title:     {result.text.title}")
         print(f"Description:\n{result.text.description}")

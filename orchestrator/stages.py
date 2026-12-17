@@ -1,9 +1,9 @@
-"""The pipeline's stages: each runs one job, which handles one match per run, until a batch of matches got through it.
+"""The pipeline's stages: each runs one job until a batch of videos got through it. The downloader and the renderer
+handle one match per run, and the other jobs one video.
 
-The orchestrator can't tell a job which match to take: each job takes the oldest match waiting for it. The orchestrator
-reads that match from the DB before the run and again after it, and the change tells it how the run went. A run that
-leaves its match as it was says with its exit code (a JobExit) what kind of failure it hit, which tells the
-orchestrator what to do.
+The orchestrator can't tell a job which one to take: each job takes the first one in line for it. The orchestrator
+reads it from the DB before the run and again after it, and the change tells it how the run went. A run that leaves it
+as it was says with its exit code (a JobExit) what kind of failure it hit, which tells the orchestrator what to do.
 """
 
 import logging
@@ -12,12 +12,14 @@ import time
 from collections.abc import Callable, Collection, Iterable, MutableMapping
 from dataclasses import dataclass, field, replace
 from datetime import timedelta
-from uuid import UUID
+from typing import ClassVar, Protocol
 
 import psycopg
 
 from autohighlights_common.jobs import JobExit, counted
-from autohighlights_common.matches import MatchProgress, MatchRepository, MatchStatus
+from autohighlights_common.matches import MatchProgress, MatchStatus
+from autohighlights_common.repository import MatchRepository
+from autohighlights_common.videos import VideoProgress, VideoQueue, VideoRef
 
 import popups
 from popups import Answer, Ask, Buttons, Tell
@@ -26,20 +28,81 @@ from status import Progress
 from steps import RunStep, RunStopped, Step, StepResult, run_step, start_step, stopped
 
 OpenMatches = Callable[[], MatchRepository]
+# What the jobs have written about what they take.
+ItemProgress = MatchProgress | VideoProgress
 
 
 @dataclass(frozen=True)
-class Queue:
-    """The matches waiting for a job, which takes the oldest first. `next_match` returns the ID of the one it takes
-    next, or None if none waits, and `count` how many wait."""
+class Item:
+    """What a job takes in one run: a match of `video`, or the whole `video`."""
 
-    next_match: Callable[[MatchRepository], int | None]
-    count: Callable[[MatchRepository], int]
+    id: int
+    video: VideoRef
+    # What the log calls it.
+    name: str
+
+
+class Queue(Protocol):
+    """What waits for a job, which takes the first one in line."""
+
+    # What the job takes: "match" or "video".
+    noun: ClassVar[str]
+
+    def count(self, matches: MatchRepository, videos: Collection[int] | None = None) -> int:
+        """How many wait: all of them, or those of `videos`."""
+
+    def next(self, matches: MatchRepository) -> Item | None:
+        """The one the job takes next, or None if none waits."""
+
+    def progress(self, matches: MatchRepository, item_id: int) -> ItemProgress:
+        """What the jobs have written about the one with this ID."""
+
+
+@dataclass(frozen=True)
+class MatchesIn:
+    """The matches in `status`, whose video is neither incomplete nor waiting for the user."""
+
+    noun: ClassVar[str] = "match"
+    status: MatchStatus
+
+    def count(self, matches: MatchRepository, videos: Collection[int] | None = None) -> int:
+        return matches.count_matches(self.status, videos)
+
+    def next(self, matches: MatchRepository) -> Item | None:
+        match = matches.next_match(self.status)
+        if match is None:
+            return None
+        video = matches.video_progress(match.video_id)
+        return Item(match.id, video, f"{match.ballchasing_id} of video {video.label}")
+
+    def progress(self, matches: MatchRepository, item_id: int) -> ItemProgress:
+        return matches.match_progress(item_id)
+
+
+@dataclass(frozen=True)
+class VideosIn:
+    """The videos in `queue`."""
+
+    noun: ClassVar[str] = "video"
+    queue: VideoQueue
+
+    def count(self, matches: MatchRepository, videos: Collection[int] | None = None) -> int:
+        return matches.count_videos(self.queue, videos)
+
+    def next(self, matches: MatchRepository) -> Item | None:
+        video_id = matches.next_video(self.queue)
+        if video_id is None:
+            return None
+        video = matches.video_progress(video_id)
+        return Item(video_id, video, video.label)
+
+    def progress(self, matches: MatchRepository, item_id: int) -> ItemProgress:
+        return matches.video_progress(item_id)
 
 
 @dataclass(frozen=True)
 class Stage:
-    """A job that takes one match per run from its queue. Its step's description says what a run does, as in
+    """A job that takes one match or video per run from its queue. Its step's description says what a run does, as in
     "Rendering", and `done` what it did, as in "Rendered". With `limit_failures`, the stage ends once it failed as many
     matches as the run's settings allow, in a row or in the run, and the run stops once the batch is done: past that,
     something other than the matches is likely at fault, such as the setup, even though the job failed each match.
@@ -52,10 +115,10 @@ class Stage:
 
 
 @dataclass(frozen=True)
-class MatchNote:
-    """A match a job failed or set aside, or finished with a warning, and why."""
+class Note:
+    """A match or video a job failed or set aside, or finished with a warning, and why."""
 
-    ballchasing_id: UUID
+    name: str
     job: str
     reason: str
 
@@ -65,14 +128,14 @@ class StageResult:
     """What a stage did in the run, over all its batches."""
 
     stage: Stage
-    # The IDs of the matches that got through it.
+    # The IDs of the matches or videos that got through it.
     done_ids: list[int] = field(default_factory=list)
-    failed: list[MatchNote] = field(default_factory=list)
-    # Set aside until the user answers: the stage ended at that match.
-    waiting: list[MatchNote] = field(default_factory=list)
+    failed: list[Note] = field(default_factory=list)
+    # The videos set aside until the user answers: the stage ended at that one.
+    waiting: list[Note] = field(default_factory=list)
     # Done, with a problem that didn't stop them, such as a thumbnail YouTube refused.
-    warned: list[MatchNote] = field(default_factory=list)
-    # How many matches it failed since the last one it got through.
+    warned: list[Note] = field(default_factory=list)
+    # How many it failed since the last one that got through it.
     failed_in_a_row: int = 0
 
     @property
@@ -81,7 +144,7 @@ class StageResult:
 
     @property
     def handled(self) -> int:
-        """How many matches got through the stage, done or failed."""
+        """How many got through the stage, done or failed."""
         return self.done + len(self.failed)
 
 
@@ -110,7 +173,7 @@ class Run:
     notices: list[str] = field(default_factory=list)
     # Why YouTube takes no more uploads for now, once it says so. Then the run uploads nothing more.
     uploads_paused: str | None = None
-    # Why the scraper has no more new replays, once it added fewer than asked for. Then the run asks it for no more.
+    # Why the scraper has no more videos, once it found fewer than asked for. Then the run asks it for no new ones.
     no_more_replays: str | None = None
     # Why the run stops once the batch is done, after a stage failed more matches than its failure limit allows.
     halted: str | None = None
@@ -133,25 +196,6 @@ class Run:
         self.notices.append(f"Uploads paused: {self.uploads_paused} The next run uploads the videos left.")
 
 
-def waiting_in(status: MatchStatus, without_title: bool = False) -> Queue:
-    """The queue of a job that claims the oldest match in `status`. See `MatchRepository.claim_next`."""
-
-    def next_match(matches: MatchRepository) -> int | None:
-        match = matches.next_match(status, without_title)
-        return match.id if match else None
-
-    return Queue(next_match, lambda matches: matches.count_waiting(status, without_title))
-
-
-def _next_upload(matches: MatchRepository) -> int | None:
-    upload = matches.next_upload()
-    return upload.match_id if upload else None
-
-
-# The uploader's queue: the edited matches with a title whose video or thumbnail YouTube doesn't have yet.
-UPLOADS = Queue(_next_upload, lambda matches: matches.count_uploads())
-
-
 def with_db[T](open_matches: OpenMatches, query: Callable[[MatchRepository], T]) -> T:
     """Run `query` on a connection of its own. No connection is held while a job runs, which can take many minutes."""
     try:
@@ -159,10 +203,6 @@ def with_db[T](open_matches: OpenMatches, query: Callable[[MatchRepository], T])
             return query(matches)
     except (psycopg.Error, LookupError) as error:
         raise RunStopped(f"DB error: {error}") from error
-
-
-def matches_count(count: int) -> str:
-    return counted(count, "match", "matches")
 
 
 def describe_wait(wait: timedelta) -> str:
@@ -191,8 +231,8 @@ def list_problems(kind: str, problems: Iterable[str], run: Run) -> None:
 
 
 def run_job(step: Step, run: Run) -> StepResult:
-    """Run a job that doesn't take one match, such as the scraper, and run it again after a wait each time it fails
-    with a temporary error. Returns how its last run ended. Raises RunStopped once the retries are used up."""
+    """Run a job that doesn't take one match or video, such as the scraper, and run it again after a wait each time it
+    fails with a temporary error. Returns how its last run ended. Raises RunStopped once the retries are used up."""
     retry = 0
     while (result := start_step(step, run.log, run.execute)).exit_code == JobExit.TEMPORARY:
         retry += 1
@@ -208,33 +248,32 @@ def run_or_stop(step: Step, run: Run) -> StepResult:
     return result
 
 
-def run_stage(stage: Stage, limit: int, result: StageResult, run: Run) -> None:
-    """Run the stage's job, one match at a time, until `limit` more matches got through it, done or failed, or none
-    waits for it. A failed match counts, and the stage goes on with the next one. A failed render attempt doesn't
-    count: the renderer takes the same match again, and fails it on its last attempt. Once the stage failed more
+def run_stage(stage: Stage, batch: Collection[int], result: StageResult, run: Run) -> None:
+    """Run the stage's job, one match or video at a time, until none of the videos whose IDs are in `batch` waits for
+    it. One it failed doesn't wait any more, and the stage goes on with the next one. After a failed render attempt,
+    the match still waits: the renderer takes it again, and fails it on its last attempt. Once the stage failed more
     matches than its failure limit allows, it ends, and `run.halted` says why.
 
-    A run that leaves its match as it was and exits with JobExit.TEMPORARY is tried again after a wait, until the
-    retries are used up. One that exits with JobExit.NEEDS_USER asks the user what to do: try again, or set the match
+    A run that leaves what it took as it was and exits with JobExit.TEMPORARY is tried again after a wait, until the
+    retries are used up. One that exits with JobExit.NEEDS_USER asks the user what to do: try again, or set the video
     aside until they can fix it, which ends the stage. One that exits with JobExit.YOUTUBE_LIMIT pauses uploads for
     the run, which ends the stage. Any other such run raises RunStopped: then the fault is the setup's, not the
-    match's, and the next match would fail too.
+    match's or the video's, and the next one would fail too.
 
     Updates `result` as it goes, so a run that stops still reports what the stage did.
     """
     start, retry = result.handled, 0
-    while (taken := result.handled - start) < limit:
-        waiting = with_db(run.open_matches, lambda matches: _next_with_progress(stage, matches))
-        if waiting is None:
-            break
-        match_id, before = waiting
-        description = f"{stage.step.description} match {taken + 1} of {limit}: {before.ballchasing_id}"
+    noun = stage.queue.noun
+    while taken := with_db(run.open_matches, lambda matches: _take(stage.queue, batch, matches)):
+        item, before, waiting = taken
+        number = result.handled - start + 1
+        description = f"{stage.step.description} {noun} {number} of {number - 1 + waiting}: {item.name}"
         outcome = start_step(replace(stage.step, description=description), run.log, run.execute)
-        after = with_db(run.open_matches, lambda matches: matches.progress(match_id))
+        after = with_db(run.open_matches, lambda matches: stage.queue.progress(matches, item.id))
 
         if after != before:
             retry = 0
-            _count(stage, match_id, before, after, result, run)
+            _count(stage, item, before, after, result, run)
             if halted := _too_many_failures(stage, result, run.settings):
                 run.halted = halted
                 run.log.warning("The %s stage ends here, and the run stops once the batch is done: %s",
@@ -245,72 +284,75 @@ def run_stage(stage: Stage, limit: int, result: StageResult, run: Run) -> None:
             wait_to_retry(retry, stage.step, outcome, run)
         elif outcome.exit_code == JobExit.NEEDS_USER:
             retry = 0
-            if not _user_fixed(stage, match_id, after, outcome, result, run):
+            if not _user_fixed(stage, item, outcome, result, run):
                 break
         elif outcome.exit_code == JobExit.YOUTUBE_LIMIT:
             run.pause_uploads(outcome)
             break
         else:
-            raise RunStopped(f"{stage.step.name} exited with code {outcome.exit_code} and match "
-                             f"{after.ballchasing_id} is still {after.status}{outcome.reason()}")
+            raise RunStopped(f"{stage.step.name} exited with code {outcome.exit_code} and {noun} {item.name} is still "
+                             f"{after.status}{outcome.reason()}")
 
 
-def _user_fixed(stage: Stage, match_id: int, match: MatchProgress, outcome: StepResult, result: StageResult,
-                run: Run) -> bool:
+def _take(queue: Queue, batch: Collection[int], matches: MatchRepository) -> tuple[Item, ItemProgress, int] | None:
+    """What the job takes next, how far it is, and how many of the batch wait for the job, or None once none does. The
+    job may take one of another video, if that video is ahead in line: the stage still gets to those of the batch."""
+    waiting = queue.count(matches, batch)
+    item = queue.next(matches) if waiting else None
+    return item and (item, queue.progress(matches, item.id), waiting)
+
+
+def _user_fixed(stage: Stage, item: Item, outcome: StepResult, result: StageResult, run: Run) -> bool:
     """Ask the user to fix what the job needs for the match. Returns True if they did, to run the job on it again.
-    Sets the match aside until they answer if they choose to go on without it, or don't answer in time. Raises
+    Sets its video aside until they answer if they choose to go on without it, or don't answer in time. Raises
     RunStopped if they choose to stop the run."""
     job, reason = stage.step.name, outcome.last_line or "It printed no reason."
+    what = f"{stage.queue.noun} {item.name}"
     timeout = run.settings.answer_timeout
-    run.log.warning("The %s needs you for match %s. Asking you what to do.", job, match.ballchasing_id)
+    run.log.warning("The %s needs you for %s. Asking you what to do.", job, what)
     answer = run.ask(
-        f"The {job} needs you for match {match.ballchasing_id}:\n\n{reason}\n\n"
+        f"The {job} needs you for {what}:\n\n{reason}\n\n"
         "Fix it, then choose:\n"
         "Try Again: render this match again from the start.\n"
-        "Continue: set this match aside, leave the other renders for the next run, and go on with the run. The next "
-        "run asks you about this match.\n"
+        "Continue: set its video aside, leave the other renders for the next run, and go on with the run. The next "
+        "run asks you about this video.\n"
         "Cancel: stop the run.\n\n"
         f"Without an answer within {describe_wait(timeout)}, it works as Continue.",
         Buttons.CANCEL_TRY_CONTINUE,
         timeout,
     )
     if answer == Answer.TRY_AGAIN:
-        run.log.info("Trying %s again, as you chose.", match.ballchasing_id)
+        run.log.info("Trying %s again, as you chose.", item.name)
         return True
     if answer == Answer.CANCEL:
-        raise RunStopped(f"you chose to stop it when the {job} needed you for match {match.ballchasing_id}: {reason}")
+        raise RunStopped(f"you chose to stop it when the {job} needed you for {what}: {reason}")
 
-    with_db(run.open_matches, lambda matches: matches.wait_for_user(match_id, reason))
-    result.waiting.append(MatchNote(match.ballchasing_id, job, reason))
+    with_db(run.open_matches, lambda matches: matches.wait_for_user(item.video.id, reason))
+    result.waiting.append(Note(f"video {item.video.label}", job, reason))
     why = "you chose" if answer == Answer.CONTINUE else f"nobody answered within {describe_wait(timeout)}"
-    run.log.warning("Waiting for you: %s, as %s. The %s stage ends here: its other matches wait for the next run.",
-                    match.ballchasing_id, why, job)
-    run.notices.append(f"Match {match.ballchasing_id} waits for you: {reason} The next run asks you about it.")
+    run.log.warning("Waiting for you: video %s, as %s. The %s stage ends here: the other matches wait for the next "
+                    "run.", item.video.label, why, job)
+    run.notices.append(f"Video {item.video.label} waits for you: {reason} The next run asks you about it.")
     return False
 
 
-def _next_with_progress(stage: Stage, matches: MatchRepository) -> tuple[int, MatchProgress] | None:
-    match_id = stage.queue.next_match(matches)
-    return None if match_id is None else (match_id, matches.progress(match_id))
-
-
-def _count(stage: Stage, match_id: int, before: MatchProgress, after: MatchProgress, result: StageResult,
-           run: Run) -> None:
-    """Count what the job did to the match, which changed."""
-    if after.status == MatchStatus.FAILED:
-        failed = _add_failed(result, after)
+def _count(stage: Stage, item: Item, before: ItemProgress, after: ItemProgress, result: StageResult, run: Run) -> None:
+    """Count what the job did to the match or video, which changed."""
+    if after.failed:
+        failed = _add_failed(result, item.name, after)
         result.failed_in_a_row += 1
-        run.log.warning("Failed: %s: %s", failed.ballchasing_id, failed.reason)
+        run.log.warning("Failed: %s: %s", failed.name, failed.reason)
     elif after.render_attempts > before.render_attempts:
-        run.log.warning("Trying %s again: its render attempt %d failed.", after.ballchasing_id, after.render_attempts)
+        run.log.warning("Trying %s again: its render attempt %d failed.", item.name, after.render_attempts)
     else:
-        result.done_ids.append(match_id)
+        result.done_ids.append(item.id)
         result.failed_in_a_row = 0
-        run.log.info("%s: %s.", stage.done, after.ballchasing_id)
+        run.log.info("%s: %s.", stage.done, item.name)
         if after.warning and after.warning != before.warning:
-            result.warned.append(MatchNote(after.ballchasing_id, stage.step.name, after.warning))
-            run.log.warning("Warning for %s: %s", after.ballchasing_id, after.warning)
-            run.notices.append(f"Warning for match {after.ballchasing_id}: {after.warning}")
+            what = f"{stage.queue.noun} {item.name}"
+            result.warned.append(Note(what, stage.step.name, after.warning))
+            run.log.warning("Warning for %s: %s", what, after.warning)
+            run.notices.append(f"Warning for {what}: {after.warning}")
 
 
 def _too_many_failures(stage: Stage, result: StageResult, settings: RunSettings) -> str | None:
@@ -327,22 +369,21 @@ def _too_many_failures(stage: Stage, result: StageResult, settings: RunSettings)
             "one's error in the summary.")
 
 
-def _add_failed(result: StageResult, match: MatchProgress) -> MatchNote:
-    failed = MatchNote(match.ballchasing_id, result.stage.step.name, match.error or "No reason was stored.")
+def _add_failed(result: StageResult, name: str, progress: ItemProgress) -> Note:
+    failed = Note(name, result.stage.step.name, progress.error or "No reason was stored.")
     result.failed.append(failed)
     return failed
 
 
 def recount_unprocessed(uploads: StageResult, run: Run) -> None:
     """Move each video the upload stage put on YouTube that YouTube then could not process, which the uploader set to
-    failed, from the stage's matches done to its failed ones. It no longer counts toward the run's videos."""
-    progress = with_db(run.open_matches,
-                       lambda matches: [(match_id, matches.progress(match_id)) for match_id in uploads.done_ids])
-    for match_id, match in progress:
-        if match.status == MatchStatus.FAILED:
-            uploads.done_ids.remove(match_id)
-            failed = _add_failed(uploads, match)
-            run.log.warning("Failed: %s: %s. Another video takes its place.", failed.ballchasing_id, failed.reason)
+    failed, from the stage's videos done to its failed ones. It no longer counts toward the run's videos."""
+    progress = with_db(run.open_matches, lambda matches: [matches.video_progress(each) for each in uploads.done_ids])
+    for video in progress:
+        if video.failed:
+            uploads.done_ids.remove(video.id)
+            failed = _add_failed(uploads, video.label, video)
+            run.log.warning("Failed: %s: %s. Another video takes its place.", failed.name, failed.reason)
 
 
 def check_processing(uploader: Step, run: Run) -> None:
@@ -366,29 +407,31 @@ def check_processing(uploader: Step, run: Run) -> None:
         raise stopped(uploader, result)
 
 
-def failed_matches(run: Run) -> list[str]:
-    """Each match that failed in the run, with the job that failed it and why."""
-    return [f"Failed in the {match.job}: {match.ballchasing_id}: {match.reason}"
-            for result in run.results for match in result.failed]
+def failures(run: Run) -> list[str]:
+    """Each match or video that failed in the run, with the job that failed it and why."""
+    return [f"Failed in the {failed.job}: {failed.name}: {failed.reason}"
+            for result in run.results for failed in result.failed]
 
 
 def log_summary(run: Run) -> None:
-    """Each stage's count of matches done, failed and set aside, then every failed match with its error, every match
-    set aside with why, every warning, and why uploads were paused."""
+    """Each stage's count of matches or videos done, failed and set aside, then every failed one with its error, every
+    video set aside with why, every warning, and why uploads were paused."""
     if not run.results and not run.uploads_paused:
         return
     run.log.info("Summary:")
     for result in run.results:
+        noun = result.stage.queue.noun
+        done = counted(result.done, noun, f"{noun}es" if noun == "match" else None)
         failed = f", {len(result.failed)} failed" if result.failed else ""
-        waiting = f", {len(result.waiting)} waiting for you" if result.waiting else ""
-        run.log.info("  %s: %d%s%s.", result.stage.done, result.done, failed, waiting)
-    for failed in failed_matches(run):
+        waiting = f", {counted(len(result.waiting), 'video')} waiting for you" if result.waiting else ""
+        run.log.info("  %s: %s%s%s.", result.stage.done, done, failed, waiting)
+    for failed in failures(run):
         run.log.info("  %s", failed)
     for result in run.results:
-        for match in result.waiting:
-            run.log.info("  Waiting for you: %s: %s", match.ballchasing_id, match.reason)
+        for note in result.waiting:
+            run.log.info("  Waiting for you: %s: %s", note.name, note.reason)
     for result in run.results:
-        for match in result.warned:
-            run.log.info("  Warning for %s: %s", match.ballchasing_id, match.reason)
+        for note in result.warned:
+            run.log.info("  Warning for %s: %s", note.name, note.reason)
     if run.uploads_paused:
         run.log.info("  Uploads paused: %s", run.uploads_paused)

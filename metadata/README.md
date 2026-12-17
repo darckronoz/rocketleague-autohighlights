@@ -1,18 +1,20 @@
 # Metadata
 
-One-shot job that gives the video of one `edited` match its YouTube thumbnail, title and description. The uploader only takes matches that have them.
+One-shot job that gives one `edited` video its YouTube thumbnail, title and description. The uploader only takes videos that have them.
+
+A video joins several matches of one player, and the best one goes first (see the [editor](../editor/README.md)). The title, the description and the thumbnail come from that first match.
 
 On each run it:
 
 1. Loads the badge, `<folders.assets>/<badge>`, with `badge` from `[metadata]` in `settings.toml`, and trims the transparent margin around it.
-2. Takes the oldest `edited` match that has no `video_title` yet, and locks its row until the run ends. Rows locked by another metadata job are skipped.
-3. Reads the POV log the renderer saved next to the render, `<folders.renders>/<ballchasing_id>.pov.csv`, and picks the thumbnail's moment from it (see [the moment](#the-moment)).
-4. Cuts that frame out of the rendered video, `<folders.renders>/<ballchasing_id>.mp4`. The render has no boost HUD or intro on it. The frame is zoomed `zoom` times on the car and the ball (1.5 in the example), which leaves out the game's scoreboard and boost meter, and scaled to `thumbnail_width` x `thumbnail_height` (1280x720 in the example).
+2. Takes the oldest `edited` video that has no title yet, and locks its row until the run ends. Rows locked by another metadata job are skipped.
+3. Reads the POV log the renderer saved next to the first match's render, `<folders.renders>/<ballchasing_id>.pov.csv`, and picks the thumbnail's moment from it (see [the moment](#the-moment)). If that match has none, it tries the next one.
+4. Cuts that frame out of the match's render, `<folders.renders>/<ballchasing_id>.mp4`, which has no boost HUD or intro on it. The frame is zoomed `zoom` times on the car and the ball (1.5 in the example), which leaves out the game's scoreboard and boost meter, and scaled to `thumbnail_width` x `thumbnail_height` (1280x720 in the example).
 5. Draws the thumbnail with headless Chromium, in the channel's language: the frame, with the badge and the POV player's name in a band across the top. The page is the editor's `overlays/thumbnail.html`, so it has the videos' look (see the editor's [overlays](../editor/README.md#overlays)).
-6. Saves it as `<folders.thumbnails>/<ballchasing_id>.png`. It is drawn in the work folder `<folders.thumbnails>/.partial/<ballchasing_id>/` first, then moved there once complete, and the work folder is deleted.
-7. Records the thumbnail in `match_files`, for the [cleaner](../cleaner/README.md), and writes the title and the description in `video_title` and `video_description` (see [the title and description](#the-title-and-description)), then prints the POV player, the moment, the title, the description and how long it took.
+6. Saves it as `<folders.thumbnails>/<video id>.png`. It is drawn in the work folder `<folders.thumbnails>/.partial/<video id>/` first, then moved there once complete, and the work folder is deleted.
+7. Records the thumbnail in `video_files`, for the [cleaner](../cleaner/README.md), and stores the title and the description (see [the title and description](#the-title-and-description)), then prints the POV player, the moment, the title, the description and how long it took.
 
-If there is no such match, it prints a message and exits without error.
+If there is no such video, it prints a message and exits without error.
 
 ## The moment
 
@@ -23,7 +25,7 @@ The POV player is in the air, the ball is in front of their car, and they are ab
 - The car comes within 220 units of the ball (`contact_distance`) in the next 0.5 s (`hit_window_seconds`): it hits it.
 - Seen through the camera, the car and the ball both show whole in the zoomed frame, below the name's band, and the car covers at most a sliver of the ball (`max_car_over_ball`).
 
-If the player never does that in the air, the same rules without the first one pick a hit on the ground or a wall.
+If the player never does that in the air, the same rules without the first one pick a hit on the ground or a wall. If they never do that either, the job looks in the video's next match.
 
 The zoomed frame is centred across, which leaves out the boost meter. It slides up or down, between the bottom of the scoreboard and the bottom of the frame, to where there is as much room above the car and the ball as below them.
 
@@ -45,16 +47,16 @@ The job projects the car and the ball through the camera to see where they show 
 
 ## The title and description
 
-An LLM writes them, on this PC (see [llm](../llm/README.md)). It writes them in `channel.language`, in one of two tones:
+An LLM writes them, on this PC (see [llm](../llm/README.md)), about the video's first match. It writes them in `channel.language`, in one of two tones:
 
-- **A good match**, when the POV player won: positive, in the style of `title_phrases` in `[metadata]` of `settings.toml`. `title_tag`, such as ` | Rocket League competitivo de alto nivel`, is added when the title stays within YouTube's 100 characters.
-- **A bad match**, when they lost or drew: light teasing about the match, in the style of `bad_title_phrases`, without the tag.
+- **A good match**, when the player won it: positive, in the style of `title_phrases` in `[metadata]` of `settings.toml`. `title_tag`, such as ` | Rocket League competitivo de alto nivel`, is added when the title stays within YouTube's 100 characters.
+- **A bad match**, when they lost or drew it, and so every match of the video: light teasing about the match, in the style of `bad_title_phrases`, without the tag.
 
-Whether they won is `on_winning_team` of `rendered_player`, which the scraper took from ballchasing.
+Whether they won is `on_winning_team` of the player in `pro_players`, which the scraper took from ballchasing.
 
 ### What the LLM is told
 
-The tone, 8 example phrases of that tone chosen at random, the `description` of the settings as an example, and what the POV player did: goals, assists, saves, shots, flip resets, demolitions, whether they had the most or the fewest points, and whether there was overtime. The [downloader](../downloader/README.md) stores those stats in `replay_stats`.
+That the video has several matches, and that it writes about the first, the player's best one. The tone, 8 example phrases of that tone chosen at random, the `description` of the settings as an example, and what the player did in that match: goals, assists, saves, shots, flip resets, demolitions, whether they had the most or the fewest points, and whether there was overtime. The [downloader](../downloader/README.md) stores those stats in `replay_stats`. The description says it is about the first match, as the stats are not those of the whole video.
 
 It is never told the score or who won, so it can't give them away. It is never told a name either: it writes `{name}`, and the job puts the POV player's in-game name there, the one the video's intro shows. So it can't misspell a name, and a name can't give it orders. `<` and `>` are dropped from the name, because YouTube does not allow them.
 
@@ -74,18 +76,18 @@ The checks can't tell a wrong sentence from a right one: a number of one stat gi
 
 ### When it writes nothing usable
 
-If the description or all 5 titles can't be used, the job asks again, up to `retries` times in `[metadata.llm]`. If Ollama gives no answer, it waits 5 s before each retry. After the last one, the title is one of the example phrases of the match's tone, one the player didn't have yet if there is one left, and the description is `description`. The job saves why in the match's `warning`, which the orchestrator shows, and the video goes on as usual. A match downloaded before the stats were stored goes straight there.
+If the description or all 5 titles can't be used, the job asks again, up to `retries` times in `[metadata.llm]`. If Ollama gives no answer, it waits 5 s before each retry. After the last one, the title is one of the example phrases of the match's tone, one the player didn't have yet if there is one left, and the description is `description`. The job saves why in the video's `warning`, which the orchestrator shows, and the video goes on as usual. A match without stats goes straight there.
 
 ## Failures
 
-- **The match has no POV log, or it is broken** (not a UTF-8 CSV file, or a row that is not a POV sample, such as a camera FOV outside 0 to 180): it was rendered before the renderer saved the POV log, or the file is broken. The match is set to `failed`, with the reason in its `error` column, and the job exits with code 1. To give it a thumbnail, set it back to `ready` so it goes through the jobs again: the [cleaner](../cleaner/README.md) deletes the files of a failed match.
-- **The POV player never hits the ball with it in front of their car and in the frame**, the match has no POV player, or their name is too long for any title: the match is set to `failed`, as above. The title is written first, so a name too long for any title leaves no thumbnail behind.
-- **The LLM can't be reached, or writes nothing usable**: the match doesn't fail (see [above](#when-it-writes-nothing-usable)).
-- **ffmpeg or ffprobe cannot read the rendered video**: the match is set to `failed`, with the end of ffmpeg's output in its `error` column.
-- **Anything else**: nothing is written to the DB, so the match stays as it is. The exit code says what kind of error it was (see [common's exit codes](../common/README.md#exit-codes)):
+- **No match of the video has a moment for the thumbnail**: the player never hits the ball with it in front of their car and in the frame, the POV log is missing or broken (not a UTF-8 CSV file, or a row that is not a POV sample, such as a camera FOV outside 0 to 180), or ffmpeg or ffprobe cannot read the render. The video is set to `failed`, with what was wrong with each match in its `error` column, and the job exits with code 1. Its replays stay used: see [how to use them again](../db/README.md#use-a-replay-again).
+- **The first match has no POV player, or their name is too long for any title**: the video is set to `failed`, as above. The title is written before the thumbnail is saved, so a name too long for any title leaves no thumbnail behind.
+- **ffmpeg cannot cut the frame out of the render**: the video is set to `failed`, with the end of ffmpeg's output in its `error` column.
+- **The LLM can't be reached, or writes nothing usable**: the video doesn't fail (see [above](#when-it-writes-nothing-usable)).
+- **Anything else**: nothing is written to the DB, so the video stays as it is. The exit code says what kind of error it was (see [common's exit codes](../common/README.md#exit-codes)):
   - **75** (temporary): headless Chromium fails, or ffmpeg was stopped by a signal, such as when memory runs out. The [orchestrator](../orchestrator/README.md) tries again after a wait.
-  - **78** (setup): the rendered video or the badge is missing, the badge is invalid, the disk fills up while ffmpeg writes, a setting is missing, or a disk or DB error.
-- **The job is killed mid-run**: the DB rolls the claim back. The next run of that match clears its leftover work folder.
+  - **78** (setup): a render or the badge is missing, the badge is invalid, the disk fills up while ffmpeg writes, a setting is missing, or a disk or DB error.
+- **The job is killed mid-run**: the DB rolls the claim back. The next run of that video clears its leftover work folder.
 
 ## Setup
 
@@ -103,7 +105,7 @@ From the `orchestrator` folder on Windows (see [One job](../orchestrator/README.
 
 The image installs ffmpeg, Playwright's headless Chromium (with the fonts it needs for names in other scripts) and the shared [`common`](../common/README.md) package. It takes the editor's `overlays` folder as an extra build context, at the same place relative to the job as in the repo. It mounts `folders.renders` and `folders.assets` read-only.
 
-The [orchestrator](../orchestrator/README.md) runs it once per match of its batch, and passes it its settings and folders. It refuses to run without them.
+The [orchestrator](../orchestrator/README.md) runs it once per video of its batch, and passes it its settings and folders. It refuses to run without them.
 
 ## Check
 

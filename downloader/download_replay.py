@@ -1,4 +1,4 @@
-"""Download the replay file and the players' stats of the oldest ready match, and mark the match as downloaded."""
+"""Download the replay file and the players' stats of the next match of a video, and mark the match as downloaded."""
 
 import sys
 from http import HTTPStatus
@@ -8,7 +8,8 @@ import requests
 
 from autohighlights_common.ballchasing import TIMEOUT_SECONDS, create_session, ping
 from autohighlights_common.jobs import exit_on_error, parse_job_arguments, require_env
-from autohighlights_common.matches import MatchFolder, MatchRepository, MatchStatus
+from autohighlights_common.matches import MatchFolder, MatchStatus
+from autohighlights_common.repository import MatchRepository
 
 from stats import fetch_stats
 
@@ -61,10 +62,10 @@ def main() -> None:
                 if error.response.status_code not in PERMANENT_HTTP_STATUSES:
                     raise
                 failure = f"Download failed: HTTP {error.response.status_code} {error.response.reason}"
-                matches.mark_failed(match.id, failure)
+                matches.mark_match_failed(match, failure)
             else:
                 failure = None
-                matches.add_files(match.id, MatchFolder.REPLAYS, [replay_path.name])
+                matches.add_match_files(match.id, MatchFolder.REPLAYS, [replay_path.name])
                 matches.mark_downloaded(match.id, stats)
 
         if failure:

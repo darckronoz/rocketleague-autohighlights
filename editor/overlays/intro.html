@@ -3,8 +3,9 @@
   Intro drawn over the kickoff: two see-through slabs slam together on a diagonal seam, the players' names come
   out of the seam, a "VS" is stamped on it, then everything collapses into the seam.
 
-  Query (repeat blue/orange once per player, in display order), and the texts (see overlay.js):
-    blue=TempoH&blue=Joyo&orange=Atow&orange=Arsenal&pov=Atow
+  Query (repeat blue/orange once per player, in display order), which match of how many it is, and the texts (see
+  overlay.js):
+    blue=TempoH&blue=Joyo&orange=Atow&orange=Arsenal&pov=Atow&number=1&total=3
 -->
 <html data-seconds="4.5">
 <head>
@@ -121,12 +122,16 @@
   }
 
   /* ---------- Header ---------- */
-  #header { position: absolute; left: 0; right: 0; top: 150px; display: flex; justify-content: center;
+  /* The match's number fills the gap between the game's scoreboard and the header. */
+  #header { position: absolute; left: 0; right: 0; top: 94px; display: flex; flex-direction: column; align-items: center;
             animation: header-out .3s 3.65s ease-in; }
   @keyframes header-out { to { transform: translateY(-24px); opacity: 0; } }
-  #header span { display: block; padding: 8px 28px; background: rgba(var(--ink), .88); font-weight: 600; font-size: 34px;
-                 letter-spacing: 9px; clip-path: polygon(14px 0, 100% 0, calc(100% - 14px) 100%, 0 100%); }
-  #header em { font-style: normal; color: var(--gold); }
+  #number span { display: block; height: 56px; padding: 0 30px; background: var(--gold); color: rgb(var(--ink));
+                 font-style: italic; font-weight: 900; font-size: 46px; line-height: 56px; letter-spacing: 3px;
+                 clip-path: polygon(14px 0, 100% 0, calc(100% - 14px) 100%, 0 100%); }
+  #about span { display: block; padding: 8px 28px; background: rgba(var(--ink), .88); font-weight: 600; font-size: 34px;
+                letter-spacing: 9px; clip-path: polygon(14px 0, 100% 0, calc(100% - 14px) 100%, 0 100%); }
+  #about em { font-style: normal; color: var(--gold); }
 </style>
 </head>
 <body>
@@ -142,7 +147,10 @@
   <div class="burst" style="left: 1063px; top: 170px; --at: .36s; --spark: var(--blue-hi)" data-sparks="12"></div>
   <div class="burst" style="left: 860px; top: 900px; --at: .38s; --spark: var(--orange-hi)" data-sparks="12"></div>
   <div id="vs-out"><div class="flare"></div><div class="plate"><span></span></div></div>
-  <div id="header"><div class="reveal" style="--at: .75s; --block: var(--gold)"><span></span></div></div>
+  <div id="header">
+    <div id="number" class="reveal" style="--at: .6s"><span></span></div>
+    <div id="about" class="reveal" style="--at: .75s; --block: var(--gold)"><span></span></div>
+  </div>
 </div>
 <script src="overlay.js"></script>
 <script>
@@ -210,7 +218,10 @@
   buildTeam("orange", query.get("orange_team"), .46);
   const versus = document.querySelector(".plate span");
   versus.textContent = query.get("versus");
-  const header = document.querySelector("#header span");
+  const number = document.querySelector("#number span");
+  number.textContent = query.get("match_number").replaceAll("{number}", query.get("number"))
+    .replaceAll("{total}", query.get("total"));
+  const header = document.querySelector("#about span");
   header.textContent = query.get("header").replaceAll("{size}", size);
   if (pov) header.insertAdjacentHTML("beforeend", " <em>/</em> ");
   if (pov) header.append(query.get("pov_header").replaceAll("{name}", () => pov.toUpperCase()));
@@ -218,6 +229,7 @@
   whenFontsReady(() => {
     alongSeam("blue");
     alongSeam("orange");
+    fitWidth(number, 1500);
     fitWidth(header, 1500);
     fitWidth(versus, versus.parentElement.clientWidth - 2 * VS_MARGIN);
   });

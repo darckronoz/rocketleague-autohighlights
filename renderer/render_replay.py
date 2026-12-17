@@ -1,4 +1,4 @@
-"""Record the replay of the oldest downloaded match from a pro player's view, and mark the match as rendered.
+"""Record the next downloaded match from the view of the player its video is about, and mark the match as rendered.
 
 Runs with Windows Python: it drives Rocket League (BakkesMod rcon) and OBS, which only listen on the Windows localhost.
 """
@@ -23,7 +23,8 @@ from autohighlights_common.jobs import (
     require_env,
     use_published_db,
 )
-from autohighlights_common.matches import Match, MatchFolder, MatchPlayer, MatchRepository, MatchStatus, ProPlayer
+from autohighlights_common.matches import Match, MatchFolder, MatchPlayer, MatchStatus, ProPlayer
+from autohighlights_common.repository import MatchRepository
 from autohighlights_common.settings import RendererJobSettings, RendererSettings
 
 import game_window
@@ -31,7 +32,7 @@ from bakkesmod import RocketLeague
 from boost import BOOST_SUFFIX, video_boost_csv
 from errors import ReplayFailed, ReplayRejected, SetupError
 from obs import FrameStats, ObsRecorder
-from players import choose_pro, match_players
+from players import match_players, require_player
 from pov import POV_SUFFIX, video_pov_csv
 
 PARTIAL_DIR_NAME = ".partial"
@@ -42,7 +43,7 @@ GAME_FPS_TOLERANCE = 0.95
 
 @dataclass(frozen=True)
 class Render:
-    pro: ProPlayer
+    player: ProPlayer
     players: tuple[MatchPlayer, ...]
     video: Path
     boost: Path
@@ -87,7 +88,7 @@ def record(match: Match, replay_path: Path, renders_dir: Path, rocket_league: Ro
     obs.prepare(partial_dir)
 
     players = rocket_league.load(replay_path)
-    pro, player = choose_pro(match.pro_players, players)
+    player = require_player(match.player, players)
     rocket_league.view(player)
     game_window.focus()
     obs.wait_for_capture()
@@ -125,7 +126,7 @@ def record(match: Match, replay_path: Path, renders_dir: Path, rocket_league: Ro
     partial_boost.replace(boost)
     partial_pov.replace(pov)
     recording.replace(video)
-    return Render(pro, match_players(players, player), video, boost, pov, seconds, frames, game_fps)
+    return Render(match.player, match_players(players, player), video, boost, pov, seconds, frames, game_fps)
 
 
 def obs_recorder(settings: RendererSettings) -> ObsRecorder:
@@ -205,21 +206,21 @@ def main() -> None:
                 result = render(match, replay_path, renders_dir, settings)
             except ReplayRejected as error:
                 failure = f"Render rejected: {error}"
-                matches.mark_failed(match.id, failure)
+                matches.mark_match_failed(match, failure)
             except ReplayFailed as error:
                 attempts = matches.add_render_attempt(match.id)
                 failure = f"Render attempt {attempts} of {settings.max_attempts} failed: {error}"
                 if attempts >= settings.max_attempts:
-                    matches.mark_failed(match.id, f"Render failed after {attempts} attempts: {error}")
+                    matches.mark_match_failed(match, f"Render failed after {attempts} attempts: {error}")
             else:
                 renders = [result.video.name, result.boost.name, result.pov.name]
-                matches.add_files(match.id, MatchFolder.RENDERS, renders)
-                matches.mark_rendered(match.id, result.pro, result.players)
+                matches.add_match_files(match.id, MatchFolder.RENDERS, renders)
+                matches.mark_rendered(match.id, result.players)
 
         if failure:
             sys.exit(f"Match {match.ballchasing_id}: {failure}")
         print(f"Match:    {match.ballchasing_id}")
-        print(f"Pro:      {result.pro.describe()}")
+        print(f"Player:   {result.player.describe()}")
         print(f"Video:    {result.video} ({result.video.stat().st_size:,} bytes)")
         print(f"Boost:    {result.boost}")
         print(f"POV log:  {result.pov}")

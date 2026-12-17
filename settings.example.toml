@@ -68,7 +68,7 @@ video_height = 1440
 fps = 60
 # A match whose render fails this many times becomes failed.
 max_attempts = 3
-# The renderer doesn't start with less free in the renders folder: a video takes about 0.9 GB per minute.
+# The renderer doesn't start with less free in the renders folder: a render takes about 1.2 GB per minute.
 min_free_disk_gb = 20
 # Without any game sound for this long after the replay starts, the renderer stops and asks you to check the volume.
 sound_check_seconds = 15

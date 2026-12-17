@@ -1,29 +1,33 @@
 # Editor
 
-One-shot job that puts a boost HUD, an intro and an outro on the video of one `rendered` match, then marks the match `edited`.
+One-shot job that makes one video out of its 2 to 4 `rendered` matches: it puts a boost HUD and an intro on each match, joins them, and adds the outro at the end. Then it marks the video `edited`.
+
+The matches play from the best to the worst: the ones the player won first, then by their points, then by their goals (`best_first` in [`common`](../common/README.md)).
 
 On each run it:
 
-1. Takes the oldest match with status `rendered` and locks its row until the run ends. Rows locked by another editor are skipped.
-2. Reads `<folders.renders>/<ballchasing_id>.mp4`, the boost timeline the renderer saved next to it as `<ballchasing_id>.boost.csv`, and the replay's players that the renderer stored in `replay_players`.
-3. Draws the two overlays with headless Chromium, one transparent PNG per video frame, in `<folders.edits>/.partial/<ballchasing_id>/`. Their texts are `[editor.texts]` in `settings.toml`, in the channel's language; the ones below are the example's:
-   - **Intro** (4.5 s, over the kickoff). Two see-through slabs, blue and orange, slam together on a diagonal seam. The players' names come out of the seam, with the POV player marked, and a "VS" is stamped on it. A header reads `RANKED 2V2 / POV <PRO>`. Then everything collapses into the seam.
-   - **Outro** (5 s end card). A rank bar climbs DIAMANTE → CAMPEÓN → GRAN CAMPEÓN → SSL and bursts. Then "¡SUSCRÍBETE Y SUBIRÁS A SSL!" lands, and a cursor clicks the SUSCRÍBETE button, which turns into SUSCRITO.
+1. Takes the oldest video whose matches are all `rendered` and locks its row until the run ends. Rows locked by another editor are skipped.
+2. Reads, for each match, `<folders.renders>/<ballchasing_id>.mp4`, the boost timeline the renderer saved next to it as `<ballchasing_id>.boost.csv`, and the replay's players that the renderer stored in `replay_players`. Then it writes each match as one part of the video, in `<folders.edits>/.partial/<video id>/`, as steps 3 to 5 say.
+3. Draws the overlays with headless Chromium, one transparent PNG per video frame, in the same work folder. Their texts are `[editor.texts]` in `settings.toml`, in the channel's language; the ones below are the example's:
+   - **Intro** (4.5 s, over each match's kickoff). Two see-through slabs, blue and orange, slam together on a diagonal seam. The players' names come out of the seam, with the POV player marked, and a "VS" is stamped on it. A header reads `RANKED 2V2 / POV <PRO>`, under a plate with the match's number in the video, `PARTIDA 1`. Then everything collapses into the seam.
+   - **Outro** (5 s end card, after the last match only). A rank bar climbs DIAMANTE → CAMPEÓN → GRAN CAMPEÓN → SSL and bursts. Then "¡SUSCRÍBETE Y SUBIRÁS A SSL!" lands, and a cursor clicks the SUSCRÍBETE button, which turns into SUSCRITO.
 4. Draws the **boost HUD** with headless Chromium, in pieces kept in memory: its plates once, then each player's row at every boost value. The HUD has one dark see-through plate per team on each side of the game's scoreboard, blue on the left and orange on the right. Each row shows a player's name, their boost from 0 to 100 and a thin bar in the team's colours. The POV player's name and boost are gold. While a player is demolished, their row dims and reads DEMO.
-5. Writes the edited video with ffmpeg in one pass:
-   - The HUD is drawn over the gameplay. For each video frame, the editor pastes the rows whose boost changed into the HUD and streams it to ffmpeg, so its frames are never stored. It fades in as the intro collapses, and fades out as the end card starts.
+5. Writes the part with ffmpeg in one pass:
+   - The HUD is drawn over the gameplay. For each video frame, the editor pastes the rows whose boost changed into the HUD and streams it to ffmpeg, so its frames are never stored. It fades in as the intro collapses, and on the last match it fades out as the end card starts.
    - The intro is drawn over the first 4.5 s, with the game sound.
-   - The last frame is held for 5 s, dimmed, with the outro drawn over it. The game sound fades out over the last 0.5 s of gameplay, so the end card is silent.
-   - Video: H.264 (libx264) at the render's size and frame rate, with the `crf` and `preset` of `[editor]` in `settings.toml`. With the example's CRF 20 and preset medium, at 2560x1440 60 fps, that is 50 to 80 Mbps depending on the arena, about 0.4 to 0.6 GB per minute. Audio: AAC at `audio_bitrate_kbps`.
+   - The game sound fades out over the last 0.5 s of the match.
+   - On the last match, the last frame is held for 5 s, dimmed and silent, with the outro drawn over it.
+   - Video: H.264 (libx264) at the render's size and frame rate, with the `crf` and `preset` of `[editor]` in `settings.toml`. With the example's CRF 20 and preset medium, at 2560x1440 60 fps, that is 45 to 115 Mbps depending on the arena, about 0.35 to 0.85 GB per minute. The sound stays uncompressed in the parts.
    - The fades last `hud_fade_seconds` and `audio_fade_seconds`.
-6. Saves it as `<folders.edits>/<ballchasing_id>.mp4`. It is written in the work folder first and moved there once complete. Then it deletes the work folder.
-7. Records the edited video in `match_files`, for the [cleaner](../cleaner/README.md), and sets the match to `edited`, then prints the POV, the length before and after, and how long it took.
+6. Joins the parts with ffmpeg. The video is copied as it is, so joining takes seconds and loses no quality. The sound is encoded once for the whole video, as AAC at `audio_bitrate_kbps`, so it has no click or drift where two matches meet.
+7. Saves the video as `<folders.edits>/<video id>.mp4`. It is written in the work folder first and moved there once complete. Then it deletes the work folder.
+8. Records the edited video in `video_files`, for the [cleaner](../cleaner/README.md), and sets the video to `edited`. Then it prints its matches in order, its length and how long it took.
 
-The rendered video and its boost timeline stay in `folders.renders`.
+The rendered videos and their boost timelines stay in `folders.renders`.
 
-If there is no `rendered` match, it prints a message and exits without error.
+If no video has all its matches rendered, it prints a message and exits without error.
 
-On a 24-thread PC the overlays take about 1.5 minutes to draw, the HUD's pieces a few seconds, and encoding takes about as long as the video: a 4-minute render took 5.7 minutes in all.
+On a 24-thread PC each match's overlays take 1 to 1.5 minutes to draw, the HUD's pieces a few seconds, and encoding takes a bit longer than the match: a 10-minute video of 2 matches took 16 minutes in all. While it works, it needs about 1.1 GB per minute of video, for the parts and the video joined from them.
 
 ### Boost timeline
 
@@ -34,13 +38,12 @@ The renderer saves every player's boost, about 240 times a second, in `<ballchas
 
 ## Failures
 
-- **The match has no `replay_players`**: it was rendered before the renderer stored them. The match is set to `failed`, and the job exits with code 1. To edit it, set it back to `ready` so it is downloaded and rendered again: the [cleaner](../cleaner/README.md) deletes the files of a failed match.
-- **The boost timeline is missing, is not a UTF-8 CSV file, or is not for the match's players**: it was rendered before the renderer saved boost, or the file is broken. The match is set to `failed`, as above.
-- **ffmpeg or ffprobe cannot read or write the video**: the match is set to `failed`, with the end of ffmpeg's output in its `error` column, and the job exits with code 1. That match is not tried again.
-- **Anything else**: nothing is written to the DB, so the match stays `rendered`. The exit code says what kind of error it was (see [common's exit codes](../common/README.md#exit-codes)):
+- **A match has no `replay_players`**, or **its boost timeline is missing, is not a UTF-8 CSV file, or is not for its players**, or **ffmpeg or ffprobe cannot read its render or write its part**: that match is set to `failed`, with the reason in its `error` column, and the job exits with code 1. Its video becomes `incomplete`, and the scraper finds it [another match](../scraper/README.md#a-video-that-lost-a-match). The matches that were fine are not rendered again.
+- **ffmpeg can't join the parts**: no match is at fault, so the video is set to `failed`, with the end of ffmpeg's output in its `error` column, and the job exits with code 1.
+- **Anything else**: nothing is written to the DB, so the video waits for the next run. The exit code says what kind of error it was (see [common's exit codes](../common/README.md#exit-codes)):
   - **75** (temporary): headless Chromium fails, or ffmpeg was stopped by a signal, such as when memory runs out. The [orchestrator](../orchestrator/README.md) tries again after a wait.
-  - **78** (setup): the rendered video is missing; there is less free space than the rendered video takes; the disk fills up while ffmpeg writes; a missing setting; a disk or DB error.
-- **The job is killed mid-edit**: the DB rolls the claim back, so the match stays `rendered`. The next run of that match clears its leftover work folder.
+  - **78** (setup): a rendered video is missing; the renders don't all have the same size and frame rate, because OBS's settings changed between them, so they can't be joined; there is less free space than the renders take; the disk fills up while ffmpeg writes; a missing setting; a disk or DB error.
+- **The job is killed mid-edit**: the DB rolls the claim back, so the video waits for the next run, which clears its leftover work folder and starts it over.
 
 ## Setup
 
@@ -57,7 +60,7 @@ From the `orchestrator` folder on Windows (see [One job](../orchestrator/README.
 
 The image installs ffmpeg, Playwright's headless Chromium (with the fonts it needs for names in other scripts) and the shared [`common`](../common/README.md) package.
 
-The [orchestrator](../orchestrator/README.md) runs it once per match of its batch, and passes it its settings and folders. It refuses to run without them.
+The [orchestrator](../orchestrator/README.md) runs it once per video of its batch, and passes it its settings and folders. It refuses to run without them.
 
 ## Check
 
@@ -84,7 +87,7 @@ The pages are in `overlays/`: `intro.html`, `outro.html`, `hud.html`, and the sh
 To preview a page, open it in a browser, with the example's texts below. The animation plays once; reload to play it again. The HUD takes an optional `pov`, and an optional `boost` per row, blue rows first.
 
 ```
-overlays/intro.html?blue=SirRex&blue=Ice&orange=Drzbble&orange=MKT_SENJU&pov=SirRex&lang=es&blue_team=AZUL&orange_team=NARANJA&header=RANKED+{size}V{size}&pov_header=POV+{name}&pov_tag=POV&versus=VS
+overlays/intro.html?blue=SirRex&blue=Ice&orange=Drzbble&orange=MKT_SENJU&pov=SirRex&number=1&total=3&lang=es&match_number=PARTIDA+{number}&blue_team=AZUL&orange_team=NARANJA&header=RANKED+{size}V{size}&pov_header=POV+{name}&pov_tag=POV&versus=VS
 overlays/outro.html?lang=es&ranks=DIAMANTE&ranks=CAMPEÓN&ranks=GRAN+CAMPEÓN&ranks=SSL&subscribe_title=¡SUSCRÍBETE&promise=Y+SUBIRÁS+A+{rank}!&subscribe_button=SUSCRÍBETE&subscribed_button=SUSCRITO
 overlays/hud.html?blue=SirRex&blue=Ice&orange=Drzbble&orange=MKT_SENJU&pov=SirRex&boost=78&boost=21&boost=-1&boost=100&lang=es&demolished=DEMO
 overlays/thumbnail.html?frame=<frame.png>&badge=../../data/assets/ssl.png&name=SirRex&lang=es
@@ -92,7 +95,7 @@ overlays/thumbnail.html?frame=<frame.png>&badge=../../data/assets/ssl.png&name=S
 
 ## Tests
 
-The tests run ffmpeg on short generated videos, draw the pages with Playwright's Chromium and build HUD frames from made-up pieces, so they need `ffmpeg` and `ffprobe` on the PATH. From the `editor` folder:
+The tests run ffmpeg on short generated videos, draw the pages with Playwright's Chromium, build HUD frames from made-up pieces and join parts, so they need `ffmpeg` and `ffprobe` on the PATH. From the `editor` folder:
 
 ```bash
 python -m venv .venv

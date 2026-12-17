@@ -1,6 +1,6 @@
 # Orchestrator
 
-Runs the whole pipeline, so you start one command instead of each job. It first makes sure everything is ready, software and settings. You say how many videos you want on YouTube, and the run works in batches until they are there: each batch finishes the matches in progress, scrapes new replays to fill up, takes them through every job, from download to upload, and cleans the files of the uploaded and failed matches.
+Runs the whole pipeline, so you start one command instead of each job. It first makes sure everything is ready, software and settings. You say how many videos you want on YouTube, and the run works in batches until they are there: each batch takes the videos in progress, finds the replays of new ones to fill up, takes them through every job, from download to upload, and cleans the files that are no longer needed. Each video joins 2 to 4 matches of one pro player, 10 to 15 minutes in all (see the [scraper](../scraper/README.md), which chooses them).
 
 It runs on **Windows**, with Windows Python, because it also starts the [renderer](../renderer/README.md), which drives Rocket League and OBS on the same PC. It starts the Docker jobs with `docker compose`, from each job's folder.
 
@@ -16,24 +16,24 @@ On each run it:
 4. Makes sure no other orchestrator run is in progress. If one is, it logs it and exits without running any job.
 5. Starts the [LLM](../llm/README.md) that writes the titles and descriptions, and downloads its model if it isn't there yet. If it can't, the run goes on without it. Then makes sure each job is ready: it runs each job's own check of its settings and of what it uses, such as ballchasing, YouTube, Rocket League and OBS. If anything is not ready, the run doesn't start. See [Ready to run](#ready-to-run).
 6. Cleans up what earlier runs left, with the same two steps it runs after each batch (11 and 12): the uploader marks `uploaded` the earlier videos YouTube has finished processing, then the cleaner deletes their files. So the last batch's files are gone before the new batch is rendered.
-7. If earlier runs set matches aside until you fix what their render needs, asks you whether to put them back in line. See [When it needs you](#when-it-needs-you).
-8. Works out the next batch: as many matches as the videos still to make, up to `run.batch_size`. It logs `Batch <n>: <made> of <N> videos on YouTube so far.` The matches in progress fill the batch first (see [How many videos](#how-many-videos)).
-9. If the matches in progress don't fill the batch, runs the [scraper](../scraper/README.md) and asks it for the rest. The scraper registers them as `ready`. If it registers fewer, ballchasing has no more new replays for now: the run asks it for no more, and finishes the matches it has. Once no match waits for any stage, the run ends with `Nothing waits for any stage.`
-10. Takes the batch through the stages. Each stage runs its job once per match, one match at a time, and moves to the next stage once it got through what the batch needs from it, or no match waits for it:
+7. If earlier runs set videos aside until you fix what a render needs, asks you whether to put them back in line. See [When it needs you](#when-it-needs-you).
+8. Works out the next batch: as many videos as are still to make, up to `run.batch_size`. It logs `Batch <n>: <made> of <N> videos on YouTube so far.` The videos in progress fill the batch first (see [How many videos](#how-many-videos)).
+9. If the videos in progress don't fill the batch, runs the [scraper](../scraper/README.md) and asks it for the rest. It first finds another match for each video that lost one, then the replays of new videos, whose matches become `ready`. If it finds fewer, no player has enough replays for another video for now: the run asks it for no more, except to repair a video that loses a match later, and finishes the videos it has. Once there is no video to work on, the run ends with `Nothing waits for any stage.`
+10. Takes the batch through the stages. The first two run their job once per match, and the others once per video. A stage ends once no video of the batch waits for it:
 
-   | Stage | Job | Takes the oldest match that is |
+   | Stage | Job | Takes the next |
    |---|---|---|
-   | Download | [downloader](../downloader/README.md) | `ready` |
-   | Render | [renderer](../renderer/README.md) | `downloaded` |
-   | Edit | [editor](../editor/README.md) | `rendered` |
-   | Thumbnail and title | [metadata](../metadata/README.md) | `edited`, without a title |
-   | Upload | [uploader](../uploader/README.md) | `edited`, with a title, not uploaded yet |
+   | Download | [downloader](../downloader/README.md) | `ready` match |
+   | Render | [renderer](../renderer/README.md) | `downloaded` match |
+   | Edit | [editor](../editor/README.md) | video whose matches are all `rendered` |
+   | Thumbnail and title | [metadata](../metadata/README.md) | `edited` video without a title |
+   | Upload | [uploader](../uploader/README.md) | `edited` video with a title, not uploaded yet |
 
    Each upload goes public at the next free slot in `uploader.slots` (see the uploader's README). Once YouTube takes no more uploads, the upload stage is skipped for the rest of the run.
 11. Runs the uploader once more if videos wait on YouTube's processing and none waits to be uploaded, so it has nothing to upload. It marks `uploaded` the videos YouTube has finished processing. This step is skipped while uploads are paused. A video of this run that YouTube could not process stops counting toward the videos, so a later batch makes another.
-12. Runs the [cleaner](../cleaner/README.md), which deletes the files of every `uploaded` match, and of every `failed` match. A failed match keeps its status and its error.
-13. Goes back to step 8 until the videos asked for are on YouTube. It starts no more batches once a batch set a match aside for you or paused uploads, and it stops if the renderer failed too many matches (see [How it follows the jobs](#how-it-follows-the-jobs)). Then it logs `Videos on YouTube: <made> of <N>.`
-14. Logs a summary: how many matches each stage got through in the whole run, each match that failed with its error, each match set aside for you with why, each warning, and why uploads were paused.
+12. Runs the [cleaner](../cleaner/README.md), which deletes the files of every `uploaded` and every `failed` video, and of the matches that no video uses. What failed keeps its status and its error.
+13. Goes back to step 8 until the videos asked for are on YouTube. It starts no more batches once a batch set a video aside for you or paused uploads, and it stops if the renderer failed too many matches (see [How it follows the jobs](#how-it-follows-the-jobs)). Then it logs `Videos on YouTube: <made> of <N>.`
+14. Logs a summary: how many matches or videos each stage got through in the whole run, each one that failed with its error, each video set aside for you with why, each warning, and why uploads were paused.
 15. If something needs you, shows it in a pop-up. See [When it needs you](#when-it-needs-you).
 
 Each Docker job rebuilds its image before it runs, so it runs the current code.
@@ -48,7 +48,7 @@ A run only starts once everything it needs is ready, so it doesn't find a proble
 - Docker: it is running.
 - the DB: it starts, and its migrations apply.
 - the LLM: Ollama starts, and has the model of `metadata.llm.model`. This is the only one a run goes on without: it logs a `Warning:`, which the pop-up at the end shows too, and the titles and descriptions come from the phrases in `settings.toml` (see [metadata](../metadata/README.md#when-it-writes-nothing-usable)). `--check` lists it as not ready, so you can fix it first.
-- each job: the run starts it with `--check`, in the order of the pipeline. The job reads the settings the run passes it, connects to the DB and reaches what it uses, as it does before it takes a match, then exits without taking one:
+- each job: the run starts it with `--check`, in the order of the pipeline. The job reads the settings the run passes it, connects to the DB and reaches what it uses, as it does before it takes any work, then exits without taking any:
 
   | Job | It also makes sure that |
   |---|---|
@@ -77,20 +77,21 @@ It goes through the same steps as a run, up to the jobs' checks: it also starts 
 
 `--videos N` on the command line sets how many videos the run puts on YouTube. Without it, the run takes `run.video_count` from `settings.toml`. A video counts once YouTube has it with its thumbnail: the run doesn't wait for YouTube's processing.
 
-The matches in progress count toward them, and the run finishes them first, whatever stage they are in. In progress means waiting for a stage: `ready`, `downloaded`, `rendered`, or `edited` without its video and thumbnail on YouTube yet. These don't count:
+The videos in progress count toward them, and the run takes them first, the closest to YouTube before the others. In progress means `assembling`, with its matches waiting for a download, a render or the edit, or `edited` without its video and thumbnail on YouTube yet. These don't count:
 
-- a match set aside for you (`waiting_for_user`), until you put it back in line
-- a `failed` match
+- a video set aside for you (`waiting_for_user`), until you put it back in line
+- a video that lost a match (`incomplete`), until the scraper finds it another one
+- a `failed` video
 - a video YouTube has, while it processes it, or once it's `uploaded` or `cleaned`
 
-For example, with `--videos 10`, `batch_size = 5` and 3 matches in progress, the first batch finishes those 3 and scrapes 2 new replays, and the second batch scrapes 5.
+For example, with `--videos 5`, `batch_size = 2` and 1 video in progress, the first batch finishes that one and asks the scraper for 1 more. The second batch makes 2, and the third the last one.
 
-Each stage takes only what the batch still needs from it: the matches already past it count. So when more matches are in progress than the run needs, for example 8 with `--videos 5`, it finishes the 5 closest to YouTube, scrapes nothing, and leaves the others as they are for the next run.
+When more videos are in progress than the run needs, for example 4 with `--videos 2`, it finishes the 2 closest to YouTube, asks the scraper for none, and leaves the others for the next run. A job takes the matches of the oldest video first, so some matches of those others can still be downloaded or rendered on the way.
 
-A match that fails doesn't count, and a later batch makes another video in its place. A run can still end with fewer videos than asked for:
+A video that fails or loses a match doesn't count, and a later batch makes up for it. The rest of a video that lost a match isn't downloaded or rendered until the scraper has repaired it. A run can still end with fewer videos than asked for:
 
-- the scraper has no more new replays: ballchasing has none in its window that is not already tracked
-- a batch set a match aside for you: the run cleans up after that batch and ends, since the next render would likely need you too
+- the scraper finds no more videos: no player has enough unused replays of the season
+- a batch set a video aside for you: the run cleans up after that batch and ends, since the next render would likely need you too
 - YouTube took no more uploads: the run cleans up after that batch and ends, since nothing more could be uploaded or cleaned
 - the renderer failed too many matches: the run stops (see [How it follows the jobs](#how-it-follows-the-jobs))
 
@@ -98,27 +99,27 @@ The pop-up at the end then says how many videos it put on YouTube, and why not m
 
 ### How it follows the jobs
 
-A job takes the oldest match waiting for it, and the orchestrator can't choose another. Before each run of a job, the orchestrator reads from the DB which match the job will take. After the run it reads that match again:
+A job takes the first match or video in line for it, and the orchestrator can't choose another. Before each run of a job, the orchestrator reads from the DB which one the job will take. After the run it reads it again:
 
-- **The match moved on**: it is `downloaded`, `rendered` or `edited`, it got its title, or its video and thumbnail are on YouTube. It counts toward the batch.
-- **The job set it to `failed`**: the match itself is at fault, such as a replay gone from ballchasing or no hit for a thumbnail. It counts toward the batch, and the stage goes on with the next match. A later batch makes up for it.
-- **The renderer counted a failed attempt**: the renderer takes the same match again, and sets it to `failed` on its last attempt, `renderer.max_attempts`. A retry doesn't count toward the batch.
+- **It moved on**: the match is `downloaded` or `rendered`, or the video is `edited`, got its title, or is on YouTube with its thumbnail. The stage goes on with the next one.
+- **The job set it to `failed`**, or the video lost a match in the editor: the match or the video itself is at fault, such as a replay gone from ballchasing or a title YouTube refuses. The stage goes on with the next one. A video that lost a match waits for the scraper to repair it, and a later batch makes up for it.
+- **The renderer counted a failed attempt**: the renderer takes the same match again, and sets it to `failed` on its last attempt, `renderer.max_attempts`. The stage's count doesn't include a retry.
 - **Nothing changed**: the job's [exit code](../common/README.md#exit-codes) says why, and the last line it printed says what went wrong:
 
   | Exit code | What it means | What the orchestrator does |
   |---|---|---|
-  | 75, temporary | The network, a timeout, ballchasing or YouTube down, headless Chromium or ffmpeg that crashed | Runs the job again after each wait of `run.retry_waits_seconds` (30 s, 1 min and 2 min in the example). It takes the same match. If the last try fails too, the run stops. |
+  | 75, temporary | The network, a timeout, ballchasing or YouTube down, headless Chromium or ffmpeg that crashed | Runs the job again after each wait of `run.retry_waits_seconds` (30 s, 1 min and 2 min in the example). It takes the same match or video. If the last try fails too, the run stops. |
   | 79, needs you | The renderer lost the game's focus, or Rocket League, BakkesMod or OBS is not ready | Asks you what to do. See [When it needs you](#when-it-needs-you). |
   | 76, YouTube limit | YouTube's daily quota is used up, or the channel reached its upload or thumbnail limit | Pauses uploads for the rest of the run. The videos stay `edited`, and the next run uploads them. The batch's other stages and the cleaner still run, then the run starts no more batches. |
-  | Any other: 78 (setup), 1 (unexpected) | A setting, a token, the sign-in, a missing file, a full disk, a bug | Stops the run: the setup is at fault, not the match, and the next match would fail the same way. |
+  | Any other: 78 (setup), 1 (unexpected) | A setting, a token, the sign-in, a missing file, a full disk, a bug | Stops the run: the setup is at fault, not the match or the video, and the next one would fail the same way. |
 
-The scraper, the cleaner and the uploader's check of YouTube's processing don't take one match, but follow the same rule: a temporary failure is tried again after the same waits, and any other failure stops the run.
+The scraper, the cleaner and the uploader's check of YouTube's processing don't take one match or video, but follow the same rule: a temporary failure is tried again after the same waits, and any other failure stops the run.
 
-Each stage starts with the oldest match waiting for it, so matches left behind by a run that stopped go first.
+Each stage starts with the oldest video, so what a run that stopped left behind goes first.
 
 **Too many render failures.** A setup problem can look like a bad match to the renderer, and then it would fail match after match. So once the renderer has failed `run.render_failures_in_a_row` matches in a row, or `run.render_failures_in_run` in the run (2 and 3 in the example), the render stage ends there. A failed render attempt that the renderer tries again doesn't count, and neither does a failure in another job. A match rendered in between starts the count in a row over, across batches too. The matches already rendered still go through the other stages, and the clean-up runs, then the run stops with exit code 1. The pop-up says why, and the summary lists each failed match with its error.
 
-`--job` refuses to run a job while a run is in progress: the job could take the match the run expects, and the run would stop.
+`--job` refuses to run a job while a run is in progress: the job could take what the run expects, and the run would stop.
 
 ### When it needs you
 
@@ -127,17 +128,17 @@ The orchestrator reaches you with Windows pop-ups. A question waits `run.answer_
 **The renderer needs you.** Rocket League lost focus, or the game, BakkesMod or OBS is closed, crashed or not ready. A pop-up, in front of every window, names the match and the problem. Fix it, then choose:
 
 - **Try Again**: the renderer renders the match again from the start. It asks again each time the problem comes back.
-- **Continue**, or no answer in time: the match is set aside with the status `waiting_for_user`, and its `error` says why. The render stage ends there, and the other `downloaded` matches wait for the next run. The rest of the batch goes on, for the matches already rendered, then the clean-up, and the run starts no more batches.
+- **Continue**, or no answer in time: the match's whole video is set aside with the status `waiting_for_user`, and its `error` says why. The render stage ends there, and the other `downloaded` matches wait for the next run. The rest of the batch goes on, for the videos whose matches are all rendered, then the clean-up, and the run starts no more batches.
 - **Cancel**: the run stops.
 
-**Matches waiting for you.** At the start of the next run, after the clean-up, one pop-up lists the matches set aside. **Yes** puts them back in line, in the status they were set aside in, ahead of newer matches. **No**, or no answer in time, leaves them waiting, and the next run asks again. A waiting match keeps its files: the cleaner doesn't touch it.
+**Videos waiting for you.** At the start of the next run, after the clean-up, one pop-up lists the videos set aside. **Yes** puts them back in line, ahead of newer videos, and their matches go on from where they were. **No**, or no answer in time, leaves them waiting, and the next run asks again. A waiting video keeps its files: the cleaner doesn't touch them.
 
 **At the end of the run**, if something needs you, one pop-up lists it, with the path of the log:
 
 - why the run stopped, such as the renderer failing too many matches
 - the run put fewer videos on YouTube than you asked for, and why
 - uploads were paused, and why
-- matches set aside for you
+- videos set aside for you
 - warnings, such as a video that went public with a thumbnail YouTube picked, because YouTube refused the one the metadata job made, or a title that came from `settings.toml`, because the LLM gave nothing usable
 
 This pop-up doesn't hold the run, and it is not in front of other windows, so it never takes the focus from Rocket League. It stays until you close it. Ctrl+C shows no pop-up.
@@ -146,59 +147,64 @@ The pop-ups show on the desktop the orchestrator runs on. If you start it from W
 
 ### Files on disk
 
-The uploader marks a match `uploaded` only once YouTube has processed its video, which takes a few minutes after the upload. The run doesn't wait for that, so a batch's videos are usually still processing at the clean-up right after it, and get cleaned after the next batch, or at the start of the next run. So up to two batches' files are on disk during a run, and about one between runs: about 1.3 to 1.5 GB per minute of replay, for the render and the edited video. `run.batch_size` sets how much that is, whatever the number of videos. The renderer needs `renderer.min_free_disk_gb` free to start.
+The uploader marks a video `uploaded` only once YouTube has processed it, which takes a few minutes after the upload. The run doesn't wait for that, so a batch's videos are usually still processing at the clean-up right after it, and get cleaned after the next batch, or at the start of the next run. So up to two batches' files are on disk during a run, and about one between runs. A minute of video takes about 1.8 GB on average, for the render and the edited video, and up to 2.8 GB in some arenas. So a video takes 18 to 28 GB, and two batches of 2 videos take about 90 GB. `run.batch_size` sets how much that is, whatever the number of videos. The files of a video that lost a match also stay until it is repaired or let go. The renderer needs `renderer.min_free_disk_gb` free to start.
 
 ## Logs
 
-Everything a run prints, its own lines and each job's output, goes to the console and is appended to `<folders.logs>/orchestrator-<YYYY-MM-DD>.log`, the file of the day the run started. Each line starts with the time, and each job's lines with the job's name. In this run of `--videos 8`, one match was downloaded and one rendered before it started, and a render failed in the first batch:
+Everything a run prints, its own lines and each job's output, goes to the console and is appended to `<folders.logs>/orchestrator-<YYYY-MM-DD>.log`, the file of the day the run started. Each line starts with the time, and each job's lines with the job's name. In this run of `--videos 2`, a match failed in the first batch, so the second one finds another match for its video:
 
 ```
-2026-12-08 09:00:00 Run started.
-2026-12-08 09:00:00 Checking that Docker is running.
-2026-12-08 09:00:00 [docker] 29.5.3
-2026-12-08 09:00:00 Starting the DB.
-2026-12-08 09:00:01 [db]  Container autohighlights-db-db-1 Healthy
-2026-12-08 09:00:01 Applying the DB migrations.
-2026-12-08 09:00:02 Checking the scraper.
+2026-12-17 09:00:00 Run started.
+2026-12-17 09:00:00 Checking that Docker is running.
+2026-12-17 09:00:00 [docker] 29.5.3
+2026-12-17 09:00:00 Starting the DB.
+2026-12-17 09:00:01 [db]  Container autohighlights-db-db-1 Healthy
+2026-12-17 09:00:01 Applying the DB migrations.
+2026-12-17 09:00:02 Checking the scraper.
 ...
-2026-12-08 09:00:04 [scraper] Ready:    the DB and ballchasing accept the settings.
+2026-12-17 09:00:04 [scraper] Ready:    the DB and ballchasing accept the settings.
 ...
-2026-12-08 09:00:16 [cleaner] Ready:    the DB accepts the settings, and the four data folders are there.
-2026-12-08 09:00:16 Everything is ready to run.
-2026-12-08 09:00:16 Putting 8 videos on YouTube, in batches of up to 5.
-2026-12-08 09:00:17 Checking which uploaded videos YouTube finished processing.
-2026-12-08 09:00:23 [uploader] Uploaded: 6f0e2d4a-8b1c-4e7f-a3d5-9c2b7e1f4a60 (https://youtu.be/Xk3pQ9vR2aT): YouTube finished processing it.
+2026-12-17 09:00:16 Everything is ready to run.
+2026-12-17 09:00:16 Putting 2 videos on YouTube, in batches of up to 2.
+2026-12-17 09:00:17 Checking which uploaded videos YouTube finished processing.
+2026-12-17 09:00:23 [uploader] Uploaded: 11 (Potato) (https://youtu.be/Xk3pQ9vR2aT): YouTube finished processing it.
 ...
-2026-12-08 09:00:24 Cleaning the files of the uploaded and failed matches.
+2026-12-17 09:00:24 Cleaning the files that are no longer needed.
 ...
-2026-12-08 09:00:28 [cleaner] Cleaned:  5 uploaded matches, 31.20 GB freed
-2026-12-08 09:00:28 Batch 1: 0 of 8 videos on YouTube so far.
-2026-12-08 09:00:28 Scraping 3 new replays.
-2026-12-08 09:00:37 [scraper] Registered: 3 new replays.
-2026-12-08 09:00:37 Downloading match 1 of 3: 31a25a88-5ff3-40dd-bb59-504764eed4e3.
-2026-12-08 09:00:41 [downloader] Match:    31a25a88-5ff3-40dd-bb59-504764eed4e3
-2026-12-08 09:00:41 Downloaded: 31a25a88-5ff3-40dd-bb59-504764eed4e3.
+2026-12-17 09:00:28 [cleaner] Cleaned:  1 uploaded video. 22.40 GB freed
+2026-12-17 09:00:28 Batch 1: 0 of 2 videos on YouTube so far.
+2026-12-17 09:00:28 Finding the replays of 2 videos.
+2026-12-17 09:00:35 [scraper] Video:    12 (tom): 2 matches, 10:17
 ...
-2026-12-08 09:01:27 Rendering match 1 of 4: 0b7d3f61-2c9e-4a85-b4f0-7e1d6a2c9b38.
+2026-12-17 09:00:35 [scraper] Video:    13 (tallie): 2 matches, 12:40
 ...
-2026-12-08 11:20:30 Checking which uploaded videos YouTube finished processing.
-2026-12-08 11:20:36 [uploader] Waiting:  31a25a88-5ff3-40dd-bb59-504764eed4e3 (https://youtu.be/Lm7tV2cW8qE): YouTube is still processing it.
+2026-12-17 09:00:35 [scraper] Saved:    96 new replays. 154 replays wait for more of the same player.
+2026-12-17 09:00:35 [scraper] Found:    the replays of 2 videos.
+2026-12-17 09:00:35 Downloading match 1 of 4: 0b5e350a-f242-4b1b-bdfe-7da696d051d4 of video 12 (tom).
 ...
-2026-12-08 11:20:40 Cleaning the files of the uploaded and failed matches.
-2026-12-08 11:20:44 [cleaner] No uploaded or failed matches to clean.
-2026-12-08 11:20:44 Batch 2: 4 of 8 videos on YouTube so far.
-2026-12-08 11:20:44 Scraping 4 new replays.
+2026-12-17 09:00:39 Downloaded: 0b5e350a-f242-4b1b-bdfe-7da696d051d4 of video 12 (tom).
 ...
-2026-12-08 13:40:10 Videos on YouTube: 8 of 8.
-2026-12-08 13:40:10 Summary:
-2026-12-08 13:40:10   Downloaded: 7.
-2026-12-08 13:40:10   Rendered: 7, 1 failed.
-2026-12-08 13:40:10   Edited: 8.
-2026-12-08 13:40:10   Thumbnail and title made: 8.
-2026-12-08 13:40:10   Uploaded: 8.
-2026-12-08 13:40:10   Failed in the renderer: 9c1d0b7e-4a2f-4c8e-9d3b-2f6a1e5c7b90: Render rejected: Rocket League reports the replay file as corrupted.
-2026-12-08 13:40:10 Run finished in 4:40:10.
+2026-12-17 09:16:10 Rendering match 3 of 4: 9c1d0b7e-4a2f-4c8e-9d3b-2f6a1e5c7b90 of video 13 (tallie).
+...
+2026-12-17 09:16:40 Failed: 9c1d0b7e-4a2f-4c8e-9d3b-2f6a1e5c7b90 of video 13 (tallie): Render rejected: Rocket League reports the replay file as corrupted.
+2026-12-17 09:16:40 Editing video 1 of 1: 12 (tom).
+...
+2026-12-17 09:40:11 Batch 2: 1 of 2 videos on YouTube so far.
+2026-12-17 09:40:11 Finding the replays of 1 video.
+2026-12-17 09:40:15 [scraper] Repaired: 13 (tallie), with 1 new match: 2 matches, 11:52
+...
+2026-12-17 10:25:10 Videos on YouTube: 2 of 2.
+2026-12-17 10:25:10 Summary:
+2026-12-17 10:25:10   Downloaded: 5 matches.
+2026-12-17 10:25:10   Rendered: 4 matches, 1 failed.
+2026-12-17 10:25:10   Edited: 2 videos.
+2026-12-17 10:25:10   Thumbnail and title made: 2 videos.
+2026-12-17 10:25:10   Uploaded: 2 videos.
+2026-12-17 10:25:10   Failed in the renderer: 9c1d0b7e-4a2f-4c8e-9d3b-2f6a1e5c7b90 of video 13 (tallie): Render rejected: Rocket League reports the replay file as corrupted.
+2026-12-17 10:25:10 Run finished in 1:25:10.
 ```
+
+The log calls a video by its ID in the DB and its player, such as `12 (tom)`.
 
 `folders.logs` is `data/logs` at the repo root in the example, which is ignored by git. Log files are never deleted.
 
@@ -208,22 +214,23 @@ Job images are built with `--quiet-build`. A build that fails still prints its e
 
 ## Failures
 
-A run that gets through every step exits with code 0, even if some matches failed or were set aside for you, the scraper ran out of new replays, uploads were paused, or it put fewer videos on YouTube than asked for: the summary and the pop-up at the end list them, and each failed match's error is also in its `error` column. A run that stops logs the summary of what it did, shows why in the pop-up, and exits with code 1. Every step is safe to run again, so the next run picks up where this one stopped.
+A run that gets through every step exits with code 0, even if some matches or videos failed, some videos were set aside for you, the scraper ran out of replays, uploads were paused, or it put fewer videos on YouTube than asked for: the summary and the pop-up at the end list them, and each failed match's or video's error is also in its `error` column. A run that stops logs the summary of what it did, shows why in the pop-up, and exits with code 1. Every step is safe to run again, so the next run picks up where this one stopped.
 
 | What went wrong | What happens |
 |---|---|
-| A job's check fails before the run: a setting, a token, the YouTube sign-in, a file, Rocket League, BakkesMod or OBS | `Not ready: <job> exited with code <n>: <its last line>` for each job whose check failed, then `Run stopped: <n> checks failed. Fix what each says, then try again.` No match is taken and nothing is cleaned. See [Ready to run](#ready-to-run). |
-| A job sets its match to `failed` | `Failed: <match>: <error>`. The stage goes on with the next match, and a later batch makes another video in its place. |
+| A job's check fails before the run: a setting, a token, the YouTube sign-in, a file, Rocket League, BakkesMod or OBS | `Not ready: <job> exited with code <n>: <its last line>` for each job whose check failed, then `Run stopped: <n> checks failed. Fix what each says, then try again.` No work is taken and nothing is cleaned. See [Ready to run](#ready-to-run). |
+| A job sets its match to `failed` | `Failed: <match>: <error>`. The stage goes on, without the other matches of that video. A later batch finds it another match, or makes another video in its place. |
+| A job sets its video to `failed` | `Failed: <video>: <error>`. The stage goes on with the next video, and a later batch makes another in its place. |
 | The renderer fails `run.render_failures_in_a_row` matches in a row, or `run.render_failures_in_run` in the run | `The renderer stage ends here, and the run stops once the batch is done: the renderer failed 2 matches in a row. Something other than the matches may be at fault: see each one's error in the summary.` The batch's other stages and the clean-up still run, then `Run stopped: the renderer failed ...`. |
-| YouTube could not process a video the run uploaded, as the uploader finds at a later check | `Failed: <match>: YouTube reports the video as <status>. Another video takes its place.` A later batch makes another video. If YouTube fails it after the run, the next run doesn't make up for it. |
-| A job fails with a temporary error (75): ballchasing or YouTube can't be reached, a timeout | `Trying the <job> again in 30 s (retry 1 of 3): it failed with a temporary error: <its last line>`, then after each wait of `run.retry_waits_seconds`. If the last try fails too: `Run stopped: <job> failed with a temporary error 4 times in a row: <its last line>`. The match stays where it was, for the next run. |
+| YouTube could not process a video the run uploaded, as the uploader finds at a later check | `Failed: <video>: YouTube reports the video as <status>. Another video takes its place.` A later batch makes another video. If YouTube fails it after the run, the next run doesn't make up for it. |
+| A job fails with a temporary error (75): ballchasing or YouTube can't be reached, a timeout | `Trying the <job> again in 30 s (retry 1 of 3): it failed with a temporary error: <its last line>`, then after each wait of `run.retry_waits_seconds`. If the last try fails too: `Run stopped: <job> failed with a temporary error 4 times in a row: <its last line>`. The match or video stays where it was, for the next run. |
 | The renderer needs you (79): Rocket League or OBS is closed, the game lost focus | A pop-up asks you. See [When it needs you](#when-it-needs-you). If you choose Cancel: `Run stopped: you chose to stop it when the renderer needed you for match <match>: <reason>`. |
 | YouTube takes no more uploads (76): the daily quota, the channel's upload or thumbnail limit | `Uploads paused for this run: <reason> The videos stay edited, and the next run uploads them.` The upload stage and the next check of YouTube's processing are skipped. The cleaner still runs, then the run starts no more batches. |
-| A job exits with any other code without changing its match: a setting is wrong, the token or the sign-in is refused, a file is missing, the disk is full, an unexpected error | `Run stopped: <job> exited with code <n> and match <match> is still <status>: <its last line>`. The match stays where it was, for the next run. |
+| A job exits with any other code without changing its match or video: a setting is wrong, the token or the sign-in is refused, a file is missing, the disk is full, an unexpected error | `Run stopped: <job> exited with code <n> and match <match> is still <status>: <its last line>`, or the same with its video. It stays where it was, for the next run. |
 | The LLM can't start: Docker can't use the GPU, or the model can't be downloaded | `Warning: The LLM can't start, so the titles and descriptions come from settings.toml: <step> exited with code <n>: <its last line>`, and the run goes on. With `--check`: `Not ready: <step> exited with code <n>: ...`. |
 | A step fails: the DB doesn't get healthy, a migration fails, the scraper or the cleaner fails other than temporarily | `Run stopped: <step> exited with code <n>: <its last line>`. The steps after it don't run: a cleaner that fails at the start stops the run before the scraper. |
 | The uploader's check, at the start of the run or after a batch, fails other than temporarily without changing any video: the YouTube sign-in is refused | `Run stopped: uploader exited with code <n>: <its last line>`. The steps after it don't run, the cleaner included. |
-| The scraper adds fewer replays than asked for: ballchasing has no more new ones | `The scraper added <n> of <m> new replays, so the run asks it for no more: <its last line>`. The run finishes the matches it has, then ends with `Nothing waits for any stage.` The pop-up at the end says how many videos it put on YouTube, with the scraper's last line. Exit code 0. |
+| The scraper finds fewer videos than asked for: no other player has enough replays | `The scraper found the replays of <n> of <m> videos, so the run asks it for no more: <its last line>`. The run finishes the videos it has, then ends with `Nothing waits for any stage.` The pop-up at the end says how many videos it put on YouTube, with the scraper's last line. Exit code 0. |
 | The DB can't be read | `Run stopped: DB error: ...` |
 | `settings.toml` is missing, isn't valid TOML, or `folders.logs` is invalid | `The run stopped: ...` on the console and in a pop-up, and exit code 1, before any step runs and without a log. For a missing file: `Copy settings.example.toml to settings.toml`. |
 | A setting is missing, unknown or invalid, `--videos` is not a whole number of 1 or more, or `.env` still holds a key that `settings.toml` replaced | `Invalid setting: <where>: <what is wrong>` for each one, then `Run stopped: <n> settings are invalid. Fix each one, then try again.`, before any step runs. |
@@ -235,7 +242,7 @@ A run that gets through every step exits with code 0, even if some matches faile
 | `POSTGRES_HOST_PORT` is not set | It exits with code 1 before running any step, with the message on the console. |
 | The log folder can't be created or written | It exits with code 1 before running any step. |
 | The pop-up at the end can't be shown | `Could not show what needs you in a pop-up: ...`. The run's exit code doesn't change. |
-| Ctrl+C | The summary, `Run interrupted.`, and exit code 130, without a pop-up. The job that was running stops too. Its match stays where it was, as each job's README describes for a killed run. |
+| Ctrl+C | The summary, `Run interrupted.`, and exit code 130, without a pop-up. The job that was running stops too. What it was working on stays where it was, as each job's README describes for a killed run. |
 
 ## Setup
 
@@ -267,7 +274,7 @@ Once per PC:
    .venv-win\Scripts\python run_pipeline.py --videos 10
    ```
 
-   Without `--videos`, it uses `run.video_count`. A run with many videos can take many hours: each render lasts as long as its replay. You can also start it from the [UI](#ui).
+   Without `--videos`, it uses `run.video_count`. A run with many videos can take many hours: each render lasts as long as its replay, so a video takes 10 to 15 minutes to render, and about 1.5 times that to edit. You can also start it from the [UI](#ui).
 
    It first makes sure everything is ready, and doesn't start if something isn't (see [Ready to run](#ready-to-run)). Add `--check` to only check.
 
@@ -278,12 +285,12 @@ Once per PC:
 For developers: `--job <name>` runs one job once, with the settings of `settings.toml`, as a run runs it. It goes through the same start as a run, the settings, Docker and the DB, and refuses to run while a run is in progress. Then it runs the job, logs its output, and exits with code 0 if the job did, or 1 otherwise, after logging the job's exit code and last line. It doesn't try the job again, asks nothing, and shows no pop-up: the console shows what happened. It doesn't run the other jobs' checks either.
 
 ```powershell
-.venv-win\Scripts\python run_pipeline.py --job editor           # edits the oldest rendered match
+.venv-win\Scripts\python run_pipeline.py --job editor           # edits the oldest video whose matches are all rendered
 .venv-win\Scripts\python run_pipeline.py --job editor --check   # only the editor's check
-.venv-win\Scripts\python run_pipeline.py --job scraper --count 3
+.venv-win\Scripts\python run_pipeline.py --job scraper --count 3   # finds the replays of 3 videos
 ```
 
-The jobs are `scraper`, `downloader`, `renderer`, `editor`, `metadata`, `uploader` and `cleaner`. A job that takes a match takes the oldest one waiting for it, as in a run. The scraper needs `--count N`, how many new replays to register. `--videos` doesn't go with `--job`.
+The jobs are `scraper`, `downloader`, `renderer`, `editor`, `metadata`, `uploader` and `cleaner`. A job takes the first match or video in line for it, as in a run. The scraper needs `--count N`, how many videos to find the replays of. `--videos` doesn't go with `--job`.
 
 ## UI
 
@@ -298,8 +305,8 @@ Then open <http://127.0.0.1:8765>. `--port N` serves it on another port. It answ
 The page shows:
 
 - **Check**: whether everything was ready at the last check from the page, with the **Check** button.
-- **Run**: whether a run, a check (`--check`) or a job (`--job`) is in progress, wherever it was started: the page, a console or Task Scheduler. For one in progress: when it started, and the step it started last, such as `Rendering match 2 of 5: <id>`, with how long ago. For a run, also its batch, and the videos on YouTube so far of the videos asked for. When a pop-up waits for your answer, the page shows its question: answer it in the pop-up on the desktop. The page refreshes every 3 s.
-- **Matches**: how many matches wait for each stage, counted as the run counts them, how many YouTube is still processing, and how many are uploaded, cleaned, waiting for you and failed.
+- **Run**: whether a run, a check (`--check`) or a job (`--job`) is in progress, wherever it was started: the page, a console or Task Scheduler. For one in progress: when it started, and the step it started last, such as `Rendering match 2 of 5: <id> of video 12 (tom)`, with how long ago. For a run, also its batch, and the videos on YouTube so far of the videos asked for. When a pop-up waits for your answer, the page shows its question: answer it in the pop-up on the desktop. The page refreshes every 3 s.
+- **Matches and videos**: how many matches wait for the download and the render, and how many videos for each later stage. How many videos YouTube is still processing, and how many are uploaded, cleaned, waiting for you, waiting for a match to replace one they lost, and failed. How many matches failed, and how many replays of the season are saved until their player has enough for a video.
 - **Settings**: every setting of `settings.toml`, by section. A list, such as `metadata.title_phrases` or `uploader.slots`, takes one item per line.
 
 **Start** runs `run_pipeline.py --videos N`, with N the number in the box, which is `run.video_count` at first. It first checks the settings and `.env` as the run does, and lists what is wrong instead of starting. It is disabled while a run, check or job is in progress. Then the run goes as it does from a console: it makes sure everything is ready, its questions and its end pop-up show on the desktop, and it writes the day's log. It runs in the background, without a console window, so it opens no window that would take the focus from Rocket League, and it goes on when you stop the page or close its console. Opened again, the page shows it.
@@ -311,11 +318,11 @@ The page shows:
 - **Ready**, in green, with when: the last check passed.
 - **Needs attention**, in orange, with each problem found:
   - the last check found something not ready: the same `Not ready:` lines as its pop-up. Fix them, then check again.
-  - or, once a check passed, a run started from the page stopped, with why, or failed a match, with each one: check again to see what is wrong.
+  - or, once a check passed, a run started from the page stopped, with why, or failed a match or a video, with each one: check again to see what is wrong.
 
-The indicator lasts as long as the page's server runs: stopping it forgets it, and the page starts again at Not checked. Only checks and runs started from the page change it, and a run changes it only once a check passed, so before that a run that fails leaves it at Not checked. A run that goes well leaves it as it is. Start doesn't depend on it: a run makes sure everything is ready itself before it takes a match.
+The indicator lasts as long as the page's server runs: stopping it forgets it, and the page starts again at Not checked. Only checks and runs started from the page change it, and a run changes it only once a check passed, so before that a run that fails leaves it at Not checked. A run that goes well leaves it as it is. Start doesn't depend on it: a run makes sure everything is ready itself before it takes any work.
 
-The page learns how a check or run ended from the file it gives it with `--result FILE`, in the temporary folder: whether it got through it all, what its end pop-up says, and each match that failed. The page reads it at the end and removes it.
+The page learns how a check or run ended from the file it gives it with `--result FILE`, in the temporary folder: whether it got through it all, what its end pop-up says, and each match or video that failed. The page reads it at the end and removes it.
 
 Until the run takes the run lock, the page says it is starting: the run checks the settings, Docker and the DB. If it stops there, such as when Docker is not running, the page goes back to idle, and the pop-up at the end says why.
 
@@ -332,7 +339,7 @@ Every value a job can change lives in `settings.toml` at the repo root, which gi
 | `[run]` | The orchestrator's own: how many videos a run makes, the batch size, the waits before each retry, the render failures that stop a run, and how long a pop-up waits for an answer |
 | `[folders]` | Where the replays, renders, edited videos, thumbnails, pictures and logs go: absolute, or relative to the repo root |
 | `[channel]` | The videos' language, for YouTube and the overlays |
-| `[scraper]` | Which replays it registers: the playlist and how many days back |
+| `[scraper]` | Which replays make a video: the playlist, how many days back go first, how long a video lasts, how many matches it joins, and the shortest match |
 | `[renderer]` | The video's size and frame rate, how many attempts a match gets, the free space it needs, the sound check, and the longest replay |
 | `[editor]`, `[editor.texts]` | The encoding, the fades, how long a demolition shows, and every text on the overlays |
 | `[metadata]`, `[metadata.llm]`, `[metadata.moment]` | The title phrases for good and bad matches, the tag and the description, the LLM's model, retries and banned words, the badge, the thumbnail's size and zoom, and the rules for its moment |
@@ -344,7 +351,7 @@ Every value a job can change lives in `settings.toml` at the repo root, which gi
 
 ## Tests
 
-The tests run small Python commands, or fake jobs on an in-memory matches table, in place of the jobs, and answer the pop-ups' questions with fakes. The UI's tests call its server in-process, with a fake that starts no run. So they need neither Docker, the game nor the DB, and show no pop-up. From the `orchestrator` folder:
+The tests run small Python commands, or fake jobs on made-up videos and matches in memory, in place of the jobs, and answer the pop-ups' questions with fakes. The UI's tests call its server in-process, with a fake that starts no run. So they need neither Docker, the game nor the DB, and show no pop-up. From the `orchestrator` folder:
 
 ```powershell
 .venv-win\Scripts\pip install -r requirements-dev.txt

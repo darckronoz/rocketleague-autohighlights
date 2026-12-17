@@ -1,11 +1,11 @@
 # Downloader
 
-One-shot job that downloads the replay file of one `ready` match and its players' stats, and marks the match `downloaded`.
+One-shot job that downloads the replay file of one `ready` match and its players' stats, and marks the match `downloaded`. A match is only `ready` once the [scraper](../scraper/README.md) made a video of it, so nothing is downloaded for a player without enough replays for a whole video.
 
 On each run it:
 
-1. Takes the oldest match with status `ready` and locks its row until the run ends. Rows locked by another downloader are skipped, so several downloaders can run at the same time.
-2. Asks ballchasing for the replay's stats: each player's goals, assists, saves and so on. The [metadata job](../metadata/README.md#the-title-and-description) writes the title and description from them.
+1. Takes the next match with status `ready`, from the oldest video first, and locks its row until the run ends. Rows locked by another downloader are skipped, so several downloaders can run at the same time.
+2. Asks ballchasing for the replay's stats: each player's goals, assists, saves and so on. They decide which match of the video goes first, and the [metadata job](../metadata/README.md#the-title-and-description) writes the title and description from them.
 3. Downloads `download_url` with the ballchasing API token into `<ballchasing_id>.replay.part`, then renames it to `<ballchasing_id>.replay`. A `.replay` file is always complete.
 4. Records the replay in `match_files`, for the [cleaner](../cleaner/README.md), stores the stats in `replay_stats` and sets the match to `downloaded`, then exits.
 
@@ -13,7 +13,7 @@ If there is no `ready` match, it prints a message and exits without error.
 
 ## Failures
 
-- **The replay is gone from ballchasing** (HTTP 404 or 410): the match is set to `failed`, with the reason in its `error` column, and the job exits with code 1. That match is not tried again.
+- **The replay is gone from ballchasing** (HTTP 404 or 410): the match is set to `failed`, with the reason in its `error` column, and the job exits with code 1. That match is not tried again. Its video becomes `incomplete`, and the scraper finds it [another match](../scraper/README.md#a-video-that-lost-a-match).
 - **Anything else**: nothing is written to the DB, so the match stays `ready`. No partial file is left behind. The exit code says what kind of error it was (see [common's exit codes](../common/README.md#exit-codes)):
   - **75** (temporary): ballchasing or the network is down, a timeout, HTTP 429 or 5xx. The [orchestrator](../orchestrator/README.md) tries again after a wait.
   - **78** (setup): an invalid token or another HTTP error, a missing setting, a disk or DB error.
@@ -34,7 +34,7 @@ From the `orchestrator` folder on Windows (see [One job](../orchestrator/README.
 
 The image installs the shared [`common`](../common/README.md) package.
 
-The [orchestrator](../orchestrator/README.md) runs it once per match of its batch, and passes it the replays folder. It refuses to run without it.
+The [orchestrator](../orchestrator/README.md) runs it once per match of its batch's videos, and passes it the replays folder. It refuses to run without it.
 
 ## Check
 

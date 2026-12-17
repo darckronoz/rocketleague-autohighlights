@@ -92,7 +92,27 @@ class ChannelSettings(Section):
 class ScraperSettings(Section):
     # The ballchasing playlist to scrape, such as ranked-doubles or ranked-standard.
     playlist: Annotated[str, Field(pattern=r"^[a-z0-9]+(-[a-z0-9]+)*$")]
+    # The replays of these last days go first. The rest of the season comes after.
     days_back: PositiveInt
+    # How long a video lasts and how many matches of its player it joins. More than 6 would take too long to choose.
+    min_video_minutes: PositiveInt
+    max_video_minutes: PositiveInt
+    min_matches: Annotated[int, Field(ge=2)]
+    max_matches: Annotated[int, Field(ge=2, le=6)]
+    min_match_seconds: Annotated[int, Field(ge=30)]
+
+    @model_validator(mode="after")
+    def videos_are_possible(self) -> Self:
+        if self.min_video_minutes >= self.max_video_minutes:
+            raise ValueError(f"min_video_minutes ({self.min_video_minutes}) must be less than max_video_minutes "
+                             f"({self.max_video_minutes})")
+        if self.min_matches > self.max_matches:
+            raise ValueError(f"min_matches ({self.min_matches}) must not be more than max_matches "
+                             f"({self.max_matches})")
+        if self.min_matches * self.min_match_seconds >= self.max_video_minutes * 60:
+            raise ValueError(f"{self.min_matches} matches of at least {self.min_match_seconds} s don't fit in "
+                             f"max_video_minutes ({self.max_video_minutes})")
+        return self
 
 
 class RendererSettings(Section):
@@ -119,7 +139,9 @@ class RendererSettings(Section):
 
 
 class OverlayTexts(Section):
-    # The intro: each team's tag, the header with the team size, the POV player's name in the header and next to it.
+    # The intro: which match of the video it is, each team's tag, the header with the team size, the POV player's name in
+    # the header and next to it.
+    match_number: Text
     blue_team: Text
     orange_team: Text
     header: Text
@@ -134,6 +156,11 @@ class OverlayTexts(Section):
     subscribed_button: Text
     # The HUD, in place of the boost of a player without a car.
     demolished: Text
+
+    @field_validator("match_number")
+    @classmethod
+    def match_number_placeholders(cls, text: str) -> str:
+        return check_placeholders(text, {"number", "total"}, {"number"})
 
     @field_validator("header")
     @classmethod

@@ -5,11 +5,11 @@
 
 # How a run of the orchestrator goes.
 [run]
-# How many videos a run puts on YouTube when it is started without --videos. The matches in progress count.
+# How many videos a run puts on YouTube when it is started without --videos. The videos in progress count.
 video_count = 5
-# How many matches each batch takes through each job, from download to upload, one at a time. It sets how many files
-# are on disk at once: about 1.3 to 1.5 GB per minute of replay, for up to two batches.
-batch_size = 5
+# How many videos each batch takes through each job, from download to upload. It sets how many files are on disk at
+# once: about 1.8 GB per minute of video, so 18 to 28 GB per video, for up to two batches.
+batch_size = 2
 # The wait before each retry of a job that failed with a temporary error, such as ballchasing or YouTube not
 # answering. Once they are used up, the run stops. [] stops at the first temporary error.
 retry_waits_seconds = [30, 60, 120]
@@ -42,12 +42,22 @@ logs = "data/logs"
 # title phrases, the description and the overlay texts below should be in it. A language tag such as es, en or pt-BR.
 language = "es"
 
-# Which replays the scraper registers: the most recent ones with a pro player.
+# Which replays the scraper makes videos of: those of the current season with a pro player. Each video joins several
+# matches of one player.
 [scraper]
 # ballchasing's playlist, such as ranked-doubles, ranked-standard or ranked-duels.
 playlist = "ranked-doubles"
-# How far back it looks, by the game's date.
+# The replays of the last days, by the game's date, go first. It only looks at the rest of the season when those can't
+# make enough videos.
 days_back = 7
+# How long a video lasts, with its end card.
+min_video_minutes = 10
+max_video_minutes = 15
+# How many matches a video joins, up to 6.
+min_matches = 2
+max_matches = 4
+# Shorter matches, such as those a team forfeits at the start, are left out. At least 30.
+min_match_seconds = 120
 
 # The recording, made with OBS from the pro player's view.
 [renderer]
@@ -83,7 +93,9 @@ min_demolished_seconds = 1.0
 
 # The texts on the intro, the end card and the HUD. A text too long for its place shrinks to fit.
 [editor.texts]
-# The intro: each team's tag.
+# The intro: which match of the video it is. {number} is 1 for the first one, and {total} how many the video has.
+match_number = "PARTIDA {number}"
+# Each team's tag.
 blue_team = "AZUL"
 orange_team = "NARANJA"
 # The intro's header. {size} is the number of players per team.

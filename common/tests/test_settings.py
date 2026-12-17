@@ -52,6 +52,15 @@ def test_every_setting_is_required_and_unknown_ones_are_refused():
     assert problems(ScraperSettings, data) == ["days_back: Field required", "day_back: Extra inputs are not permitted"]
 
 
+@pytest.mark.parametrize("changes, error", [
+    ({"min_video_minutes": 15}, "min_video_minutes (15) must be less than max_video_minutes (15)"),
+    ({"min_matches": 5}, "min_matches (5) must not be more than max_matches (4)"),
+    ({"min_match_seconds": 450}, "2 matches of at least 450 s don't fit in max_video_minutes (15)"),
+])
+def test_the_scraper_s_settings_leave_room_for_a_video(changes, error):
+    assert problems(ScraperSettings, example("scraper") | changes) == [error]
+
+
 def test_values_are_taken_as_written():
     data = example("renderer")
     data["fps"] = "60"
@@ -111,9 +120,11 @@ def test_check_placeholders_takes_the_allowed_placeholders_as_often_as_needed():
 
 
 def test_overlay_texts_use_only_their_own_placeholders():
-    data = example("editor")["texts"] | {"blue_team": "AZUL {size}", "promise": "SUBIRÁS A {name}!"}
+    data = example("editor")["texts"] | {"match_number": "PARTIDA", "blue_team": "AZUL {size}",
+                                         "promise": "SUBIRÁS A {name}!"}
 
     assert problems(OverlayTexts, data) == [
+        "match_number: {number} is missing from 'PARTIDA'",
         "blue_team: unknown placeholder {size} in 'AZUL {size}'. It can use: none",
         "promise: unknown placeholder {name} in 'SUBIRÁS A {name}!'. It can use: {rank}",
     ]

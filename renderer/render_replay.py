@@ -6,10 +6,12 @@ Runs with Windows Python: it drives Rocket League (BakkesMod rcon) and OBS, whic
 import shutil
 import sys
 import time
+import traceback
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from uuid import uuid4
 
 import websocket
 from obsws_python.error import OBSSDKError
@@ -31,6 +33,7 @@ import game_window
 from bakkesmod import RocketLeague
 from boost import BOOST_SUFFIX, video_boost_csv
 from errors import ReplayFailed, ReplayRejected, SetupError
+from events import Capture, ReplayGoals, capture_goals
 from obs import FrameStats, ObsRecorder
 from players import match_players, require_player
 from pov import POV_SUFFIX, video_pov_csv
@@ -51,6 +54,7 @@ class Render:
     seconds: float
     frames: FrameStats
     game_fps: tuple[float, ...]
+    capture: Capture
 
 
 def check_free_space(folder: Path, settings: RendererSettings) -> None:
@@ -80,6 +84,16 @@ def exit_on_setup_error() -> Iterator[None]:
         exit_job(JobExit.NEEDS_USER, f"Lost the connection to OBS or BakkesMod: {error}")
 
 
+def goal_capture(goals: ReplayGoals | None, rocket_league: RocketLeague, token: str, stopped_at: float) -> Capture:
+    """The replay's goals timed on the video. Never raises: whatever goes wrong with them, the render is fine and the
+    full video goes on, so an unexpected error only becomes the capture's problem, with its traceback on stderr."""
+    try:
+        return capture_goals(goals, rocket_league.frames_log(), token, stopped_at)
+    except Exception as error:
+        traceback.print_exc()
+        return Capture(problem=f"Capturing the goals failed unexpectedly: {error!r}")
+
+
 def record(match: Match, replay_path: Path, renders_dir: Path, rocket_league: RocketLeague, obs: ObsRecorder,
            settings: RendererSettings) -> Render:
     partial_dir = renders_dir / PARTIAL_DIR_NAME
@@ -87,17 +101,18 @@ def record(match: Match, replay_path: Path, renders_dir: Path, rocket_league: Ro
     rocket_league.exit_replay()
     obs.prepare(partial_dir)
 
-    players = rocket_league.load(replay_path)
-    player = require_player(match.player, players)
+    replay = rocket_league.load(replay_path)
+    player = require_player(match.player, replay.players)
     rocket_league.view(player)
     game_window.focus()
     obs.wait_for_capture()
 
     frames_before = obs.frame_stats()
+    token = uuid4().hex
     obs.start()
     with obs.audio_meter() as audio:
         released_at = time.monotonic()
-        rocket_league.release()
+        rocket_league.release(token)
 
         def check() -> None:
             if not game_window.is_focused():
@@ -113,10 +128,11 @@ def record(match: Match, replay_path: Path, renders_dir: Path, rocket_league: Ro
     stopped_at = time.time()
     recording = obs.stop()
     frames = obs.frame_stats() - frames_before
-    # Leaving the replay closes the boost and POV logs.
+    # Leaving the replay closes the logs.
     rocket_league.exit_replay()
+    capture = goal_capture(replay.goals, rocket_league, token, stopped_at)
     partial_boost = partial_dir / f"{match.ballchasing_id}{BOOST_SUFFIX}"
-    partial_boost.write_text(video_boost_csv(rocket_league.boost_log(), players, stopped_at), encoding="utf-8")
+    partial_boost.write_text(video_boost_csv(rocket_league.boost_log(), replay.players, stopped_at), encoding="utf-8")
     partial_pov = partial_dir / f"{match.ballchasing_id}{POV_SUFFIX}"
     partial_pov.write_text(video_pov_csv(rocket_league.pov_log(), stopped_at), encoding="utf-8")
 
@@ -126,7 +142,8 @@ def record(match: Match, replay_path: Path, renders_dir: Path, rocket_league: Ro
     partial_boost.replace(boost)
     partial_pov.replace(pov)
     recording.replace(video)
-    return Render(match.player, match_players(players, player), video, boost, pov, seconds, frames, game_fps)
+    return Render(match.player, match_players(replay.players, player), video, boost, pov, seconds, frames, game_fps,
+                  capture)
 
 
 def obs_recorder(settings: RendererSettings) -> ObsRecorder:
@@ -228,6 +245,7 @@ def main() -> None:
         print(f"Skipped:  {result.frames.render_skipped} of {result.frames.rendered} rendered frames, "
               f"{result.frames.encode_skipped} of {result.frames.encoded} encoded frames")
         print_game_fps(result.game_fps, settings.fps)
+        print_capture(result.capture)
         print(f"Run time: {time.monotonic() - started:.0f} s")
 
 
@@ -238,6 +256,18 @@ def print_game_fps(game_fps: tuple[float, ...], fps: int) -> None:
     if min(game_fps) < fps * GAME_FPS_TOLERANCE:
         print(f"Warning:  Rocket League drew fewer than the {fps} fps OBS records, so the video repeats frames. "
               "Raise its frame rate cap.")
+
+
+def print_capture(capture: Capture) -> None:
+    if not capture.complete:
+        print(f"Warning:  goal capture: {capture.problem} This match gives no shorts; the full video goes on.")
+        return
+    print(f"Goals:    {len(capture.goals)}")
+    for event in capture.goals:
+        goal, shown = event.goal, event.time
+        when = (f"{-shown.seconds_to_end:.3f} s before the end" if shown.seconds_to_end is not None
+                else f"{shown.status}: {shown.reason}")
+        print(f"  {event.order}:      {goal.player_name} ({goal.team}), frame {goal.frame}, {when}")
 
 
 if __name__ == "__main__":

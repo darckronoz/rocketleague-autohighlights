@@ -7,16 +7,19 @@
 //       Follow a player (a key from the status file's players) in player view, which uses that player's own
 //       camera settings and ball cam. The replay controls and name tags are hidden; the scoreboard and the
 //       player's boost meter stay. The view is applied again whenever the game changes it.
-//   autohighlights_release
-//       Resume the paused replay, and start the boost and POV logs.
+//   autohighlights_release "<attempt token>"
+//       Resume the paused replay, and start the logs. The token, 1 to 64 letters and digits, is written into the frames
+//       log, so the caller can tell its own log from an older one.
 //   autohighlights_exit
 //       Leave the replay and go back to the main menu. This closes the logs.
 //
 // Every 0.5 s it writes bakkesmod/data/autohighlights_status.json so the renderer can follow the replay.
 // load_count increases with every autohighlights_load, so a caller can tell its own result from older ones.
 // game_fps is how many frames the game drew per second over the last 0.5 s.
+// goals lists the replay's goals as its header has them: the replay frame each was scored on, and the scorer's name and
+// team. team_scores is the final score. Both are null while no replay is loaded.
 //
-// From autohighlights_release until autohighlights_exit, it writes two logs in bakkesmod/data, with one row per game
+// From autohighlights_release until autohighlights_exit, it writes three logs in bakkesmod/data, with one row per game
 // frame that starts with the unix time:
 //   autohighlights_boost.csv: a header "unix_seconds,<player key>,..." with the players at the release. Then each
 //       player's boost from 0 to 100, or -1 while their car is out of play: demolished (a replay hides the car until
@@ -25,12 +28,15 @@
 //       Locations are in Unreal units and rotations in UnrealRot (65536 per turn). on_ground and on_wall are 0 or 1,
 //       and the camera's FOV is horizontal, in degrees. The car's fields are empty while it is out of play, and the
 //       ball's while there is no ball in play, as after a goal.
+//   autohighlights_frames.csv: a first row "attempt,<attempt token>", the header "unix_seconds,frame", then the replay
+//       frame shown on each game frame.
 
 #include <bakkesmod/plugin/bakkesmodplugin.h>
 #include <bakkesmod/wrappers/includes.h>
 #include <bakkesmod/wrappers/GameObject/ReplayManagerWrapper.h>
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -42,7 +48,7 @@
 #include <system_error>
 #include <vector>
 
-#define AUTOHIGHLIGHTS_VERSION "1.3.0"
+#define AUTOHIGHLIGHTS_VERSION "1.4.0"
 
 namespace {
 
@@ -54,6 +60,9 @@ constexpr const char* kTickEvent = "Function Engine.GameViewportClient.Tick";
 constexpr const char* kStatusFileName = "autohighlights_status.json";
 constexpr const char* kBoostLogFileName = "autohighlights_boost.csv";
 constexpr const char* kPovLogFileName = "autohighlights_pov.csv";
+constexpr const char* kFramesLogFileName = "autohighlights_frames.csv";
+constexpr const char* kFramesLogHeader = "unix_seconds,frame";
+constexpr size_t kMaxTokenLength = 64;
 constexpr const char* kPovLogHeader =
     "unix_seconds,car_x,car_y,car_z,car_pitch,car_yaw,car_roll,car_on_ground,car_on_wall,ball_x,ball_y,ball_z,"
     "camera_x,camera_y,camera_z,camera_pitch,camera_yaw,camera_roll,camera_fov";
@@ -128,6 +137,13 @@ std::string TeamName(unsigned char teamNum)
     case 1: return "orange";
     default: return "none";
     }
+}
+
+// Only letters and digits, so the token needs no quoting in the frames log.
+bool ValidToken(const std::string& token)
+{
+    return !token.empty() && token.size() <= kMaxTokenLength
+        && std::all_of(token.begin(), token.end(), [](char c) { return std::isalnum(static_cast<unsigned char>(c)); });
 }
 
 std::string PlayerKey(PriWrapper pri)
@@ -209,7 +225,7 @@ public:
 private:
     void Load(const std::string& path);
     void View(const std::string& playerKey);
-    void Release();
+    void Release(const std::string& token);
     void Exit();
     void OnTick();
     void ApplyPendingHold();
@@ -218,10 +234,12 @@ private:
     bool ViewApplied(ReplayViewerDataWrapper viewer) const;
     void SetEvent(const char* command, const std::string& event);
     void WriteStatus();
-    void StartLogs();
+    void WriteGoals(std::ostream& json, ReplayWrapper replay);
+    void StartLogs(const std::string& token);
     void WriteLogSamples();
     void WriteBoostSample(const std::vector<PriWrapper>& pris);
-    void WritePovSample(const std::vector<PriWrapper>& pris);
+    void WritePovSample(const std::vector<PriWrapper>& pris, ReplayServerWrapper server);
+    void WriteFrameSample(ReplayServerWrapper server);
     void StopLogs();
     ReplayViewerDataWrapper Viewer();
     std::vector<PriWrapper> PlayerPris();
@@ -230,6 +248,7 @@ private:
     CsvLog boostLog_;
     std::vector<std::string> boostLogKeys_;
     CsvLog povLog_;
+    CsvLog framesLog_;
     int loadCount_ = 0;
     bool holdPending_ = false;
     std::string lastEvent_ = "idle";
@@ -256,9 +275,10 @@ void AutoHighlights::onLoad()
         gameWrapper->Execute([this, key](GameWrapper*) { View(key); });
     }, "Follow a player in player view with a minimal HUD: autohighlights_view \"<player key>\"", PERMISSION_ALL);
 
-    cvarManager->registerNotifier(kReleaseCommand, [this](std::vector<std::string>) {
-        gameWrapper->Execute([this](GameWrapper*) { Release(); });
-    }, "Resume a replay paused by autohighlights_load", PERMISSION_ALL);
+    cvarManager->registerNotifier(kReleaseCommand, [this](std::vector<std::string> args) {
+        const std::string token = args.size() > 1 ? args[1] : "";
+        gameWrapper->Execute([this, token](GameWrapper*) { Release(token); });
+    }, "Resume a replay paused by autohighlights_load: autohighlights_release \"<attempt token>\"", PERMISSION_ALL);
 
     cvarManager->registerNotifier(kExitCommand, [this](std::vector<std::string>) {
         gameWrapper->Execute([this](GameWrapper*) { Exit(); });
@@ -412,15 +432,19 @@ void AutoHighlights::EnforceView()
     ++viewReapplied_;
 }
 
-void AutoHighlights::Release()
+void AutoHighlights::Release(const std::string& token)
 {
     holdPending_ = false;
+    if (!ValidToken(token)) {
+        SetEvent(kReleaseCommand, "error: invalid attempt token");
+        return;
+    }
     auto viewer = Viewer();
     if (!viewer) {
         SetEvent(kReleaseCommand, "error: not in replay");
         return;
     }
-    StartLogs();
+    StartLogs(token);
     viewer.SetPausedForScrub(0);
     SetEvent(kReleaseCommand, "released");
 }
@@ -461,10 +485,12 @@ void AutoHighlights::WriteStatus()
     int numFrames = -1;
     float recordFps = 0;
     bool fileCorrupted = false;
+    ReplayWrapper replay(0);
     if (inReplay) {
         if (auto server = gameWrapper->GetGameEventAsReplay()) {
             frame = server.GetCurrentReplayFrame();
-            if (auto replay = server.GetReplay()) {
+            replay = server.GetReplay();
+            if (replay) {
                 numFrames = replay.GetNumFrames();
                 recordFps = replay.GetRecordFPS();
                 fileCorrupted = replay.GetbFileCorrupted() != 0;
@@ -485,6 +511,7 @@ void AutoHighlights::WriteStatus()
          << ", \"record_fps\": " << recordFps
          << ", \"file_corrupted\": " << JsonBool(fileCorrupted)
          << ", \"game_fps\": " << gameFps_;
+    WriteGoals(json, replay);
 
     json << ", \"players\": [";
     const auto players = Players();
@@ -526,7 +553,28 @@ void AutoHighlights::WriteStatus()
     std::filesystem::rename(tempPath, statusPath, ec);
 }
 
-void AutoHighlights::StartLogs()
+// A soccar replay's header lists its goals and final score. The game event only gives a replay as its base class.
+void AutoHighlights::WriteGoals(std::ostream& json, ReplayWrapper replay)
+{
+    if (!replay) {
+        json << ", \"goals\": null, \"team_scores\": null";
+        return;
+    }
+    ReplaySoccarWrapper soccar(replay.memory_address);
+    json << ", \"goals\": [";
+    const auto goals = soccar.GetGoals();
+    for (size_t i = 0; i < goals.size(); ++i) {
+        const auto& goal = goals[i];
+        json << (i ? ", " : "")
+             << "{\"frame\": " << goal.frame
+             << ", \"player_name\": " << JsonString(goal.player_name)
+             << ", \"team\": " << JsonString(TeamName(static_cast<unsigned char>(goal.player_team))) << "}";
+    }
+    json << "], \"team_scores\": {\"blue\": " << soccar.GetTeam0Score()
+         << ", \"orange\": " << soccar.GetTeam1Score() << "}";
+}
+
+void AutoHighlights::StartLogs(const std::string& token)
 {
     StopLogs();
     const auto folder = gameWrapper->GetDataFolder();
@@ -546,14 +594,21 @@ void AutoHighlights::StartLogs()
     } else {
         cvarManager->log("Could not write " + (folder / kPovLogFileName).string());
     }
+    if (framesLog_.Open(folder / kFramesLogFileName)) {
+        framesLog_.Out() << "attempt," << token << '\n' << kFramesLogHeader << '\n';
+    } else {
+        cvarManager->log("Could not write " + (folder / kFramesLogFileName).string());
+    }
 }
 
 void AutoHighlights::WriteLogSamples()
 {
-    if (!boostLog_.IsOpen() && !povLog_.IsOpen()) return;
+    if (!boostLog_.IsOpen() && !povLog_.IsOpen() && !framesLog_.IsOpen()) return;
     const auto pris = PlayerPris();
+    auto server = gameWrapper->IsInReplay() ? gameWrapper->GetGameEventAsReplay() : ReplayServerWrapper(0, 0, 0);
     WriteBoostSample(pris);
-    WritePovSample(pris);
+    WritePovSample(pris, server);
+    WriteFrameSample(server);
 }
 
 void AutoHighlights::WriteBoostSample(const std::vector<PriWrapper>& pris)
@@ -568,7 +623,7 @@ void AutoHighlights::WriteBoostSample(const std::vector<PriWrapper>& pris)
     out << '\n';
 }
 
-void AutoHighlights::WritePovSample(const std::vector<PriWrapper>& pris)
+void AutoHighlights::WritePovSample(const std::vector<PriWrapper>& pris, ReplayServerWrapper server)
 {
     if (!povLog_.IsOpen()) return;
     auto& out = povLog_.Out();
@@ -589,7 +644,6 @@ void AutoHighlights::WritePovSample(const std::vector<PriWrapper>& pris)
         WriteEmpty(out, kCarFields);
     }
 
-    auto server = gameWrapper->GetGameEventAsReplay();
     auto ball = server ? server.GetBall() : BallWrapper(0);
     if (ball && !ball.GetbHidden()) {
         WriteVector(out, ball.GetLocation());
@@ -608,9 +662,17 @@ void AutoHighlights::WritePovSample(const std::vector<PriWrapper>& pris)
     out << '\n';
 }
 
+// No row without a replay: the frame it would hold does not exist.
+void AutoHighlights::WriteFrameSample(ReplayServerWrapper server)
+{
+    if (!framesLog_.IsOpen() || !server) return;
+    framesLog_.Out() << UnixTimeSeconds() << ',' << server.GetCurrentReplayFrame() << '\n';
+}
+
 void AutoHighlights::StopLogs()
 {
     boostLog_.Close();
     boostLogKeys_.clear();
     povLog_.Close();
+    framesLog_.Close();
 }

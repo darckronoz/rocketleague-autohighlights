@@ -275,12 +275,15 @@ class MatchRepository(Database):
     @contextmanager
     def claim_next_video(self, queue: VideoQueue) -> Iterator[Video | None]:
         """Lock the next video in `queue` for the duration of the block, or yield None if there is none, as
-        `claim_next` does with a match."""
+        `claim_next` does with a match.
+
+        The lock still keeps every other job off the video, but lets another connection add rows that refer to it,
+        such as the editor saving the video's short on a connection of its own, committed apart from the block."""
         with self._connection.transaction():
             row = self._connection.execute(
                 f"""
                 SELECT videos.id, videos.player FROM videos WHERE {VIDEOS_WAITING[queue]} ORDER BY {VIDEO_ORDER} LIMIT 1
-                FOR UPDATE OF videos SKIP LOCKED
+                FOR NO KEY UPDATE OF videos SKIP LOCKED
                 """,
             ).fetchone()
             yield Video(row[0], Player.from_dict(row[1]), self._matches_of(row[0])) if row else None

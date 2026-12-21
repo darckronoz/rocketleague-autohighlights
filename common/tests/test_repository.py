@@ -524,6 +524,18 @@ def test_a_pick_is_saved_once_so_a_retry_never_chooses_another_one(matches, high
     assert short.settings == SHORTS.model_dump(mode="json")
 
 
+def test_the_short_is_saved_on_its_own_connection_while_the_editor_holds_its_video(matches, highlights):
+    video_id, ids = video(matches)
+    pick = short_pick(matches, highlights, *ids)
+    # Fails instead of waiting forever if the claim's lock blocks the short's foreign key to its video.
+    highlights._connection.execute("SET lock_timeout = '2s'")
+
+    with matches.claim_next_video(VideoQueue.EDIT) as claimed:
+        short = highlights.save_pick(claimed.id, pick, SHORTS)
+
+    assert short.state == ShortState.PENDING_RENDER
+
+
 def test_a_video_without_a_short_keeps_the_reason(matches, highlights):
     video_id, _ = video(matches)
 

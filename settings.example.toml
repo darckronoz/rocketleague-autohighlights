@@ -279,3 +279,25 @@ upload_retries = 10
 # the last, the video goes public with a thumbnail YouTube picks, with a warning.
 thumbnail_tries = 3
 thumbnail_retry_seconds = 5
+
+# The vertical shorts for YouTube Shorts, Instagram Reels and TikTok: one per video, made of the goals its player
+# scored in its matches, in the video's order, or of a single goal. A video whose player scored none gets no short.
+[shorts]
+# Off: no short is made.
+enabled = false
+# How long a short lasts. The platforms take up to 60 s. A short that can't reach min_seconds is not made.
+min_seconds = 30
+max_seconds = 60
+# Each play shows its goal with this much before and after it. Together, at most max_seconds.
+seconds_before = 12.0
+seconds_after = 3.0
+# A short too long has the build-ups before its goals shortened evenly, down to this much. At most seconds_before.
+min_build_up_seconds = 5.0
+# A play starts at least this long after the previous goal of its match, so it shows neither that goal's explosion
+# nor the kickoff countdown.
+previous_goal_gap_seconds = 7.0
+# The short's size: 9:16, with even sides.
+width = 1080
+height = 1920
+# The short keeps the render's frame rate, up to this. At most 60.
+max_fps = 60

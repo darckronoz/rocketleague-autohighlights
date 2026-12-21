@@ -1,4 +1,5 @@
 import copy
+import json
 import shutil
 
 import pytest
@@ -116,6 +117,12 @@ def test_job_environment_passes_each_job_the_sections_it_reads(monkeypatch):
         read = model.from_env()
         assert {name: getattr(read, name) for name in model.model_fields} == {
             name: getattr(SETTINGS, name) for name in model.model_fields}
+
+
+def test_job_environment_passes_the_shorts_settings_to_the_editor():
+    editor = json.loads(job_environment(SETTINGS)["EDITOR_SETTINGS"])
+
+    assert editor["shorts"] == SETTINGS.shorts.model_dump()
 
 
 def test_the_run_settings_give_the_waits_as_durations():

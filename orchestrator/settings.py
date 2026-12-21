@@ -24,6 +24,7 @@ from autohighlights_common.settings import (
     RendererSettings,
     ScraperSettings,
     Section,
+    ShortsSettings,
     UploaderSettings,
     error_details,
 )
@@ -126,6 +127,7 @@ class Settings(Section):
     editor: EditorSettings
     metadata: MetadataSettings
     uploader: UploaderSettings
+    shorts: ShortsSettings
 
 
 def folder_path(folder: str) -> Path:

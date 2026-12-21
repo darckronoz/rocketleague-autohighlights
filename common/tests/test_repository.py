@@ -58,7 +58,8 @@ def database() -> Iterator[dict]:
 @pytest.fixture
 def matches(database) -> Iterator[MatchRepository]:
     with MatchRepository(**database) as repository:
-        repository._connection.execute("TRUNCATE matches, videos, match_files, video_files RESTART IDENTITY")
+        repository._connection.execute("TRUNCATE matches, videos, match_files, video_files, replay_events, shorts, "
+                                       "short_plays RESTART IDENTITY")
         yield repository
 
 

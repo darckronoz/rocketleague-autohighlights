@@ -22,7 +22,7 @@ On each run it:
    - The times of both logs are counted back from the moment the renderer asked OBS to stop, where the video ends. The start of the recording is not used: OBS reports it late, by its encoder's delay (about 0.3 s).
    - A demolished car stays in a replay, hidden until it respawns. The plugin logs it as out of play.
    - It also saves the replay's goals as `<ballchasing_id>.events.json`, each with its scorer and its time in the video. Shorts are cut from them. See [goal events](#goal-events).
-8. Records the video, its two logs and its events file in `match_files`, for the [cleaner](../cleaner/README.md). Sets the match to `rendered` and stores every player of the replay in `replay_players`, with the names the game shows and the followed pro marked as the POV. The editor puts them in its intro.
+8. Records the video, its two logs and its events file in `match_files`, for the [cleaner](../cleaner/README.md). Sets the match to `rendered` and stores every player of the replay in `replay_players`, with the names the game shows and the followed pro marked as the POV. The editor puts them in its intro. In the same transaction it saves the goals in the DB, for the shorts (see [goal events](#goal-events)).
 
 If there is no `downloaded` match, it prints a message and exits without error.
 
@@ -74,6 +74,12 @@ The capture is incomplete, with the reason in `capture.problem` and no goals, if
 - anything else went wrong building the file, with its traceback on stderr
 
 Zero goals in a 0-0 match is a complete capture.
+
+The renderer also saves the capture in the DB, in the transaction that marks the match `rendered`, from what it got of the goals, not by reading the file back (see the [DB](../db/README.md#goals-and-shorts)):
+- the attempt's token as the match's `render_token`, the file's version as `events_version`, and the problem, if any, as `goal_capture_problem`
+- each goal of a complete capture as a row of `replay_events`
+
+If the DB refuses the goals, the match is still `rendered`: the renderer saves none of them, and their problem starts with `Saving the goals failed:`. It prints it as a `Warning:`. The render and the full video go on.
 
 The file is UTF-8 JSON:
 

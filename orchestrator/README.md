@@ -337,15 +337,16 @@ Every value a job can change lives in `settings.toml` at the repo root, which gi
 | Section | What it sets |
 |---|---|
 | `[run]` | The orchestrator's own: how many videos a run makes, the batch size, the waits before each retry, the render failures that stop a run, and how long a pop-up waits for an answer |
-| `[folders]` | Where the replays, renders, edited videos, thumbnails, pictures and logs go: absolute, or relative to the repo root |
+| `[folders]` | Where the replays, renders, edited videos, thumbnails, pictures, logs and shorts go: absolute, or relative to the repo root. The shorts' folder can't be the same as another one, nor inside or around one, because the ready shorts in it are never deleted |
 | `[channel]` | The videos' language, for YouTube and the overlays |
 | `[scraper]` | Which replays make a video: the playlist, how many days back go first, how long a video lasts, how many matches it joins, and the shortest match |
 | `[renderer]` | The video's size and frame rate, how many attempts a match gets, the free space it needs, the sound check, and the longest replay |
 | `[editor]`, `[editor.texts]` | The encoding, the fades, how long a demolition shows, and every text on the overlays |
 | `[metadata]`, `[metadata.llm]`, `[metadata.moment]` | The title phrases for good and bad matches, the tag and the description, the LLM's model, retries and banned words, the badge, the thumbnail's size and zoom, and the rules for its moment |
 | `[uploader]` | The publishing schedule, the YouTube fields, and the upload and thumbnail retries |
+| `[shorts]` | The vertical shorts, off to start: how long a short lasts, each play's window around its goal, the shortest build-up, the gap after the previous goal, the size and the highest frame rate |
 
-`settings.toml` must list every setting. Before anything else, a run, `--check` and `--job` read it and list each setting that is missing, unknown or invalid, such as `editor.crf` over 51, a title phrase without `{name}` or a slot that is not `HH:MM`, and don't start until each one is fixed. Then the run passes each job the sections it reads, through its environment, and the folders as absolute paths.
+`settings.toml` must list every setting. Before anything else, a run, `--check` and `--job` read it and list each setting that is missing, unknown or invalid, such as `editor.crf` over 51, a title phrase without `{name}` or a slot that is not `HH:MM`, and don't start until each one is fixed. A whole section missing, as when a new one comes with an update, says to copy it from `settings.example.toml`: nothing writes to `settings.toml` but you and the page's Save. Then the run passes each job the sections it reads, through its environment, and the folders as absolute paths.
 
 `.env` keeps only the secrets and the DB connection. A run refuses a `.env` that still holds a key that `settings.toml` replaced, such as `RENDERS_HOST_DIR` or `UPLOAD_SLOTS`, and says which setting took its place, so an old value is never ignored without a word.
 

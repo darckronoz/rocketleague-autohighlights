@@ -1,0 +1,42 @@
+<!doctype html>
+<!--
+  The vertical short's label, drawn once by the editor at the short's size and laid over every frame. Not animated.
+  One line of text, centred across, in the blurred band above the gameplay. Its top is `top` percent of the height
+  down, and it keeps `side` percent of the width clear on each side, shrinking to fit. At 25 percent down it still
+  ends above the gameplay, which starts 34 percent down a 9:16 short.
+
+  Query: text, top and side (percentages), and lang (see overlay.js):
+    short_label.html?text=SirRex&top=12&side=8&lang=es
+-->
+<html>
+<head>
+<meta charset="utf-8">
+<link rel="stylesheet" href="overlay.css">
+<style>
+  /* The page is as tall as the short, not 16:9. */
+  html, body { height: 100vh; }
+  #label {
+    position: absolute; left: 0; right: 0; display: flex; justify-content: center;
+  }
+  #text {
+    white-space: nowrap; font-weight: 900; font-style: italic; font-size: 150px; line-height: 1;
+    padding: 0 .08em; color: #fff;
+    -webkit-text-stroke: 10px rgb(var(--ink)); paint-order: stroke fill;
+    text-shadow: 0 0 30px var(--ssl-glow), 0 8px 0 rgb(var(--ink));
+  }
+</style>
+</head>
+<body>
+<div id="label"><span id="text"></span></div>
+<script src="overlay.js"></script>
+<script>
+  const label = document.getElementById("label");
+  const text = document.getElementById("text");
+  const side = Number(query.get("side")) / 100 * document.documentElement.clientWidth;
+  label.style.top = `${Number(query.get("top"))}vh`;
+  label.style.padding = `0 ${side}px`;
+  text.textContent = query.get("text");
+  whenFontsReady(() => fitWidth(text, label.clientWidth - 2 * side));
+</script>
+</body>
+</html>

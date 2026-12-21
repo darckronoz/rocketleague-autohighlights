@@ -8,6 +8,7 @@ from fractions import Fraction
 from pathlib import Path
 
 import pytest
+from PIL import Image
 from playwright.sync_api import Page
 
 from autohighlights_common.matches import MatchPlayer
@@ -96,7 +97,8 @@ def renderer():
 @contextmanager
 def page_with(texts: OverlayTexts, name: str, query: list[tuple[str, str]]) -> Iterator[Page]:
     """overlays/<name>.html with `query`, drawn in English with `texts`."""
-    with OverlayRenderer("en", texts) as renderer, renderer._open(name, query, VIDEO) as page:
+    with (OverlayRenderer("en", texts) as renderer,
+          renderer._open(name, query, VIDEO.width, VIDEO.height) as page):
         yield page.page
 
 
@@ -266,3 +268,40 @@ def test_hud_draws_only_the_povs_row_in_gold(hud):
     gold_rows = [row for row, image in enumerate(hud.rows[KICKOFF_BOOST]) if GOLD + (255,) in image.get_flattened_data()]
 
     assert gold_rows == [pov_row]
+
+
+# A small short, to keep the tests quick: the page scales to any 9:16 size.
+SHORT_WIDTH, SHORT_HEIGHT = 720, 1280
+# Where a 16:9 gameplay starts, centred down a 9:16 short.
+GAMEPLAY_TOP = (SHORT_HEIGHT - SHORT_WIDTH * 9 / 16) / 2
+
+
+def label_box(renderer: OverlayRenderer, folder: Path, text: str, top: int, side: int) -> tuple[int, int, int, int]:
+    """The box of the label's solid pixels, ignoring the faint glow around them, as left, top, right and bottom."""
+    dest = renderer.render_image("short_label", [("text", text), ("top", str(top)), ("side", str(side))],
+                                 SHORT_WIDTH, SHORT_HEIGHT, folder / "label.png")
+    with Image.open(dest) as image:
+        assert image.size == (SHORT_WIDTH, SHORT_HEIGHT)
+        assert image.mode == "RGBA"
+        return image.getchannel("A").point(lambda value: 255 if value > 128 else 0).getbbox()
+
+
+def test_the_short_label_is_one_picture_with_the_text_in_its_safe_margins(renderer, tmp_path):
+    left, top, right, bottom = label_box(renderer, tmp_path, "SirRex", 12, 8)
+
+    assert top >= 0.12 * SHORT_HEIGHT
+    assert bottom < GAMEPLAY_TOP
+    assert abs((left + right) / 2 - SHORT_WIDTH / 2) < 0.02 * SHORT_WIDTH
+
+
+def test_a_long_label_shrinks_to_keep_clear_of_the_sides(renderer, tmp_path):
+    left, _, right, _ = label_box(renderer, tmp_path, "AVeryLongPlayerNameThatGoesOnAndOn", 12, 8)
+
+    assert left >= 0.08 * SHORT_WIDTH
+    assert right <= 0.92 * SHORT_WIDTH
+
+
+def test_the_short_label_ends_above_the_gameplay_at_its_lowest(renderer, tmp_path):
+    _, _, _, bottom = label_box(renderer, tmp_path, "Ж名SirRex", 25, 0)
+
+    assert bottom < GAMEPLAY_TOP

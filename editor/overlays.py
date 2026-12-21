@@ -8,7 +8,8 @@ The intro and the outro are animations, drawn frame by frame: `data-seconds` on 
 their motion is CSS animations that start when the page loads and keep their end state (`animation-fill-mode: both`),
 so stopping every animation at the time of a frame shows the page exactly as it is at that moment.
 
-The HUD is drawn in pieces instead: its plates once, and each player's row at every boost value.
+The HUD is drawn in pieces instead: its plates once, and each player's row at every boost value. The short's label is
+drawn as one picture.
 """
 
 import base64
@@ -134,10 +135,11 @@ class OverlayRenderer:
             self._playwright.stop()
 
     @contextmanager
-    def _open(self, page_name: str, query: Sequence[tuple[str, str]], video: VideoInfo) -> Iterator[OpenPage]:
-        """overlays/<page_name>.html with `query`, laid out and scaled for `video`, with a transparent background."""
-        scale = video.width / DESIGN_WIDTH
-        height = round(video.height / scale)
+    def _open(self, page_name: str, query: Sequence[tuple[str, str]], width: int, height: int) -> Iterator[OpenPage]:
+        """overlays/<page_name>.html with `query`, laid out and scaled for a video `width` x `height`, with a
+        transparent background."""
+        scale = width / DESIGN_WIDTH
+        height = round(height / scale)
         page = self._browser.new_page(viewport={"width": DESIGN_WIDTH, "height": height}, device_scale_factor=scale)
         try:
             page.goto(f"{(PAGES_DIR / f'{page_name}.html').as_uri()}?{urlencode([*query, *self._texts])}")
@@ -150,7 +152,7 @@ class OverlayRenderer:
 
     def render(self, page_name: str, query: Sequence[tuple[str, str]], video: VideoInfo, folder: Path) -> Overlay:
         """Draw the animation overlays/<page_name>.html with `query`, one PNG per frame of `video`, into `folder`."""
-        with self._open(page_name, query, video) as page:
+        with self._open(page_name, query, video.width, video.height) as page:
             seconds = float(page.page.evaluate("document.documentElement.dataset.seconds"))
             frames = round(seconds * video.fps)
             folder.mkdir(parents=True, exist_ok=True)
@@ -160,12 +162,19 @@ class OverlayRenderer:
                 (folder / (FRAME_NAME % index)).write_bytes(page.capture(whole))
         return Overlay(folder, float(frames / video.fps))
 
+    def render_image(self, page_name: str, query: Sequence[tuple[str, str]], width: int, height: int,
+                     dest: Path) -> Path:
+        """Draw the still overlays/<page_name>.html with `query`, at `width` x `height`, as the PNG `dest`."""
+        with self._open(page_name, query, width, height) as page:
+            dest.write_bytes(page.capture(Box(0, 0, width, height)))
+        return dest
+
     def render_hud(self, query: Sequence[tuple[str, str]], video: VideoInfo) -> HudSprites:
         """Draw overlays/hud.html with `query` in pieces, for `video`.
 
         The rows never overlap, so every row is set to the same value and they are all cut from one capture.
         """
-        with self._open("hud", query, video) as page:
+        with self._open("hud", query, video.width, video.height) as page:
             layout = page.page.evaluate(HUD_LAYOUT)
             plates = layout["plates"]
             left, top = min(x for x, _, _, _ in plates), min(y for _, y, _, _ in plates)

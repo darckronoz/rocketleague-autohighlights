@@ -6,14 +6,17 @@ from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, fields
 from enum import StrEnum
-from typing import Any, Self
+from typing import TYPE_CHECKING, Any, Self
 
 import psycopg
 from psycopg.types.json import Jsonb
 
 from autohighlights_common.database import Database
 from autohighlights_common.matches import JsonbEntry, MatchStatus
-from autohighlights_common.settings import ShortsSettings
+
+if TYPE_CHECKING:
+    # Only for its type: the jobs that use the repository without settings, such as the cleaner, have no pydantic.
+    from autohighlights_common.settings import ShortsSettings
 
 # The columns `_to_event` reads.
 EVENT_COLUMNS = ("replay_events.id, replay_events.event_type, replay_events.event_order, replay_events.frame, "
@@ -266,7 +269,7 @@ class HighlightRepository(Database):
             raise LookupError(f"Matches {missing} do not exist.")
         return [_to_match_goals(match_id, *captures[match_id], goals.get(match_id, ())) for match_id in match_ids]
 
-    def save_pick(self, video_id: int, pick: ShortPick, settings: ShortsSettings) -> Short:
+    def save_pick(self, video_id: int, pick: ShortPick, settings: "ShortsSettings") -> Short:
         """Save what was picked for the video's short, picked with `settings`, unless the video has a short already: a
         pick is saved once, so a retry never chooses another one. Returns the video's short as saved.
 

@@ -1,4 +1,6 @@
 import re
+import subprocess
+import sys
 
 import pytest
 
@@ -40,3 +42,10 @@ def test_a_short_s_key_names_its_video_and_differs_each_time():
 
     assert len(keys) == 20
     assert all(re.fullmatch(r"v42-[0-9a-f]{8}", key) for key in keys)
+
+
+def test_the_repositories_need_no_pydantic_which_the_cleaner_and_the_downloader_lack():
+    code = ("import sys; sys.modules['pydantic'] = None; "
+            "import autohighlights_common.repository, autohighlights_common.highlights")
+
+    subprocess.run([sys.executable, "-c", code], check=True)

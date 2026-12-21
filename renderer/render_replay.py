@@ -3,6 +3,7 @@
 Runs with Windows Python: it drives Rocket League (BakkesMod rcon) and OBS, which only listen on the Windows localhost.
 """
 
+import json
 import shutil
 import sys
 import time
@@ -30,12 +31,12 @@ from autohighlights_common.repository import MatchRepository
 from autohighlights_common.settings import RendererJobSettings, RendererSettings
 
 import game_window
-from bakkesmod import RocketLeague
+from bakkesmod import PLUGIN_VERSION, LoadedReplay, RocketLeague
 from boost import BOOST_SUFFIX, video_boost_csv
 from errors import ReplayFailed, ReplayRejected, SetupError
-from events import Capture, ReplayGoals, capture_goals
+from events import EVENTS_SUFFIX, Attempt, Capture, ScorerMatch, capture_goals, events_document
 from obs import FrameStats, ObsRecorder
-from players import match_players, require_player
+from players import ReplayPlayer, match_players, require_player
 from pov import POV_SUFFIX, video_pov_csv
 
 PARTIAL_DIR_NAME = ".partial"
@@ -51,6 +52,7 @@ class Render:
     video: Path
     boost: Path
     pov: Path
+    events: Path
     seconds: float
     frames: FrameStats
     game_fps: tuple[float, ...]
@@ -84,14 +86,29 @@ def exit_on_setup_error() -> Iterator[None]:
         exit_job(JobExit.NEEDS_USER, f"Lost the connection to OBS or BakkesMod: {error}")
 
 
-def goal_capture(goals: ReplayGoals | None, rocket_league: RocketLeague, token: str, stopped_at: float) -> Capture:
-    """The replay's goals timed on the video. Never raises: whatever goes wrong with them, the render is fine and the
-    full video goes on, so an unexpected error only becomes the capture's problem, with its traceback on stderr."""
+def ballchasing_goals(match: Match) -> int | None:
+    """How many goals ballchasing counts for the video's player in the match, if it has their stats."""
+    return match.player_stats.goals if match.player_stats else None
+
+
+def events_json(attempt: Attempt, recorded: ReplayPlayer, capture: Capture, match: Match) -> str:
+    return json.dumps(events_document(attempt, recorded, capture, ballchasing_goals(match)), ensure_ascii=False,
+                      indent=2)
+
+
+def goal_events(match: Match, replay: LoadedReplay, recorded: ReplayPlayer, attempt: Attempt,
+                rocket_league: RocketLeague) -> tuple[Capture, str]:
+    """The replay's goals, credited and timed on the video, and the events file that saves them. Never raises:
+    whatever goes wrong with them, the render is fine and the full video goes on, so an unexpected error only becomes
+    the capture's problem, with its traceback on stderr."""
     try:
-        return capture_goals(goals, rocket_league.frames_log(), token, stopped_at)
+        capture = capture_goals(replay.goals, replay.players, recorded, rocket_league.frames_log(), attempt.token,
+                                attempt.stopped_at)
+        return capture, events_json(attempt, recorded, capture, match)
     except Exception as error:
         traceback.print_exc()
-        return Capture(problem=f"Capturing the goals failed unexpectedly: {error!r}")
+        capture = Capture(problem=f"Capturing the goals failed unexpectedly: {error!r}")
+        return capture, events_json(attempt, recorded, capture, match)
 
 
 def record(match: Match, replay_path: Path, renders_dir: Path, rocket_league: RocketLeague, obs: ObsRecorder,
@@ -130,20 +147,26 @@ def record(match: Match, replay_path: Path, renders_dir: Path, rocket_league: Ro
     frames = obs.frame_stats() - frames_before
     # Leaving the replay closes the logs.
     rocket_league.exit_replay()
-    capture = goal_capture(replay.goals, rocket_league, token, stopped_at)
+    attempt = Attempt(match.id, str(match.ballchasing_id), replay_path.name, PLUGIN_VERSION, token,
+                      replay.record_fps, replay.num_frames, stopped_at, seconds)
+    capture, events = goal_events(match, replay, player, attempt, rocket_league)
     partial_boost = partial_dir / f"{match.ballchasing_id}{BOOST_SUFFIX}"
     partial_boost.write_text(video_boost_csv(rocket_league.boost_log(), replay.players, stopped_at), encoding="utf-8")
     partial_pov = partial_dir / f"{match.ballchasing_id}{POV_SUFFIX}"
     partial_pov.write_text(video_pov_csv(rocket_league.pov_log(), stopped_at), encoding="utf-8")
+    partial_events = partial_dir / f"{match.ballchasing_id}{EVENTS_SUFFIX}"
+    partial_events.write_text(events, encoding="utf-8")
 
     video = renders_dir / f"{match.ballchasing_id}{VIDEO_SUFFIX}"
     boost = renders_dir / partial_boost.name
     pov = renders_dir / partial_pov.name
+    events_file = renders_dir / partial_events.name
     partial_boost.replace(boost)
     partial_pov.replace(pov)
+    partial_events.replace(events_file)
     recording.replace(video)
-    return Render(match.player, match_players(replay.players, player), video, boost, pov, seconds, frames, game_fps,
-                  capture)
+    return Render(match.player, match_players(replay.players, player), video, boost, pov, events_file, seconds,
+                  frames, game_fps, capture)
 
 
 def obs_recorder(settings: RendererSettings) -> ObsRecorder:
@@ -230,7 +253,7 @@ def main() -> None:
                 if attempts >= settings.max_attempts:
                     matches.mark_match_failed(match, f"Render failed after {attempts} attempts: {error}")
             else:
-                renders = [result.video.name, result.boost.name, result.pov.name]
+                renders = [result.video.name, result.boost.name, result.pov.name, result.events.name]
                 matches.add_match_files(match.id, MatchFolder.RENDERS, renders)
                 matches.mark_rendered(match.id, result.players)
 
@@ -241,11 +264,12 @@ def main() -> None:
         print(f"Video:    {result.video} ({result.video.stat().st_size:,} bytes)")
         print(f"Boost:    {result.boost}")
         print(f"POV log:  {result.pov}")
+        print(f"Events:   {result.events}")
         print(f"Length:   {result.seconds:.0f} s")
         print(f"Skipped:  {result.frames.render_skipped} of {result.frames.rendered} rendered frames, "
               f"{result.frames.encode_skipped} of {result.frames.encoded} encoded frames")
         print_game_fps(result.game_fps, settings.fps)
-        print_capture(result.capture)
+        print_capture(result.capture, ballchasing_goals(match))
         print(f"Run time: {time.monotonic() - started:.0f} s")
 
 
@@ -258,16 +282,22 @@ def print_game_fps(game_fps: tuple[float, ...], fps: int) -> None:
               "Raise its frame rate cap.")
 
 
-def print_capture(capture: Capture) -> None:
+def print_capture(capture: Capture, ballchasing_goals: int | None) -> None:
     if not capture.complete:
         print(f"Warning:  goal capture: {capture.problem} This match gives no shorts; the full video goes on.")
         return
-    print(f"Goals:    {len(capture.goals)}")
+    print(f"Goals:    {len(capture.goals)}, {capture.recorded_player_goals} by the recorded player")
     for event in capture.goals:
         goal, shown = event.goal, event.time
+        credit = ("recorded player" if event.by_recorded_player
+                  else None if event.scorer.match == ScorerMatch.RESOLVED else f"not credited: {event.scorer.match}")
         when = (f"{-shown.seconds_to_end:.3f} s before the end" if shown.seconds_to_end is not None
                 else f"{shown.status}: {shown.reason}")
-        print(f"  {event.order}:      {goal.player_name} ({goal.team}), frame {goal.frame}, {when}")
+        print(f"  {event.order}:      {goal.player_name} ({goal.team}{f', {credit}' if credit else ''}), "
+              f"frame {goal.frame}, {when}")
+    if ballchasing_goals is not None and ballchasing_goals != capture.recorded_player_goals:
+        print(f"Warning:  ballchasing counts {ballchasing_goals} goals for the recorded player, the replay "
+              f"{capture.recorded_player_goals}.")
 
 
 if __name__ == "__main__":

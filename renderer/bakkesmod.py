@@ -96,10 +96,13 @@ def read_log(path: Path, what: str) -> str:
 
 @dataclass(frozen=True)
 class LoadedReplay:
-    """The replay the plugin loaded: its players, and its goals, or None if the plugin could not read them."""
+    """The replay the plugin loaded: its players, its goals, or None if the plugin could not read them, how many frames
+    it has and how many it recorded a second."""
 
     players: tuple[ReplayPlayer, ...]
     goals: ReplayGoals | None
+    num_frames: int
+    record_fps: float
 
 
 class RocketLeague:
@@ -174,7 +177,7 @@ class RocketLeague:
         if status["file_corrupted"]:
             raise ReplayRejected("Rocket League reports the replay file as corrupted.")
         return LoadedReplay(tuple(ReplayPlayer.from_status(player) for player in status["players"]),
-                            ReplayGoals.from_status(status))
+                            ReplayGoals.from_status(status), status["num_frames"], status["record_fps"])
 
     def view(self, player: ReplayPlayer) -> None:
         """Follow the player in player view, with the HUD the plugin sets."""

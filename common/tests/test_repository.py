@@ -582,6 +582,16 @@ def test_a_re_render_is_a_new_generation_that_leaves_a_finished_short_alone(matc
     assert highlights.short_of(video_id) == replace(short, state=ShortState.READY)
 
 
+def test_a_match_rendered_again_since_its_plays_were_picked_is_told_apart(matches, highlights):
+    video_id, ids = video(matches)
+    short = highlights.save_pick(video_id, short_pick(matches, highlights, *ids), SHORTS)
+    assert highlights.rerendered_matches(short.id) == []
+
+    matches.mark_rendered(ids[1], [MatchPlayer("tom", "blue", pov=True)], capture(goal(1)))
+
+    assert highlights.rerendered_matches(short.id) == [ids[1]]
+
+
 def test_a_claimed_short_is_skipped_by_another_job_and_rolled_back_if_the_job_fails(matches, highlights, database):
     first, second = video(matches)[0], video(matches)[0]
     for video_id in (first, second):
@@ -620,16 +630,15 @@ def test_a_rendered_short_keeps_its_file_and_counts_the_try_that_made_it(matches
     ).fetchone() == (f"rendered/{short.key}/short.mp4", 1080, 1920, 60.0, 42.5, 12_345_678)
 
 
-@pytest.mark.parametrize("counted, attempts", [(True, 1), (False, 0)])
-def test_a_short_that_cannot_be_rendered_keeps_why(matches, highlights, counted, attempts):
+def test_a_short_that_cannot_be_rendered_keeps_why(matches, highlights):
     video_id, ids = video(matches)
     short = highlights.save_pick(video_id, short_pick(matches, highlights, ids[0]), SHORTS)
 
-    highlights.mark_render_failed(short.id, "The short lasts 61.0 s.", counted)
+    highlights.mark_render_failed(short.id, "The short lasts 61.0 s.")
 
     failed = highlights.short_of(video_id)
     assert (failed.state, failed.failed_stage, failed.error, failed.attempts) == (
-        ShortState.FAILED, ShortStage.RENDER, "The short lasts 61.0 s.", attempts)
+        ShortState.FAILED, ShortStage.RENDER, "The short lasts 61.0 s.", 1)
 
 
 def test_only_a_short_that_waits_to_be_rendered_changes_its_render(matches, highlights):

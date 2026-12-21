@@ -334,6 +334,22 @@ class HighlightRepository(Database):
             ).fetchone()
             yield self._to_short(row) if row else None
 
+    def rerendered_matches(self, short_id: int) -> list[int]:
+        """The matches of the short's plays that were rendered again since the plays were picked: the times of their
+        plays are those of an earlier recording."""
+        rows = self._connection.execute(
+            """
+            SELECT DISTINCT short_plays.match_id
+            FROM short_plays
+            JOIN replay_events ON replay_events.id = short_plays.event_id
+            JOIN matches ON matches.id = short_plays.match_id
+            WHERE short_plays.short_id = %s AND matches.render_token IS DISTINCT FROM replay_events.render_token
+            ORDER BY short_plays.match_id
+            """,
+            (short_id,),
+        ).fetchall()
+        return [match_id for (match_id,) in rows]
+
     def mark_short_rendered(self, short_id: int, video_path: str, media: ShortMedia) -> None:
         """Record the short's file, made and checked, at `video_path` relative to folders.shorts, and count the try
         that made it. Raises LookupError unless the short waits to be rendered."""
@@ -345,11 +361,10 @@ class HighlightRepository(Database):
             media.size_bytes,
         )
 
-    def mark_render_failed(self, short_id: int, error: str, counted: bool = True) -> None:
-        """Record that the short can't be rendered, and why. `counted` counts a try that failed: giving up on a short
-        whose tries are used up isn't one. Raises LookupError unless the short waits to be rendered."""
-        attempts = ", attempts = attempts + 1" if counted else ""
-        self._update_unrendered(short_id, f"state = %s, failed_stage = %s, error = %s{attempts}",
+    def mark_render_failed(self, short_id: int, error: str) -> None:
+        """Record that the short's try failed and it can't be rendered, and why. Raises LookupError unless it waits to
+        be rendered."""
+        self._update_unrendered(short_id, "state = %s, failed_stage = %s, error = %s, attempts = attempts + 1",
                                 ShortState.FAILED.value, ShortStage.RENDER.value, error)
 
     def record_render_retry(self, short_id: int, error: str) -> None:

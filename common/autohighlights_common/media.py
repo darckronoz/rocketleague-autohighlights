@@ -77,13 +77,21 @@ def failure(command: list[str], returncode: int, stderr: str) -> MediaError:
     return MediaError(f"{command[0]} exited with code {returncode}{ending}", returncode, stderr)
 
 
-def exit_unless_match_fault(error: MediaError) -> None:
-    """Exit without failing the match if ffmpeg or ffprobe failed because of the machine, not the video: it was
-    stopped by a signal, such as when memory runs out, or the disk is full. Returns if the video is at fault."""
+def machine_fault(error: MediaError) -> JobExit | None:
+    """How to exit if ffmpeg or ffprobe failed because of the machine, not the video: TEMPORARY if it was stopped by
+    a signal, such as when memory runs out, SETUP if the disk is full. None if the video is at fault."""
     if error.returncode is not None and error.returncode < 0:
-        exit_job(JobExit.TEMPORARY, str(error))
+        return JobExit.TEMPORARY
     if DISK_FULL in error.stderr:
-        exit_job(JobExit.SETUP, str(error))
+        return JobExit.SETUP
+    return None
+
+
+def exit_unless_match_fault(error: MediaError) -> None:
+    """Exit without failing the match if ffmpeg or ffprobe failed because of the machine, not the video (see
+    `machine_fault`). Returns if the video is at fault."""
+    if (code := machine_fault(error)) is not None:
+        exit_job(code, str(error))
 
 
 def run(command: list[str]) -> str:

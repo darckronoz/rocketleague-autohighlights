@@ -14,6 +14,7 @@ from autohighlights_common.media import (
     VideoStream,
     exit_unless_match_fault,
     failure,
+    machine_fault,
     probe,
     probe_details,
 )
@@ -152,3 +153,12 @@ def test_exit_unless_match_fault_exits_setup_when_the_disk_is_full():
                                    MediaError("render.mp4 has no video stream.")])
 def test_exit_unless_match_fault_returns_when_the_video_is_at_fault(error):
     exit_unless_match_fault(error)
+
+
+@pytest.mark.parametrize("error, code", [
+    (failure(["ffmpeg"], -9, ""), JobExit.TEMPORARY),
+    (failure(["ffmpeg"], 1, f"Error writing trailer of out.mp4: {media.DISK_FULL}"), JobExit.SETUP),
+    (failure(["ffmpeg"], 1, "Invalid data found when processing input"), None),
+])
+def test_machine_fault_tells_how_to_exit_when_the_machine_is_at_fault(error, code):
+    assert machine_fault(error) == code

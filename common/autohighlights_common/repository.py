@@ -7,6 +7,7 @@ from datetime import datetime
 from psycopg.types.json import Jsonb
 
 from autohighlights_common.database import Database
+from autohighlights_common.highlights import GoalCapture, save_capture
 from autohighlights_common.matches import (
     Match,
     MatchFile,
@@ -249,9 +250,13 @@ class MatchRepository(Database):
         self._update_match(match_id, "status = %s, replay_stats = %s", MatchStatus.DOWNLOADED.value,
                            Jsonb(stats.to_dict()))
 
-    def mark_rendered(self, match_id: int, players: Sequence[MatchPlayer]) -> None:
-        self._update_match(match_id, "status = %s, replay_players = %s", MatchStatus.RENDERED.value,
-                           Jsonb([entry.to_dict() for entry in players]))
+    def mark_rendered(self, match_id: int, players: Sequence[MatchPlayer], capture: GoalCapture) -> str | None:
+        """Mark the match rendered, with its players and what the renderer got of its goals (see `save_capture`).
+        Returns the goal capture's problem as saved, or None if its goals are saved: a problem never stops the match."""
+        with self._connection.transaction():
+            self._update_match(match_id, "status = %s, replay_players = %s", MatchStatus.RENDERED.value,
+                               Jsonb([entry.to_dict() for entry in players]))
+            return save_capture(self._connection, match_id, capture)
 
     def add_render_attempt(self, match_id: int) -> int:
         """Count a failed render attempt and return how many there have been."""

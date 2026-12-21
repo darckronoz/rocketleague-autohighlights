@@ -2,7 +2,10 @@
 throwaway container (see README.md). The tests make a database of their own there and drop it at the end."""
 
 import os
+import re
 from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from uuid import uuid4
@@ -12,6 +15,21 @@ import pytest
 from psycopg import sql
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
 
+from autohighlights_common.highlights import (
+    CaptureState,
+    FrameTimeStatus,
+    GoalCapture,
+    HighlightRepository,
+    MatchGoals,
+    ReplayEvent,
+    ReplayPlayer,
+    ScorerMatch,
+    ShortLayout,
+    ShortPick,
+    ShortPlay,
+    ShortState,
+    SkipReason,
+)
 from autohighlights_common.matches import (
     MatchFile,
     MatchFolder,
@@ -24,35 +42,51 @@ from autohighlights_common.matches import (
     Replay,
 )
 from autohighlights_common.repository import MatchRepository
+from autohighlights_common.settings import EditorJobSettings
+from autohighlights_common.testing import example_settings
 from autohighlights_common.videos import VideoQueue, VideoStatus
 
 DSN = os.getenv("REPOSITORY_TEST_DSN")
 MIGRATIONS = Path(__file__).resolve().parents[2] / "db" / "migrations"
+SHORTS_MIGRATION = MIGRATIONS / "20261221180000_add_shorts.sql"
 NOW = datetime(2026, 12, 16, 12, tzinfo=timezone.utc)
 SEASON, PLAYLIST = 24, "ranked-doubles"
 TOM = ProPlayer("tom", "steam", "1", "blue", on_winning_team=True)
 POTATO = ProPlayer("Potato", "steam", "2", "orange")
+TOM_IN_REPLAY = ReplayPlayer("Steam|1|0", "tom", "blue", "steam", "1", "")
+SHORTS = example_settings(EditorJobSettings).shorts
 
 pytestmark = pytest.mark.skipif(not DSN, reason="REPOSITORY_TEST_DSN is not set")
+
+
+@contextmanager
+def new_database() -> Iterator[str]:
+    """A new, empty database on the test server, as its DSN. It is dropped at the end."""
+    name = f"autohighlights_test_{uuid4().hex}"
+    with psycopg.connect(DSN, autocommit=True) as server:
+        server.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))
+        try:
+            yield make_conninfo(DSN, dbname=name)
+        finally:
+            server.execute(sql.SQL("DROP DATABASE {} WITH (FORCE)").format(sql.Identifier(name)))
+
+
+def migrate(dsn: str, *migrations: Path, down: bool = False) -> None:
+    """Apply each migration's up section, or its down section, as dbmate does."""
+    with psycopg.connect(dsn) as connection:
+        for migration in migrations:
+            up, rollback = migration.read_text(encoding="utf-8").split("-- migrate:down")
+            connection.execute(rollback if down else up)
 
 
 @pytest.fixture(scope="module")
 def database() -> Iterator[dict]:
     """A new database with every migration applied, as connection settings."""
-    name = f"autohighlights_test_{uuid4().hex}"
-    with psycopg.connect(DSN, autocommit=True) as server:
-        server.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))
-        try:
-            dsn = make_conninfo(DSN, dbname=name)
-            with psycopg.connect(dsn) as connection:
-                for migration in sorted(MIGRATIONS.glob("*.sql")):
-                    up = migration.read_text(encoding="utf-8").split("-- migrate:down")[0]
-                    connection.execute(up)
-            settings = conninfo_to_dict(dsn)
-            yield {"host": settings["host"], "port": int(settings.get("port", 5432)), "dbname": name,
-                   "user": settings["user"], "password": settings["password"]}
-        finally:
-            server.execute(sql.SQL("DROP DATABASE {} WITH (FORCE)").format(sql.Identifier(name)))
+    with new_database() as dsn:
+        migrate(dsn, *sorted(MIGRATIONS.glob("*.sql")))
+        settings = conninfo_to_dict(dsn)
+        yield {"host": settings["host"], "port": int(settings.get("port", 5432)), "dbname": settings["dbname"],
+               "user": settings["user"], "password": settings["password"]}
 
 
 @pytest.fixture
@@ -60,6 +94,12 @@ def matches(database) -> Iterator[MatchRepository]:
     with MatchRepository(**database) as repository:
         repository._connection.execute("TRUNCATE matches, videos, match_files, video_files, replay_events, shorts, "
                                        "short_plays RESTART IDENTITY")
+        yield repository
+
+
+@pytest.fixture
+def highlights(database, matches) -> Iterator[HighlightRepository]:
+    with HighlightRepository(**database) as repository:
         yield repository
 
 
@@ -86,9 +126,19 @@ def stats(score: int, goals: int = 0) -> MatchStats:
     return MatchStats(False, (PlayerStats("steam", "1", "blue", score=score, goals=goals),))
 
 
-def render(matches: MatchRepository, match_id: int, score: int = 0) -> None:
+def goal(order: int, **changes) -> ReplayEvent:
+    """A goal of tom's, timed on the video, with `changes`."""
+    return replace(ReplayEvent(order, 300 * order, "tom", "blue", ScorerMatch.RESOLVED, TOM_IN_REPLAY, True,
+                               FrameTimeStatus.OK, -300.0 + 60 * order), **changes)
+
+
+def capture(*events: ReplayEvent, token: str | None = None, problem: str | None = None) -> GoalCapture:
+    return GoalCapture(token or uuid4().hex, 1, events, problem)
+
+
+def render(matches: MatchRepository, match_id: int, score: int = 0, goals: GoalCapture | None = None) -> str | None:
     matches.mark_downloaded(match_id, stats(score))
-    matches.mark_rendered(match_id, [MatchPlayer("tom", "blue", pov=True)])
+    return matches.mark_rendered(match_id, [MatchPlayer("tom", "blue", pov=True)], goals or capture())
 
 
 def edited_video(matches: MatchRepository) -> int:
@@ -348,3 +398,234 @@ def test_counts_by_status(matches):
 
     assert (counts[VideoStatus.INCOMPLETE], counts[VideoStatus.EDITED], counts[VideoStatus.CLEANED]) == (1, 1, 0)
     assert matches.count_failed_matches() == 1
+
+
+# --- The goals of the rendered matches ---
+
+def saved(goals: tuple[ReplayEvent, ...]) -> list[ReplayEvent]:
+    """The goals without their row's ID, as they were before they were saved."""
+    assert all(isinstance(each.id, int) for each in goals)
+    return [replace(each, id=None) for each in goals]
+
+
+def event_rows(matches: MatchRepository, match_id: int) -> list[tuple[str, int]]:
+    return matches._connection.execute("SELECT render_token, event_order FROM replay_events WHERE match_id = %s "
+                                       "ORDER BY id", (match_id,)).fetchall()
+
+
+def test_a_complete_capture_saves_every_goal_with_its_credit_and_its_time(matches, highlights):
+    _, (match_id, _) = video(matches)
+    goals = (
+        goal(1),
+        goal(2, scorer_name="Potato", scorer_team="orange", scorer_match=ScorerMatch.NOT_FOUND, scorer=None,
+             by_recorded_player=False),
+        goal(3, time_status=FrameTimeStatus.OUTSIDE_SPAN, seconds_to_end=None,
+             time_reason="Frame 900 showed 0.50 s after the recording stopped."),
+    )
+
+    assert render(matches, match_id, goals=capture(*goals)) is None
+
+    [match_goals] = highlights.match_goals([match_id])
+    assert (match_goals.match_id, match_goals.state, match_goals.problem) == (match_id, CaptureState.COMPLETE, None)
+    assert saved(match_goals.goals) == list(goals)
+
+
+def test_a_match_without_goals_is_a_complete_capture(matches, highlights):
+    _, (match_id, _) = video(matches)
+
+    assert render(matches, match_id) is None
+
+    assert highlights.match_goals([match_id])[0].state == CaptureState.COMPLETE
+    assert highlights.match_goals([match_id])[0].goals == ()
+
+
+def test_a_capture_problem_is_saved_without_goals(matches, highlights):
+    _, (match_id, _) = video(matches)
+    problem = "The frames log ends 2.00 s before the recording did."
+
+    assert render(matches, match_id, goals=capture(problem=problem)) == problem
+
+    assert highlights.match_goals([match_id]) == [MatchGoals(match_id, CaptureState.PROBLEM, problem=problem)]
+    assert event_rows(matches, match_id) == []
+
+
+def test_matches_not_rendered_or_rendered_before_goals_were_captured_give_no_goals_without_failing(matches, highlights):
+    _, (old, waiting) = video(matches)
+    render(matches, old, goals=capture(goal(1)))
+    matches._connection.execute("UPDATE matches SET render_token = NULL, events_version = NULL WHERE id = %s", (old,))
+
+    assert [(each.match_id, each.state) for each in highlights.match_goals([waiting, old])] == [
+        (waiting, CaptureState.UNAVAILABLE), (old, CaptureState.UNAVAILABLE)]
+
+
+def test_match_goals_refuses_a_match_that_does_not_exist(highlights):
+    with pytest.raises(LookupError, match=r"Matches \[404\] do not exist"):
+        highlights.match_goals([404])
+
+
+def test_saving_the_same_capture_twice_adds_nothing(matches, highlights):
+    _, (match_id, _) = video(matches)
+    goals = capture(goal(1), goal(2))
+
+    render(matches, match_id, goals=goals)
+    matches.mark_rendered(match_id, [MatchPlayer("tom", "blue", pov=True)], goals)
+
+    assert event_rows(matches, match_id) == [(goals.token, 1), (goals.token, 2)]
+    assert len(highlights.match_goals([match_id])[0].goals) == 2
+
+
+def test_goals_the_db_refuses_leave_the_match_rendered_with_the_reason(matches, highlights):
+    _, (match_id, _) = video(matches)
+
+    problem = render(matches, match_id, goals=capture(goal(1), goal(2, seconds_to_end=1.5)))
+
+    assert problem.startswith("Saving the goals failed: new row for relation \"replay_events\" violates check "
+                              "constraint \"replay_events_seconds_to_end_check\"")
+    assert matches.match_progress(match_id).status == MatchStatus.RENDERED
+    assert highlights.match_goals([match_id])[0].state == CaptureState.PROBLEM
+    assert event_rows(matches, match_id) == []
+
+
+def test_the_goals_stay_once_the_cleaner_deleted_the_match_s_files(matches, highlights):
+    video_id, (match_id, _) = video(matches)
+    render(matches, match_id, goals=capture(goal(1)))
+    matches.add_match_files(match_id, MatchFolder.RENDERS, ["a.mp4", "a.events.json"])
+
+    matches.forget_match_files(match_id)
+    matches.forget_video_files(video_id)
+
+    assert len(highlights.match_goals([match_id])[0].goals) == 1
+
+
+def short_pick(matches: MatchRepository, highlights: HighlightRepository, *match_ids: int) -> ShortPick:
+    """A pick of the first goal of each match, rendered with one goal of tom's each."""
+    for match_id in match_ids:
+        render(matches, match_id, goals=capture(goal(1)))
+    plays = []
+    for match_goals in highlights.match_goals(match_ids):
+        event = match_goals.goals[0]
+        plays.append(ShortPlay(match_goals.match_id, event.id, 10.0, 22.0, 25.0))
+    return ShortPick(tuple(plays), ShortLayout.BLURRED_BACKGROUND)
+
+
+def test_a_pick_is_saved_once_so_a_retry_never_chooses_another_one(matches, highlights):
+    video_id, ids = video(matches)
+    pick = short_pick(matches, highlights, *reversed(ids))
+
+    short = highlights.save_pick(video_id, pick, SHORTS)
+    again = highlights.save_pick(video_id, ShortPick(skip_reason=SkipReason.NO_ELIGIBLE_GOALS),
+                                 SHORTS.model_copy(update={"enabled": True}))
+
+    assert again == short == highlights.short_of(video_id)
+    assert re.fullmatch(rf"v{video_id}-[0-9a-f]{{8}}", short.key)
+    assert (short.state, short.layout, short.skip_reason, short.attempts) == (
+        ShortState.PENDING_RENDER, ShortLayout.BLURRED_BACKGROUND, None, 0)
+    assert short.plays == pick.plays
+    assert short.settings == SHORTS.model_dump(mode="json")
+
+
+def test_a_video_without_a_short_keeps_the_reason(matches, highlights):
+    video_id, _ = video(matches)
+
+    short = highlights.save_pick(video_id, ShortPick(skip_reason=SkipReason.UNDER_MIN_LENGTH), SHORTS)
+
+    assert (short.state, short.layout, short.skip_reason, short.plays) == (
+        ShortState.SKIPPED, None, SkipReason.UNDER_MIN_LENGTH, ())
+    assert highlights.short_of(video_id + 1) is None
+
+
+def test_a_pick_only_takes_the_video_s_own_matches(matches, highlights):
+    video_id, _ = video(matches)
+    other_video, other_ids = video(matches)
+    pick = short_pick(matches, highlights, other_ids[0])
+
+    with pytest.raises(LookupError, match=rf"Matches \[{other_ids[0]}\] are not in video {video_id}"):
+        highlights.save_pick(video_id, pick, SHORTS)
+    with pytest.raises(LookupError, match=r"Video 404 does not exist"):
+        highlights.save_pick(404, pick, SHORTS)
+
+    assert highlights.short_of(video_id) is None
+
+
+def test_a_re_render_is_a_new_generation_that_leaves_a_finished_short_alone(matches, highlights):
+    video_id, ids = video(matches)
+    short = highlights.save_pick(video_id, short_pick(matches, highlights, *ids), SHORTS)
+    matches._connection.execute(
+        """
+        UPDATE shorts SET state = 'ready', video_path = %s, package_path = %s, width = 1080, height = 1920, fps = 60,
+                          duration_seconds = 30.5, size_bytes = 1000, metadata = '{}', metadata_version = 1
+        WHERE id = %s
+        """,
+        (f"ready/{short.key}/short.mp4", f"ready/{short.key}", short.id),
+    )
+    [(old_token, _)] = event_rows(matches, ids[0])
+
+    again = capture(goal(1, frame=320), goal(2))
+    matches.mark_rendered(ids[0], [MatchPlayer("tom", "blue", pov=True)], again)
+
+    assert event_rows(matches, ids[0]) == [(old_token, 1), (again.token, 1), (again.token, 2)]
+    assert saved(highlights.match_goals([ids[0]])[0].goals) == list(again.events)
+    assert highlights.short_of(video_id) == replace(short, state=ShortState.READY)
+
+
+def test_a_claimed_short_is_skipped_by_another_job_and_rolled_back_if_the_job_fails(matches, highlights, database):
+    first, second = video(matches)[0], video(matches)[0]
+    for video_id in (first, second):
+        highlights.save_pick(video_id, ShortPick(skip_reason=SkipReason.NO_TRUSTWORTHY_GOALS), SHORTS)
+    highlights._connection.execute("UPDATE shorts SET state = 'pending_render', layout = 'blurred_background', "
+                                   "skip_reason = NULL")
+
+    with pytest.raises(RuntimeError), highlights.claim_next_short(ShortState.PENDING_RENDER) as short:
+        assert short.video_id == first
+        highlights._connection.execute("UPDATE shorts SET attempts = 1 WHERE id = %s", (short.id,))
+        with HighlightRepository(**database) as other, other.claim_next_short(ShortState.PENDING_RENDER) as next_one:
+            assert next_one.video_id == second
+        raise RuntimeError
+
+    assert highlights.short_of(first).attempts == 0
+    with highlights.claim_next_short(ShortState.READY) as nothing:
+        assert nothing is None
+
+
+@pytest.mark.parametrize("change", [
+    "state = 'ready'",
+    "state = 'failed'",
+    "state = 'skipped'",
+    "video_path = '../short.mp4'",
+    "video_path = '/short.mp4'",
+    "package_path = 'ready/../..'",
+    "metadata = '{}'",
+])
+def test_the_db_refuses_a_short_in_an_impossible_state(matches, highlights, change):
+    video_id, ids = video(matches)
+    highlights.save_pick(video_id, short_pick(matches, highlights, ids[0]), SHORTS)
+
+    with pytest.raises(psycopg.errors.CheckViolation):
+        matches._connection.execute(f"UPDATE shorts SET {change}")
+
+
+def test_a_play_s_match_is_always_its_goal_s(matches, highlights):
+    video_id, ids = video(matches)
+    short = highlights.save_pick(video_id, short_pick(matches, highlights, *ids), SHORTS)
+    matches._connection.execute("DELETE FROM short_plays")
+
+    with pytest.raises(psycopg.errors.ForeignKeyViolation):
+        matches._connection.execute(
+            "INSERT INTO short_plays VALUES (%s, 1, %s, %s, 1.0, 2.0, 3.0)",
+            (short.id, ids[1], short.plays[0].event_id),
+        )
+
+
+def test_the_shorts_migration_rolls_back_and_applies_again():
+    with new_database() as dsn:
+        migrate(dsn, *sorted(MIGRATIONS.glob("*.sql")))
+        migrate(dsn, SHORTS_MIGRATION, down=True)
+        with psycopg.connect(dsn) as connection:
+            tables = {name for (name,) in connection.execute(
+                "SELECT table_name FROM information_schema.tables WHERE table_schema = 'public'").fetchall()}
+            columns = {name for (name,) in connection.execute(
+                "SELECT column_name FROM information_schema.columns WHERE table_name = 'matches'").fetchall()}
+        assert tables == {"matches", "videos", "match_files", "video_files"}
+        assert not {"render_token", "events_version", "goal_capture_problem"} & columns
+
+        migrate(dsn, SHORTS_MIGRATION)

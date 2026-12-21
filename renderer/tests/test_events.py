@@ -3,7 +3,7 @@ import unicodedata
 
 import pytest
 
-from autohighlights_common.highlights import FrameTimeStatus, ReplayPlayer, ScorerMatch
+from autohighlights_common.highlights import FrameTimeStatus, GoalCapture, ReplayEvent, ReplayPlayer, ScorerMatch
 
 from errors import CaptureProblem
 from events import (
@@ -15,6 +15,7 @@ from events import (
     Scorer,
     capture_goals,
     events_document,
+    goal_capture,
     match_scorer,
 )
 from video_log import FrameTime
@@ -247,3 +248,26 @@ def test_the_events_document_of_a_failed_capture_says_why_and_has_no_goals():
     assert document["team_scores"] is None
     assert document["timing"] is None
     assert document["recorded_player_goals"] == {"credited": None, "ballchasing": None}
+
+
+# --- goal_capture ---
+
+def test_the_db_gets_each_goal_with_its_scorer_and_time():
+    teammate_goal = ReplayGoal(2400, "Seikoo", "blue")
+    ghost_goal = ReplayGoal(9000, "Ghost", "orange")
+    result = capture(ReplayGoals((ZETA_GOAL, teammate_goal, ghost_goal), {"blue": 2, "orange": 1}))
+
+    goals = goal_capture(result, TOKEN)
+
+    assert goals == GoalCapture(TOKEN, 1, (
+        ReplayEvent(1, 1200, "Zeta", "blue", ScorerMatch.RESOLVED, ZETA, True, FrameTimeStatus.OK, -60.0),
+        ReplayEvent(2, 2400, "Seikoo", "blue", ScorerMatch.RESOLVED, SEIKOO, False, FrameTimeStatus.OK, -20.0),
+        ReplayEvent(3, 9000, "Ghost", "orange", ScorerMatch.NOT_FOUND, None, False, FrameTimeStatus.OUTSIDE_SPAN,
+                    None, result.goals[2].time.reason),
+    ))
+
+
+def test_the_db_gets_a_capture_problem_without_goals():
+    goals = goal_capture(Capture(problem="The frames log has no samples."), TOKEN)
+
+    assert goals == GoalCapture(TOKEN, 1, (), "The frames log has no samples.")

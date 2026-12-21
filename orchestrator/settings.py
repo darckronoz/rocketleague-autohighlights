@@ -8,10 +8,10 @@ import tomllib
 from collections.abc import Iterable, Mapping
 from datetime import timedelta
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Self
 
 import tomlkit
-from pydantic import Field, ValidationError
+from pydantic import Field, ValidationError, model_validator
 from tomlkit.exceptions import InvalidStringError, ParseError
 from tomlkit.items import AbstractTable, Array, Item, String
 
@@ -43,7 +43,7 @@ MESSAGES = {
 }
 # The folders the jobs use, which the orchestrator passes as <NAME>_HOST_DIR: Docker Compose mounts them in the jobs'
 # containers, and the renderer reads them.
-JOB_FOLDERS = ("replays", "renders", "edits", "thumbnails", "assets")
+JOB_FOLDERS = ("replays", "renders", "edits", "thumbnails", "assets", "shorts")
 # The longest value Windows allows in one environment variable, in UTF-16 code units.
 MAX_VARIABLE_LENGTH = 32_767
 # Held while settings.toml is saved, so two saves at once can't each miss the other's change.
@@ -91,9 +91,30 @@ class FolderSettings(Section):
     thumbnails: Folder
     assets: Folder
     logs: Folder
+    shorts: Folder
 
     def path(self, name: str) -> Path:
         return folder_path(getattr(self, name))
+
+    @model_validator(mode="after")
+    def shorts_apart(self) -> Self:
+        """The ready shorts stay until you delete them: no job may delete files in their folder, nor make shorts in the
+        folders the cleaner empties."""
+        shorts = self.path("shorts")
+        conflicts = []
+        for name in type(self).model_fields:
+            if name == "shorts":
+                continue
+            other = self.path(name)
+            if shorts == other:
+                conflicts.append(f"shorts ({shorts}) must not be the same folder as {name}")
+            elif shorts.is_relative_to(other):
+                conflicts.append(f"shorts ({shorts}) must not be inside {name} ({other})")
+            elif other.is_relative_to(shorts):
+                conflicts.append(f"shorts ({shorts}) must not be around {name} ({other})")
+        if conflicts:
+            raise ValueError("; ".join(conflicts))
+        return self
 
 
 # Keys the .env file held before settings.toml, and what replaced each one. A run refuses them, so an old value is
@@ -277,8 +298,12 @@ def check_settings(raw: Mapping[str, Any]) -> Settings:
     try:
         settings = Settings.model_validate(raw)
     except ValidationError as error:
-        raise SettingsError(*(f"{where or 'the file'} in {SETTINGS_FILE.name}: {message}."
-                              for where, message in error_details(error, MESSAGES))) from None
+        missing_sections = {name for name in Settings.model_fields if name not in raw}
+        raise SettingsError(*(
+            f"[{where}] is missing from {SETTINGS_FILE.name}. Copy the whole section from {EXAMPLE_FILE.name}."
+            if where in missing_sections else f"{where or 'the file'} in {SETTINGS_FILE.name}: {message}."
+            for where, message in error_details(error, MESSAGES)
+        )) from None
     if too_long := [variable_too_long(name, value) for name, value in job_variables(settings).items()
                     if utf16_length(value) > MAX_VARIABLE_LENGTH]:
         raise SettingsError(*too_long)

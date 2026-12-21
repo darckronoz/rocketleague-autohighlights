@@ -36,6 +36,9 @@ thumbnails = "data/thumbnails"
 assets = "data/assets"
 # The orchestrator's daily logs. They are never deleted.
 logs = "data/logs"
+# The shorts: those being made, and those ready for you to upload, which are never deleted. Not the same as another
+# folder here, nor inside or around one.
+shorts = "data/shorts"
 
 [channel]
 # The language of the videos: YouTube's default language for each one, and the language of the overlay pages. The

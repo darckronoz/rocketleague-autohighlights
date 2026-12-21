@@ -75,12 +75,67 @@ def test_check_settings_lists_every_missing_unknown_and_invalid_setting():
         check_settings(raw)
 
     assert error.value.problems == (
-        "channel in settings.toml: missing. Copy it from settings.example.toml.",
+        "[channel] is missing from settings.toml. Copy the whole section from settings.example.toml.",
         "scraper.days_back in settings.toml: missing. Copy it from settings.example.toml.",
         "scraper.day_back in settings.toml: unknown setting. Remove it, or check its name in settings.example.toml.",
         "renderer.fps in settings.toml: Input should be a valid integer.",
         "extra in settings.toml: unknown setting. Remove it, or check its name in settings.example.toml.",
     )
+
+
+def test_a_settings_file_without_the_shorts_says_what_to_add_and_stays_as_it_is(tmp_path):
+    path = tmp_path / "settings.toml"
+    example = EXAMPLE_FILE.read_text(encoding="utf-8")
+    without_shorts = example[:example.index("\n# The vertical shorts")].replace('shorts = "data/shorts"\n', "")
+    path.write_text(without_shorts, encoding="utf-8")
+
+    with pytest.raises(SettingsError) as error:
+        check_settings(read_settings_file(path))
+
+    assert error.value.problems == (
+        "folders.shorts in settings.toml: missing. Copy it from settings.example.toml.",
+        "[shorts] is missing from settings.toml. Copy the whole section from settings.example.toml.",
+    )
+    assert path.read_text(encoding="utf-8") == without_shorts
+
+
+@pytest.mark.parametrize("shorts, problem", [
+    ("data/renders", "shorts ({renders}) must not be the same folder as renders"),
+    ("data/renders/../renders", "shorts ({renders}) must not be the same folder as renders"),
+    ("data/renders/shorts", "shorts ({renders_shorts}) must not be inside renders ({renders})"),
+    ("data/logs/shorts", "shorts ({logs_shorts}) must not be inside logs ({logs})"),
+])
+def test_the_shorts_folder_must_be_apart_from_the_other_folders(shorts, problem):
+    raw = copy.deepcopy(EXAMPLE_SETTINGS)
+    raw["folders"]["shorts"] = shorts
+
+    with pytest.raises(SettingsError) as error:
+        check_settings(raw)
+
+    data = REPO_DIR / "data"
+    paths = {"renders": data / "renders", "renders_shorts": data / "renders" / "shorts", "logs": data / "logs",
+             "logs_shorts": data / "logs" / "shorts"}
+    assert error.value.problems == (f"folders in settings.toml: {problem.format(**paths)}.",)
+
+
+def test_the_shorts_folder_must_not_hold_another_folder(tmp_path):
+    raw = copy.deepcopy(EXAMPLE_SETTINGS)
+    raw["folders"] |= {"shorts": str(tmp_path), "edits": str(tmp_path / "edits"),
+                       "thumbnails": str(tmp_path / "a" / "thumbnails")}
+
+    with pytest.raises(SettingsError) as error:
+        check_settings(raw)
+
+    assert error.value.problems == (
+        f"folders in settings.toml: shorts ({tmp_path}) must not be around edits ({tmp_path / 'edits'}); "
+        f"shorts ({tmp_path}) must not be around thumbnails ({tmp_path / 'a' / 'thumbnails'}).",)
+
+
+def test_the_shorts_folder_may_be_anywhere_else(tmp_path):
+    raw = copy.deepcopy(EXAMPLE_SETTINGS)
+    raw["folders"]["shorts"] = str(tmp_path / "shorts")
+
+    assert check_settings(raw).folders.path("shorts") == tmp_path / "shorts"
 
 
 def test_check_settings_refuses_settings_too_long_to_pass_to_a_job():
@@ -101,7 +156,7 @@ def test_job_environment_passes_the_folders_as_absolute_paths():
 
     assert {name: environment[name] for name in environment if name.endswith("_HOST_DIR")} == {
         f"{name}_HOST_DIR": str(REPO_DIR / "data" / name.lower())
-        for name in ("REPLAYS", "RENDERS", "EDITS", "THUMBNAILS", "ASSETS")
+        for name in ("REPLAYS", "RENDERS", "EDITS", "THUMBNAILS", "ASSETS", "SHORTS")
     }
 
 

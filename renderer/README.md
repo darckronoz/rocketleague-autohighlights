@@ -15,13 +15,14 @@ On each run it:
 5. Follows that pro in player view, using their own camera settings and ball cam, as they played.
    - The replay controls and name tags are hidden.
    - The scoreboard, the clock and the pro's boost meter stay.
-6. Brings Rocket League to the foreground, starts recording and resumes the replay. From then on, the plugin logs every player's boost, and the followed pro's car, the ball and the camera, on every frame the game draws.
+6. Brings Rocket League to the foreground, starts recording and resumes the replay. From then on, the plugin logs every player's boost, the followed pro's car, the ball and the camera, and the replay frame shown, on every frame the game draws.
 7. When the replay ends, it stops recording and saves the video as `<folders.renders>/<ballchasing_id>.mp4`: at the size and frame rate of `[renderer]` in `settings.toml` (2560x1440 at 60 fps in the example), H.264, with game sound. Then it goes back to the main menu.
    - Next to the video it saves the boost log as `<ballchasing_id>.boost.csv`, with the players in `replay_players` order. The editor draws its HUD from it. See the editor's [boost timeline](../editor/README.md#boost-timeline).
    - It also saves the POV log as `<ballchasing_id>.pov.csv`. The metadata job picks the thumbnail's moment from it. See its [POV timeline](../metadata/README.md#pov-timeline).
    - The times of both logs are counted back from the moment the renderer asked OBS to stop, where the video ends. The start of the recording is not used: OBS reports it late, by its encoder's delay (about 0.3 s).
    - A demolished car stays in a replay, hidden until it respawns. The plugin logs it as out of play.
-8. Records the video and its two logs in `match_files`, for the [cleaner](../cleaner/README.md). Sets the match to `rendered` and stores every player of the replay in `replay_players`, with the names the game shows and the followed pro marked as the POV. The editor puts them in its intro.
+   - It also saves the replay's goals as `<ballchasing_id>.events.json`, each with its scorer and its time in the video. Shorts are cut from them. See [goal events](#goal-events).
+8. Records the video, its two logs and its events file in `match_files`, for the [cleaner](../cleaner/README.md). Sets the match to `rendered` and stores every player of the replay in `replay_players`, with the names the game shows and the followed pro marked as the POV. The editor puts them in its intro.
 
 If there is no `downloaded` match, it prints a message and exits without error.
 
@@ -45,7 +46,47 @@ A `failed` match leaves its video, which becomes `incomplete`, and the scraper f
 
 Whatever goes wrong, the renderer stops the OBS recording, deletes the partial video and logs, and leaves the replay.
 
+The goals never fail a render. If they can't be trusted, the events file says why, and the match gives no shorts: its full video goes on.
+
 If the job is killed mid-run, the DB rolls the claim back. Leftover partial files in `<folders.renders>/.partial` are deleted at the next start.
+
+## Goal events
+
+The plugin reads the replay's goals as its header lists them, when it loads it: for each goal, the replay frame it was scored on and the scorer's name and team. The header names no account. While the replay plays, the plugin's frames log records which replay frame each game frame showed, and when. The log starts with a token the renderer sends for that attempt, so an old log never passes for a new recording.
+
+Each goal's time is when the replay first showed its frame, counted back from where the video ends, as the boost and POV logs are. The match clock is never used. A goal frame the game skipped over is timed between the frames around it, if they are at most 50 ms and 3 replay frames apart. Otherwise its time is `unavailable`, never guessed. A goal shown before the recording started, or after it stopped, is `outside_span`. On two test renders, every goal's time was 13 to 30 ms, under one 60 fps frame, before the scoreboard changed in the video.
+
+A goal is credited to the one player of its team with the scorer's exact name, in Unicode's NFC form:
+
+| `match` | The scorer | Credited |
+|---|---|---|
+| `resolved` | One player of the team has that name | To them. `by_recorded_player` says if they are the followed pro |
+| `ambiguous` | Several players of the team have that name | To no one |
+| `not_found` | No player of the team has that name | To no one |
+| `uncertain_team` | The team is listed with more goals than it scored | To no one |
+
+An own goal may be listed under the team that conceded it, so only the total number of goals must match the score. A team listed with more goals than it scored keeps its goals and their times, but none of them is credited: the list can't tell which one is the own goal. No own goal was seen in the test renders.
+
+The capture is incomplete, with the reason in `capture.problem` and no goals, if:
+- the plugin could not read the goals
+- the goals don't add up to the final score
+- the frames log is missing, from another attempt, malformed, or ends before the recording did
+- anything else went wrong building the file, with its traceback on stderr
+
+Zero goals in a 0-0 match is a complete capture.
+
+The file is UTF-8 JSON:
+
+| Key | What it holds |
+|---|---|
+| `version` | `1` |
+| `source` | The match ID and ballchasing ID, the replay's file name, the plugin version, the attempt's token, the replay's `record_fps` and `num_frames`, the unix time OBS was asked to stop (`stopped_at`), and the seconds OBS recorded |
+| `recorded_player` | The followed pro, as the plugin names them: `key`, `name`, `team`, `platform`, `uid` (SteamID) and `epic_id` |
+| `capture` | `complete`, and its `problem` if not |
+| `team_scores` | The final score, `blue` and `orange`, or null if the plugin could not read it |
+| `goals` | In the order they were scored: `order` from 1, `frame`, `scorer` (the `name` and `team` the replay lists, the `match`, and the credited `player`, or null), `by_recorded_player`, and `time` (`status`: `ok`, `outside_span` or `unavailable`; `seconds_to_end`, negative, only when `ok`; and the `reason` when not) |
+| `timing` | How the replay played: the frames log's ticks, the first and last recorded replay frame, the largest gap between game frames, frame skips, backward jumps, the longest pause, and how long the log ran before and after the stop |
+| `recorded_player_goals` | The goals `credited` to the followed pro, or null if the capture is incomplete, and the goals `ballchasing` counts for them. The renderer warns if they differ |
 
 ## Setup
 
@@ -118,7 +159,7 @@ To check OBS, it switches OBS to the `autohighlights` profile and scene collecti
 
 ## Tests
 
-Finding the player in a replay, and the timing of the boost and POV logs, have unit tests:
+Finding the player in a replay, the timing of the boost, POV and frames logs, and the goal events have unit tests:
 
 ```powershell
 .venv-win\Scripts\pip install -r requirements-dev.txt

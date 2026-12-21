@@ -11,3 +11,8 @@ class ReplayFailed(Exception):
 
 class ReplayRejected(Exception):
     """The replay can never be rendered. The match is not tried again."""
+
+
+class CaptureProblem(Exception):
+    """The replay's goals, or when they happen in the video, can't be trusted. The render is fine and the full video goes
+    on, but the match gives no shorts."""

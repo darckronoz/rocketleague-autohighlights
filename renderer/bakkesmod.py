@@ -8,11 +8,13 @@ import os
 import re
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 
 import websocket
 
 from errors import ReplayFailed, ReplayRejected, SetupError
+from events import ReplayGoals
 from players import ReplayPlayer
 
 BAKKESMOD_DIR = Path(os.path.expandvars(r"%APPDATA%\bakkesmod\bakkesmod"))
@@ -20,8 +22,9 @@ BAKKESMOD_CONFIG = BAKKESMOD_DIR / "cfg" / "config.cfg"
 STATUS_FILE = BAKKESMOD_DIR / "data" / "autohighlights_status.json"
 BOOST_LOG_FILE = BAKKESMOD_DIR / "data" / "autohighlights_boost.csv"
 POV_LOG_FILE = BAKKESMOD_DIR / "data" / "autohighlights_pov.csv"
+FRAMES_LOG_FILE = BAKKESMOD_DIR / "data" / "autohighlights_frames.csv"
 PLUGIN_NAME = "autohighlights"
-PLUGIN_VERSION = "1.3.0"
+PLUGIN_VERSION = "1.4.0"
 LOAD_COMMAND = "autohighlights_load"
 VIEW_COMMAND = "autohighlights_view"
 RELEASE_COMMAND = "autohighlights_release"
@@ -91,6 +94,17 @@ def read_log(path: Path, what: str) -> str:
     return log
 
 
+@dataclass(frozen=True)
+class LoadedReplay:
+    """The replay the plugin loaded: its players, its goals, or None if the plugin could not read them, how many frames
+    it has and how many it recorded a second."""
+
+    players: tuple[ReplayPlayer, ...]
+    goals: ReplayGoals | None
+    num_frames: int
+    record_fps: float
+
+
 class RocketLeague:
     def __init__(self):
         self._port, self._password = rcon_settings()
@@ -146,8 +160,8 @@ class RocketLeague:
         if wait_for_status(lambda s: not s["in_replay"], EXIT_TIMEOUT_SECONDS) is None:
             raise SetupError(f"Rocket League did not leave the replay within {EXIT_TIMEOUT_SECONDS} s.")
 
-    def load(self, replay_path: Path) -> list[ReplayPlayer]:
-        """Load the replay paused on its first frame and return its players."""
+    def load(self, replay_path: Path) -> LoadedReplay:
+        """Load the replay paused on its first frame and return its players and goals."""
         if '"' in str(replay_path):
             raise SetupError(f"The replay path cannot contain quotes: {replay_path}")
         load_count = self.status()["load_count"]
@@ -162,7 +176,8 @@ class RocketLeague:
             raise SetupError(f"The plugin could not load {replay_path}: {status['last_event']}")
         if status["file_corrupted"]:
             raise ReplayRejected("Rocket League reports the replay file as corrupted.")
-        return [ReplayPlayer.from_status(player) for player in status["players"]]
+        return LoadedReplay(tuple(ReplayPlayer.from_status(player) for player in status["players"]),
+                            ReplayGoals.from_status(status), status["num_frames"], status["record_fps"])
 
     def view(self, player: ReplayPlayer) -> None:
         """Follow the player in player view, with the HUD the plugin sets."""
@@ -175,9 +190,10 @@ class RocketLeague:
             last = status or read_status()
             raise ReplayFailed(f"Could not follow {player.describe()} in the replay. Last status: {last}")
 
-    def release(self) -> None:
-        """Resume the replay that load() left paused."""
-        self.send(RELEASE_COMMAND)
+    def release(self, token: str) -> None:
+        """Resume the replay that load() left paused. The plugin writes `token`, letters and digits only, into the
+        frames log, so the log of this attempt can't be mistaken for an older one."""
+        self.send(f'{RELEASE_COMMAND} "{token}"')
         status = wait_for_status(
             lambda s: is_error(s) or (s["last_event"] == "released" and not s["paused"]), RELEASE_TIMEOUT_SECONDS
         )
@@ -189,6 +205,14 @@ class RocketLeague:
 
     def pov_log(self) -> str:
         return read_log(POV_LOG_FILE, "POV")
+
+    def frames_log(self) -> str | None:
+        """The frames log, or None if there is none. Unlike the other logs, the render doesn't need it: without it,
+        the match only gives no shorts."""
+        try:
+            return FRAMES_LOG_FILE.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return None
 
     def wait_for_end(self, check: Callable[[], None], max_seconds: int) -> tuple[float, ...]:
         """Block until the replay finishes playing, calling `check` on every poll. Returns the game's frame rate

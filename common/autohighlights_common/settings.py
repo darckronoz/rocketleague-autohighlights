@@ -26,6 +26,8 @@ PLACEHOLDER = re.compile(r"\{(\w*)\}")
 MAX_SHORT_SECONDS = 60
 # The highest frame rate of a short.
 MAX_SHORT_FPS = 60
+# How much shorter than max_seconds a play at its shortest build-up must be, for the frame grid and the sound.
+SHORTEST_PLAY_HEADROOM_SECONDS = 1
 # The most of the short's height above its label, and of its width beside it, in percent. A label within them stays above
 # the gameplay, which starts 34% down a 9:16 short.
 MAX_LABEL_MARGIN_PERCENT = 25
@@ -263,6 +265,10 @@ class ShortsSettings(Section):
         if self.min_build_up_seconds > self.seconds_before:
             raise ValueError(f"min_build_up_seconds ({self.min_build_up_seconds:g}) must not be more than "
                              f"seconds_before ({self.seconds_before:g})")
+        if self.min_build_up_seconds + self.seconds_after > self.max_seconds - SHORTEST_PLAY_HEADROOM_SECONDS:
+            raise ValueError(f"the shortest play, of min_build_up_seconds ({self.min_build_up_seconds:g}) and "
+                             f"seconds_after ({self.seconds_after:g}), must be at least "
+                             f"{SHORTEST_PLAY_HEADROOM_SECONDS} s under max_seconds ({self.max_seconds})")
         check_aspect_ratio(self.width, self.height, 9, 16, "The short's size", "720x1280 or 1080x1920")
         return self
 

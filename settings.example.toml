@@ -294,7 +294,8 @@ max_seconds = 60
 # Each play shows its goal with this much before and after it. Together, at most max_seconds.
 seconds_before = 12.0
 seconds_after = 3.0
-# A short too long has the build-ups before its goals shortened evenly, down to this much. At most seconds_before.
+# A short too long has the build-ups before its goals shortened evenly, down to this much, then its last plays left
+# out until it fits. At most seconds_before, and with seconds_after, at least 1 s under max_seconds.
 min_build_up_seconds = 5.0
 # A play starts at least this long after the previous goal of its match, so it shows neither that goal's explosion
 # nor the kickoff countdown.

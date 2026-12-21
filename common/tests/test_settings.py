@@ -207,6 +207,17 @@ def test_the_thumbnail_is_16_by_9():
     ({"previous_goal_gap_seconds": -1}, "previous_goal_gap_seconds: Input should be greater than or equal to 0"),
     ({"max_fps": 61}, "max_fps: Input should be less than or equal to 60"),
     ({"max_fps": 23}, "max_fps: Input should be greater than or equal to 24"),
+    ({"label": "POV {player}"}, "label: unknown placeholder {player} in 'POV {player}'. It can use: {name}"),
+    ({"label": "{name} }"}, "label: '{name} }' has a brace that is not part of a placeholder"),
+    ({"safe_top_percent": 26}, "safe_top_percent: Input should be less than or equal to 25"),
+    ({"safe_side_percent": -1}, "safe_side_percent: Input should be greater than or equal to 0"),
+    ({"crf": 52}, "crf: Input should be less than or equal to 51"),
+    ({"preset": "fastest"}, "preset: Input should be 'ultrafast', 'superfast', 'veryfast', 'faster', 'fast', 'medium', "
+                            "'slow', 'slower', 'veryslow' or 'placebo'"),
+    ({"audio_bitrate_kbps": 16}, "audio_bitrate_kbps: Input should be greater than or equal to 32"),
+    ({"audio_fade_seconds": 0}, "audio_fade_seconds: Input should be greater than 0"),
+    ({"audio_fade_seconds": 1.5}, "audio_fade_seconds: Input should be less than or equal to 1"),
+    ({"max_attempts": 0}, "max_attempts: Input should be greater than or equal to 1"),
 ])
 def test_the_shorts_settings_keep_each_play_and_the_short_in_their_limits(change, error):
     assert problems(ShortsSettings, example("shorts") | change) == [error]
@@ -217,6 +228,11 @@ def test_a_play_may_fill_the_whole_short():
                                                                 "min_build_up_seconds": 12})
 
     assert (shorts.seconds_before + shorts.seconds_after, shorts.min_build_up_seconds) == (15, 12)
+
+
+@pytest.mark.parametrize("label", ["", "{name}", "POV {name}", "SSL"])
+def test_the_short_s_label_may_have_the_name_or_be_empty(label):
+    assert ShortsSettings.model_validate(example("shorts") | {"label": label}).label == label
 
 
 @pytest.mark.parametrize("width, height", [(1080, 1922), (1081, 1922), (1200, 1920)])

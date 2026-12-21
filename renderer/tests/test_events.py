@@ -3,6 +3,8 @@ import unicodedata
 
 import pytest
 
+from autohighlights_common.highlights import FrameTimeStatus, ReplayPlayer, ScorerMatch
+
 from errors import CaptureProblem
 from events import (
     Attempt,
@@ -11,13 +13,11 @@ from events import (
     ReplayGoal,
     ReplayGoals,
     Scorer,
-    ScorerMatch,
     capture_goals,
     events_document,
     match_scorer,
 )
-from players import ReplayPlayer
-from video_log import FrameTime, FrameTimeStatus
+from video_log import FrameTime
 
 TOKEN = "3f2a9c"
 STOPPED_AT = 1700000100.0

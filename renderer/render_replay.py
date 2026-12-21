@@ -17,6 +17,7 @@ from uuid import uuid4
 import websocket
 from obsws_python.error import OBSSDKError
 
+from autohighlights_common.highlights import ReplayPlayer, ScorerMatch
 from autohighlights_common.jobs import (
     ORCHESTRATOR_HINT,
     JobExit,
@@ -34,9 +35,9 @@ import game_window
 from bakkesmod import PLUGIN_VERSION, LoadedReplay, RocketLeague
 from boost import BOOST_SUFFIX, video_boost_csv
 from errors import ReplayFailed, ReplayRejected, SetupError
-from events import EVENTS_SUFFIX, Attempt, Capture, ScorerMatch, capture_goals, events_document
+from events import EVENTS_SUFFIX, Attempt, Capture, capture_goals, events_document
 from obs import FrameStats, ObsRecorder
-from players import ReplayPlayer, match_players, require_player
+from players import match_players, require_player
 from pov import POV_SUFFIX, video_pov_csv
 
 PARTIAL_DIR_NAME = ".partial"

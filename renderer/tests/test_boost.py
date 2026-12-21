@@ -3,9 +3,10 @@ import io
 
 import pytest
 
+from autohighlights_common.highlights import ReplayPlayer
+
 from boost import video_boost_csv
 from errors import ReplayFailed
-from players import ReplayPlayer
 
 BLUE = ReplayPlayer("Steam|1|0", "Blue, Jr.", "blue", "steam", "1", "")
 ORANGE = ReplayPlayer("Epic|abc|0", "Orange", "orange", "epic", "0", "abc")

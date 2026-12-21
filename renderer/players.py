@@ -1,31 +1,11 @@
 """Find the player whose view to record among the players of the loaded replay."""
 
 from collections.abc import Sequence
-from dataclasses import dataclass, fields
-from typing import Self
 
+from autohighlights_common.highlights import ReplayPlayer
 from autohighlights_common.matches import MatchPlayer, ProPlayer
 
 from errors import ReplayRejected
-
-
-@dataclass(frozen=True)
-class ReplayPlayer:
-    """A player of the loaded replay, as the AutoHighlights plugin reports them."""
-
-    key: str
-    name: str
-    team: str
-    platform: str
-    uid: str
-    epic_id: str
-
-    @classmethod
-    def from_status(cls, data: dict) -> Self:
-        return cls(**{field.name: data[field.name] for field in fields(cls)})
-
-    def describe(self) -> str:
-        return f"{self.name} ({self.key}, {self.team})"
 
 
 def find_player(pro: ProPlayer, players: Sequence[ReplayPlayer]) -> ReplayPlayer | None:

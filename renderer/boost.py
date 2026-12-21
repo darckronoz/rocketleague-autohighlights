@@ -2,8 +2,9 @@
 
 from collections.abc import Sequence
 
+from autohighlights_common.highlights import ReplayPlayer
+
 from errors import ReplayFailed
-from players import ReplayPlayer
 from video_log import read_log, video_csv
 
 # The timeline is saved next to the render as <ballchasing_id><BOOST_SUFFIX>.

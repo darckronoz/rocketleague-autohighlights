@@ -1,9 +1,10 @@
 import pytest
 
+from autohighlights_common.highlights import ReplayPlayer
 from autohighlights_common.matches import MatchPlayer, ProPlayer
 
 from errors import ReplayRejected
-from players import ReplayPlayer, find_player, match_players, require_player
+from players import find_player, match_players, require_player
 
 STEAM_PRO = ProPlayer("☆ esk. ☆", "steam", "76561198314070409", "orange")
 EPIC_PRO = ProPlayer("Joseph Mourinho", "epic", "062501267958489AAFA8AE3671732975", "blue")

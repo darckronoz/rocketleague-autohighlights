@@ -15,7 +15,7 @@ On each run it:
    | Folder | Files | Table | Recorded by |
    |---|---|---|---|
    | `folders.replays` | `<ballchasing_id>.replay` | `match_files` | [downloader](../downloader/README.md) |
-   | `folders.renders` | `<ballchasing_id>.mp4`, `.boost.csv` and `.pov.csv` | `match_files` | [renderer](../renderer/README.md) |
+   | `folders.renders` | `<ballchasing_id>.mp4`, `.boost.csv`, `.pov.csv` and `.events.json` | `match_files` | [renderer](../renderer/README.md) |
    | `folders.edits` | `<video id>.mp4` | `video_files` | [editor](../editor/README.md) |
    | `folders.thumbnails` | `<video id>.png` | `video_files` | [metadata job](../metadata/README.md) |
 

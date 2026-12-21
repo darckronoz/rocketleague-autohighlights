@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
 
+from autohighlights_common.matches import Match
 from autohighlights_common.media import VideoInfo, failure, run
 from autohighlights_common.settings import EditorSettings
 
@@ -20,6 +21,16 @@ TO_VIDEO_COLOURS = "scale=out_color_matrix=bt709:out_range=tv,format=yuva420p"
 
 class EditFailed(Exception):
     """The match cannot be edited. The message says why."""
+
+
+@dataclass(frozen=True)
+class Render:
+    """A match's files from the renderer."""
+
+    match: Match
+    video: Path
+    boost: Path
+    info: VideoInfo
 
 
 @dataclass(frozen=True)

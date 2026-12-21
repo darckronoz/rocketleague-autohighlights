@@ -74,8 +74,8 @@ def short(plays, label, tmp_path_factory) -> Path:
 
 
 def pixel(video: Path, seconds: float, x: int, y: int) -> tuple[int, int, int]:
-    return tuple(ffmpeg("-ss", str(seconds), "-i", str(video), "-frames:v", "1", "-vf", f"format=rgb24,crop=1:1:{x}:{y}",
-                        "-f", "rawvideo", "-pix_fmt", "rgb24", "-"))
+    return tuple(ffmpeg("-ss", str(seconds), "-i", str(video), "-frames:v", "1",
+                        "-vf", f"format=rgb24,crop=1:1:{x}:{y}", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"))
 
 
 def flash_starts(video: Path) -> list[float]:

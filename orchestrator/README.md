@@ -344,7 +344,7 @@ Every value a job can change lives in `settings.toml` at the repo root, which gi
 | `[editor]`, `[editor.texts]` | The encoding, the fades, how long a demolition shows, and every text on the overlays |
 | `[metadata]`, `[metadata.llm]`, `[metadata.moment]` | The title phrases for good and bad matches, the tag and the description, the LLM's model, retries and banned words, the badge, the thumbnail's size and zoom, and the rules for its moment |
 | `[uploader]` | The publishing schedule, the YouTube fields, and the upload and thumbnail retries |
-| `[shorts]` | The vertical shorts, off to start: how long a short lasts, each play's window around its goal, the shortest build-up, the gap after the previous goal, the size and the highest frame rate |
+| `[shorts]` | The vertical shorts, off to start: how long a short lasts, each play's window around its goal, the shortest build-up, the gap after the previous goal, the size and the highest frame rate, the label and its safe margins, the encoding, the sound's fades, and how many times a short is tried (see the [editor](../editor/README.md#shorts)) |
 
 `settings.toml` must list every setting. Before anything else, a run, `--check` and `--job` read it and list each setting that is missing, unknown or invalid, such as `editor.crf` over 51, a title phrase without `{name}` or a slot that is not `HH:MM`, and don't start until each one is fixed. A whole section missing, as when a new one comes with an update, says to copy it from `settings.example.toml`: nothing writes to `settings.toml` but you and the page's Save. Then the run passes each job the sections it reads, through its environment, and the folders as absolute paths.
 

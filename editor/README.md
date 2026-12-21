@@ -1,13 +1,13 @@
 # Editor
 
-One-shot job that makes one video out of its 2 to 4 `rendered` matches: it puts a boost HUD and an intro on each match, joins them, and adds the outro at the end. Then it marks the video `edited`.
+One-shot job that makes one video out of its 2 to 4 `rendered` matches: it puts a boost HUD and an intro on each match, joins them, and adds the outro at the end. Then it marks the video `edited`. With `shorts.enabled`, it first makes the video's vertical short from its player's goals (see [Shorts](#shorts)).
 
 The matches play from the best to the worst: the ones the player won first, then by their points, then by their goals (`best_first` in [`common`](../common/README.md)).
 
 On each run it:
 
 1. Takes the oldest video whose matches are all `rendered` and locks its row until the run ends. Rows locked by another editor are skipped.
-2. Reads, for each match, `<folders.renders>/<ballchasing_id>.mp4`, the boost timeline the renderer saved next to it as `<ballchasing_id>.boost.csv`, and the replay's players that the renderer stored in `replay_players`. Then it writes each match as one part of the video, in `<folders.edits>/.partial/<video id>/`, as steps 3 to 5 say.
+2. Reads, for each match, `<folders.renders>/<ballchasing_id>.mp4`, the boost timeline the renderer saved next to it as `<ballchasing_id>.boost.csv`, and the replay's players that the renderer stored in `replay_players`. With shorts on, it makes the video's short from the renders, and records it at once, so a full edit that fails later doesn't lose it. Then it writes each match as one part of the video, in `<folders.edits>/.partial/<video id>/`, as steps 3 to 5 say.
 3. Draws the overlays with headless Chromium, one transparent PNG per video frame, in the same work folder. Their texts are `[editor.texts]` in `settings.toml`, in the channel's language; the ones below are the example's:
    - **Intro** (4.5 s, over each match's kickoff). Two see-through slabs, blue and orange, slam together on a diagonal seam. The players' names come out of the seam, with the POV player marked, and a "VS" is stamped on it. A header reads `RANKED 2V2 / POV <PRO>`, under a plate with the match's number in the video, `PARTIDA 1`. Then everything collapses into the seam.
    - **Outro** (5 s end card, after the last match only). A rank bar climbs DIAMANTE → CAMPEÓN → GRAN CAMPEÓN → SSL and bursts. Then "¡SUSCRÍBETE Y SUBIRÁS A SSL!" lands, and a cursor clicks the SUSCRÍBETE button, which turns into SUSCRITO.
@@ -36,18 +36,63 @@ The renderer saves every player's boost, about 240 times a second, in `<ballchas
 - The HUD shows each frame with the last row at or before it. It matches the game's own boost meter to within a frame.
 - A player out of play for `min_demolished_seconds` or more is demolished: a demolished car respawns after 3 s. At a kickoff, every car is out of play for a few frames. Those rows keep the boost from before.
 
+## Shorts
+
+With `shorts.enabled` in `settings.toml`, each video also gets one vertical short, 30 to 60 s, made of the goals its player scored in its matches. Its settings are `[shorts]` (see the [orchestrator's settings](../orchestrator/README.md#settings)).
+
+### Which goals
+
+- A play is one goal that the renderer credited to the video's player and timed on the render. The plays follow the video's order of matches, then the order the goals were scored in.
+- A match whose goals weren't all captured gives no plays, and the log says why. If no match was captured, the video gets no short.
+- A play shows `seconds_before` its goal and `seconds_after` it. It never starts before the previous goal of its match plus `previous_goal_gap_seconds`, which skips that goal's replay and kickoff, nor before the end of the previous play of its match, and it ends before the next goal. So no play shows another goal or repeats a moment. A goal next to one whose time is unknown is left out, as its play could show that one.
+- If the plays last under `min_seconds`, their build-ups are lengthened evenly within those limits. If they still can't reach it, the video gets no short. Over `max_seconds`, the build-ups are shortened evenly down to `min_build_up_seconds`, then the last plays are left out until it fits.
+- Every start and end is on the short's frame grid: the renders' frame rate, at most `max_fps`. So the short's length is known to the frame before it is made.
+- The pick is saved once, in `shorts` and `short_plays` (see the [DB](../db/README.md#shorts)), with the `[shorts]` settings it was picked with, even when the video gets no short. A rerun makes the same short, and a change to `settings.toml` applies from the next video.
+
+### What it looks like
+
+- `width` x `height`, 1080x1920 in the example, in H.264 with the `crf` and `preset` of `[shorts]`, and the sound in AAC at `audio_bitrate_kbps`.
+- The plays one after the other, with hard cuts. The game sound fades in and out over `audio_fade_seconds` at each cut. Each play is cut on the exact frame, and its sound is made exactly as long as its picture, so they stay together after every cut.
+- The gameplay, uncropped and sharp, across the middle of the frame, over a blurred copy of itself that fills the rest.
+- The label at the top: `label`, where `{name}` is the POV player's name in the video's first match, as the game shows it. It's in the thumbnail's style, `safe_top_percent` of the height from the top, and keeps `safe_side_percent` of the width clear on each side, shrinking to fit. `label = ""` draws none.
+
+### Files
+
+The short is made in `<folders.shorts>/.partial/<short key>/` and checked. Then it's moved to `<folders.shorts>/rendered/<short key>/short.mp4` and set to `rendered`, with its size, frame rate, length and bytes. The check reads the file with ffprobe:
+
+- its size, H.264 in yuv420p, AAC, and a constant frame rate, the short's
+- the picture exactly as long as planned, to half a frame, and the sound as long as it, both from the start
+- the file and both streams from `min_seconds` to `max_seconds`
+
+A job stopped after the move but before the DB leaves a file in `rendered/`. The next run checks it, and keeps it or makes it again. The [cleaner](../cleaner/README.md) never deletes the shorts' files.
+
+### When it fails
+
+The full video is made either way.
+
+- **The short's own fault**: ffmpeg can't make it, it fails its check, one of its matches was rendered again since the pick or left the video, or the settings it was picked with no longer pass today's rules. It's set to `failed`, with `failed_stage = render` and the reason in `error`, and the log shows a `Warning:` line.
+- **A temporary error**: headless Chromium fails on the label, or ffmpeg was stopped by a signal, such as when memory runs out. The try is counted in `attempts`, the error is kept, and the job exits with code 75, so the orchestrator tries again after a wait. The last of `max_attempts` tries fails the short instead, and the full video goes on.
+- **The disk fills up, or a file or DB error**: the job exits with code 78, and the try isn't counted.
+
+A failed short isn't tried again: once the cleaner deletes the renders, it can't be.
+
+### Shorts only
+
+`--shorts-only` makes only the short of the oldest video that waits for its full edit and whose short isn't picked yet or waits to be rendered. It leaves the full edit to a normal run. With shorts off, it exits with code 78. The orchestrator doesn't pass it yet: its shorts-only run comes with [#26](https://github.com/darckronoz/rocketleague-autohighlights/issues/26).
+
 ## Failures
 
+- **The short fails**: see [When it fails](#when-it-fails). The full video goes on.
 - **A match has no `replay_players`**, or **its boost timeline is missing, is not a UTF-8 CSV file, or is not for its players**, or **ffmpeg or ffprobe cannot read its render or write its part**: that match is set to `failed`, with the reason in its `error` column, and the job exits with code 1. Its video becomes `incomplete`, and the scraper finds it [another match](../scraper/README.md#a-video-that-lost-a-match). The matches that were fine are not rendered again.
 - **ffmpeg can't join the parts**: no match is at fault, so the video is set to `failed`, with the end of ffmpeg's output in its `error` column, and the job exits with code 1.
 - **Anything else**: nothing is written to the DB, so the video waits for the next run. The exit code says what kind of error it was (see [common's exit codes](../common/README.md#exit-codes)):
   - **75** (temporary): headless Chromium fails, or ffmpeg was stopped by a signal, such as when memory runs out. The [orchestrator](../orchestrator/README.md) tries again after a wait.
-  - **78** (setup): a rendered video is missing; the renders don't all have the same size and frame rate, because OBS's settings changed between them, so they can't be joined; there is less free space than the renders take; the disk fills up while ffmpeg writes; a missing setting; a disk or DB error.
+  - **78** (setup): a rendered video is missing; the renders don't all have the same size and frame rate, because OBS's settings changed between them, so they can't be joined; there is less free space than the renders take; the disk fills up while ffmpeg writes; a missing setting; `--shorts-only` with shorts off; a disk or DB error.
 - **The job is killed mid-edit**: the DB rolls the claim back, so the video waits for the next run, which clears its leftover work folder and starts it over.
 
 ## Setup
 
-1. Fill in the `POSTGRES_*` variables in the `.env` file at the repo root (see `.env.example`). Set `[editor]` and `[editor.texts]` in `settings.toml` (see the [orchestrator's settings](../orchestrator/README.md#settings)). `folders.renders` is where the renderer saves its videos, and `folders.edits` sets where the edited videos go: `data/edits` at the repo root in the example, which is ignored by git.
+1. Fill in the `POSTGRES_*` variables in the `.env` file at the repo root (see `.env.example`). Set `[editor]` and `[editor.texts]` in `settings.toml` (see the [orchestrator's settings](../orchestrator/README.md#settings)). `folders.renders` is where the renderer saves its videos, and `folders.edits` sets where the edited videos go: `data/edits` at the repo root in the example, which is ignored by git. With `shorts.enabled`, the shorts go in `folders.shorts`.
 2. The orchestrator starts the DB (see `db/README.md`) before it runs the editor, which joins its `autohighlights` network.
 
 ## Run
@@ -70,18 +115,19 @@ To check the setup without editing anything, from the `orchestrator` folder:
 .venv-win\Scripts\python run_pipeline.py --job editor --check
 ```
 
-It builds the image first, with ffmpeg and Chromium. The check then reads its settings, connects to the DB and prints `Ready:`. A problem ends it with the message and the [exit code](../common/README.md#exit-codes) a run would give. The orchestrator runs this check before each run.
+It builds the image first, with ffmpeg and Chromium. The check then reads its settings, connects to the DB, checks that it can write to `folders.shorts` if shorts are on, and prints `Ready:`. A problem ends it with the message and the [exit code](../common/README.md#exit-codes) a run would give. The orchestrator runs this check before each run.
 
 ## Overlays
 
-The pages are in `overlays/`: `intro.html`, `outro.html`, `hud.html`, and the shared `overlay.css` and `overlay.js`. They use Barlow Condensed (`overlays/fonts`, SIL Open Font License). `thumbnail.html` is here too, so the thumbnails share the videos' look, but the [metadata job](../metadata/README.md) draws it, not the editor.
+The pages are in `overlays/`: `intro.html`, `outro.html`, `hud.html`, `short_label.html`, and the shared `overlay.css` and `overlay.js`. They use Barlow Condensed (`overlays/fonts`, SIL Open Font License). `thumbnail.html` is here too, so the thumbnails share the videos' look, but the [metadata job](../metadata/README.md) draws it, not the editor.
 
-- **Layout.** A page is laid out in 1920x1080 CSS pixels and scaled to the video's size.
+- **Layout.** A page is laid out 1920 CSS pixels wide, as tall as the video's shape makes it (1080 for the videos, 3413 for the shorts), and scaled to the video's size.
 - **Texts.** Every page's query has `lang`, the channel's language. The editor's pages also get every text of `[editor.texts]` under its name there, with one `ranks` per rank, and each page reads its own. A text too long for its place shrinks to fit, down to a smallest size.
 - **Ready signal.** Once its fonts are loaded and its texts fit, it sets `data-ready` on `<html>`. `data-seconds` there says how long it lasts.
 - **Animations.** All motion is CSS animations that start when the page loads. The editor stops every animation at each frame's time, so the frames are exact. A rule in `overlay.css` makes every animation keep its first keyframe before it starts and its last after it ends. Don't animate the same property of one element with two animations: nest elements instead.
 - **HUD.** `hud.html` is not animated. Its `setBoost(row, value)` shows a row's boost, and -1 shows it demolished. The editor cuts each row out of the page by its box, so a row must draw nothing outside its box, and rows must not overlap.
   - The plates sit beside Rocket League's scoreboard as the game draws it in the renders: `--board-half` and `--board-gap` in `hud.html`. If the game's HUD scale changes, update them.
+- **Short's label.** `short_label.html` is not animated: the editor draws it once, as one transparent picture of the short's size, and lays it over every frame. At `safe_top_percent` 25, the most allowed, it still ends above the gameplay, which starts 34 % of the way down a 9:16 short.
 - **Thumbnail.** `thumbnail.html` is not animated either. It shows the frame the metadata job picked, with the SSL badge and the POV player's name in a band across the top. The metadata job keeps the car and the ball below that band, so if the band's height changes, update `BAND_HEIGHT` in `metadata/framing.py`.
 
 To preview a page, open it in a browser, with the example's texts below. The animation plays once; reload to play it again. The HUD takes an optional `pov`, and an optional `boost` per row, blue rows first.
@@ -91,11 +137,12 @@ overlays/intro.html?blue=SirRex&blue=Ice&orange=Drzbble&orange=MKT_SENJU&pov=Sir
 overlays/outro.html?lang=es&ranks=DIAMANTE&ranks=CAMPEÓN&ranks=GRAN+CAMPEÓN&ranks=SSL&subscribe_title=¡SUSCRÍBETE&promise=Y+SUBIRÁS+A+{rank}!&subscribe_button=SUSCRÍBETE&subscribed_button=SUSCRITO
 overlays/hud.html?blue=SirRex&blue=Ice&orange=Drzbble&orange=MKT_SENJU&pov=SirRex&boost=78&boost=21&boost=-1&boost=100&lang=es&demolished=DEMO
 overlays/thumbnail.html?frame=<frame.png>&badge=../../data/assets/ssl.png&name=SirRex&lang=es
+overlays/short_label.html?text=SirRex&top=12&side=8&lang=es
 ```
 
 ## Tests
 
-The tests run ffmpeg on short generated videos, draw the pages with Playwright's Chromium, build HUD frames from made-up pieces and join parts, so they need `ffmpeg` and `ffprobe` on the PATH. From the `editor` folder:
+The tests run ffmpeg on short generated videos, draw the pages with Playwright's Chromium, build HUD frames from made-up pieces, join parts, and pick and make shorts on a fake DB, so they need `ffmpeg` and `ffprobe` on the PATH. From the `editor` folder:
 
 ```bash
 python -m venv .venv

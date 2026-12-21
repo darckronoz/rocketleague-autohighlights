@@ -4,11 +4,11 @@ import unicodedata
 from collections import Counter
 from collections.abc import Collection, Sequence
 from dataclasses import asdict, dataclass
-from enum import StrEnum
 from typing import Self
 
+from autohighlights_common.highlights import GoalCapture, ReplayEvent, ReplayPlayer, ScorerMatch
+
 from errors import CaptureProblem
-from players import ReplayPlayer
 from video_log import FrameTime, TimingDiagnostics, frame_time, read_frame_log, timing_diagnostics
 
 TEAMS = ("blue", "orange")
@@ -57,15 +57,6 @@ class ReplayGoals:
         it. Which of their goals that is can't be told, so none of them is credited to anyone."""
         counted = Counter(goal.team for goal in self.goals)
         return {team for team, count in counted.items() if count > self.scores.get(team, 0)}
-
-
-class ScorerMatch(StrEnum):
-    RESOLVED = "resolved"
-    # Several players of the scorer's team have that name.
-    AMBIGUOUS = "ambiguous"
-    NOT_FOUND = "not_found"
-    # The goal's team has more goals listed than it scored: see ReplayGoals.uncertain_teams.
-    UNCERTAIN_TEAM = "uncertain_team"
 
 
 @dataclass(frozen=True)
@@ -190,3 +181,22 @@ def events_document(attempt: Attempt, recorded: ReplayPlayer, capture: Capture,
         "timing": asdict(capture.timing) if capture.timing else None,
         "recorded_player_goals": {"credited": capture.recorded_player_goals, "ballchasing": ballchasing_goals},
     }
+
+
+def goal_capture(capture: Capture, token: str) -> GoalCapture:
+    """`capture` as the DB saves it, for the render attempt released with `token`."""
+    return GoalCapture(token, EVENTS_VERSION, tuple(
+        ReplayEvent(
+            order=event.order,
+            frame=event.goal.frame,
+            scorer_name=event.goal.player_name,
+            scorer_team=event.goal.team,
+            scorer_match=event.scorer.match,
+            scorer=event.scorer.player,
+            by_recorded_player=event.by_recorded_player,
+            time_status=event.time.status,
+            seconds_to_end=event.time.seconds_to_end,
+            time_reason=event.time.reason,
+        )
+        for event in capture.goals
+    ), capture.problem)

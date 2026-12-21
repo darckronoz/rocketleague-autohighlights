@@ -17,6 +17,7 @@ from uuid import uuid4
 import websocket
 from obsws_python.error import OBSSDKError
 
+from autohighlights_common.highlights import GoalCapture, ReplayPlayer, ScorerMatch
 from autohighlights_common.jobs import (
     ORCHESTRATOR_HINT,
     JobExit,
@@ -34,9 +35,9 @@ import game_window
 from bakkesmod import PLUGIN_VERSION, LoadedReplay, RocketLeague
 from boost import BOOST_SUFFIX, video_boost_csv
 from errors import ReplayFailed, ReplayRejected, SetupError
-from events import EVENTS_SUFFIX, Attempt, Capture, ScorerMatch, capture_goals, events_document
+from events import EVENTS_SUFFIX, Attempt, Capture, capture_goals, events_document, goal_capture
 from obs import FrameStats, ObsRecorder
-from players import ReplayPlayer, match_players, require_player
+from players import match_players, require_player
 from pov import POV_SUFFIX, video_pov_csv
 
 PARTIAL_DIR_NAME = ".partial"
@@ -57,6 +58,8 @@ class Render:
     frames: FrameStats
     game_fps: tuple[float, ...]
     capture: Capture
+    # The capture as the DB saves it.
+    goals: GoalCapture
 
 
 def check_free_space(folder: Path, settings: RendererSettings) -> None:
@@ -97,18 +100,18 @@ def events_json(attempt: Attempt, recorded: ReplayPlayer, capture: Capture, matc
 
 
 def goal_events(match: Match, replay: LoadedReplay, recorded: ReplayPlayer, attempt: Attempt,
-                rocket_league: RocketLeague) -> tuple[Capture, str]:
-    """The replay's goals, credited and timed on the video, and the events file that saves them. Never raises:
-    whatever goes wrong with them, the render is fine and the full video goes on, so an unexpected error only becomes
-    the capture's problem, with its traceback on stderr."""
+                rocket_league: RocketLeague) -> tuple[Capture, str, GoalCapture]:
+    """The replay's goals, credited and timed on the video, the events file that saves them, and the capture as the DB
+    saves it. Never raises: whatever goes wrong with them, the render is fine and the full video goes on, so an
+    unexpected error only becomes the capture's problem, with its traceback on stderr."""
     try:
         capture = capture_goals(replay.goals, replay.players, recorded, rocket_league.frames_log(), attempt.token,
                                 attempt.stopped_at)
-        return capture, events_json(attempt, recorded, capture, match)
+        return capture, events_json(attempt, recorded, capture, match), goal_capture(capture, attempt.token)
     except Exception as error:
         traceback.print_exc()
         capture = Capture(problem=f"Capturing the goals failed unexpectedly: {error!r}")
-        return capture, events_json(attempt, recorded, capture, match)
+        return capture, events_json(attempt, recorded, capture, match), goal_capture(capture, attempt.token)
 
 
 def record(match: Match, replay_path: Path, renders_dir: Path, rocket_league: RocketLeague, obs: ObsRecorder,
@@ -149,7 +152,7 @@ def record(match: Match, replay_path: Path, renders_dir: Path, rocket_league: Ro
     rocket_league.exit_replay()
     attempt = Attempt(match.id, str(match.ballchasing_id), replay_path.name, PLUGIN_VERSION, token,
                       replay.record_fps, replay.num_frames, stopped_at, seconds)
-    capture, events = goal_events(match, replay, player, attempt, rocket_league)
+    capture, events, goals = goal_events(match, replay, player, attempt, rocket_league)
     partial_boost = partial_dir / f"{match.ballchasing_id}{BOOST_SUFFIX}"
     partial_boost.write_text(video_boost_csv(rocket_league.boost_log(), replay.players, stopped_at), encoding="utf-8")
     partial_pov = partial_dir / f"{match.ballchasing_id}{POV_SUFFIX}"
@@ -166,7 +169,7 @@ def record(match: Match, replay_path: Path, renders_dir: Path, rocket_league: Ro
     partial_events.replace(events_file)
     recording.replace(video)
     return Render(match.player, match_players(replay.players, player), video, boost, pov, events_file, seconds,
-                  frames, game_fps, capture)
+                  frames, game_fps, capture, goals)
 
 
 def obs_recorder(settings: RendererSettings) -> ObsRecorder:
@@ -255,7 +258,7 @@ def main() -> None:
             else:
                 renders = [result.video.name, result.boost.name, result.pov.name, result.events.name]
                 matches.add_match_files(match.id, MatchFolder.RENDERS, renders)
-                matches.mark_rendered(match.id, result.players)
+                goals_problem = matches.mark_rendered(match.id, result.players, result.goals)
 
         if failure:
             sys.exit(f"Match {match.ballchasing_id}: {failure}")
@@ -270,6 +273,8 @@ def main() -> None:
               f"{result.frames.encode_skipped} of {result.frames.encoded} encoded frames")
         print_game_fps(result.game_fps, settings.fps)
         print_capture(result.capture, ballchasing_goals(match))
+        if goals_problem != result.capture.problem:
+            print(f"Warning:  {goals_problem} This match gives no shorts; the full video goes on.")
         print(f"Run time: {time.monotonic() - started:.0f} s")
 
 

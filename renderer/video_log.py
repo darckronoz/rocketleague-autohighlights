@@ -5,7 +5,8 @@ import io
 import math
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
-from enum import StrEnum
+
+from autohighlights_common.highlights import FrameTimeStatus
 
 from errors import CaptureProblem
 
@@ -88,14 +89,6 @@ def parse_tick(row: Sequence[str]) -> FrameTick | None:
     except ValueError:
         return None
     return tick if math.isfinite(tick.unix_seconds) and tick.frame >= 0 else None
-
-
-class FrameTimeStatus(StrEnum):
-    OK = "ok"
-    # Not in the video: shown before the recording started or after it stopped, or never shown.
-    OUTSIDE_SPAN = "outside_span"
-    # In the video, but when exactly can't be told.
-    UNAVAILABLE = "unavailable"
 
 
 @dataclass(frozen=True)

@@ -1,10 +1,11 @@
 import pytest
 
+from autohighlights_common.highlights import FrameTimeStatus
+
 from errors import CaptureProblem
 from video_log import (
     FrameTick,
     FrameTime,
-    FrameTimeStatus,
     TimingDiagnostics,
     frame_time,
     read_frame_log,

@@ -17,6 +17,7 @@ from autohighlights_common.settings import (
     OverlayTexts,
     RendererSettings,
     ScraperSettings,
+    ShortsSettings,
     UploaderSettings,
     check_placeholders,
     describe_errors,
@@ -39,6 +40,7 @@ def problems(model: type, data: dict) -> list[str]:
 @pytest.mark.parametrize("model, section", [
     (ChannelSettings, "channel"), (ScraperSettings, "scraper"), (RendererSettings, "renderer"),
     (EditorSettings, "editor"), (MetadataSettings, "metadata"), (UploaderSettings, "uploader"),
+    (ShortsSettings, "shorts"),
 ])
 def test_the_example_settings_are_valid(model, section):
     model.model_validate(EXAMPLE[section])
@@ -192,6 +194,39 @@ def test_the_thumbnail_is_16_by_9():
         "The thumbnail size 1280x700 must be 16:9 with even sides, such as 1280x720 or 2560x1440"]
 
 
+@pytest.mark.parametrize("change, error", [
+    ({"min_seconds": 61, "max_seconds": 60}, "min_seconds (61) must not be more than max_seconds (60)"),
+    ({"min_seconds": 0}, "min_seconds: Input should be greater than or equal to 1"),
+    ({"max_seconds": 61}, "max_seconds: Input should be less than or equal to 60"),
+    ({"min_seconds": 10, "max_seconds": 14},
+     "a play of seconds_before (12) and seconds_after (3) must fit in max_seconds (14)"),
+    ({"seconds_before": 45.5, "seconds_after": 15}, "a play of seconds_before (45.5) and seconds_after (15) must fit "
+                                                     "in max_seconds (60)"),
+    ({"min_build_up_seconds": 12.5}, "min_build_up_seconds (12.5) must not be more than seconds_before (12)"),
+    ({"seconds_after": 0}, "seconds_after: Input should be greater than 0"),
+    ({"previous_goal_gap_seconds": -1}, "previous_goal_gap_seconds: Input should be greater than or equal to 0"),
+    ({"max_fps": 61}, "max_fps: Input should be less than or equal to 60"),
+    ({"max_fps": 23}, "max_fps: Input should be greater than or equal to 24"),
+])
+def test_the_shorts_settings_keep_each_play_and_the_short_in_their_limits(change, error):
+    assert problems(ShortsSettings, example("shorts") | change) == [error]
+
+
+def test_a_play_may_fill_the_whole_short():
+    shorts = ShortsSettings.model_validate(example("shorts") | {"min_seconds": 15, "max_seconds": 15,
+                                                                "min_build_up_seconds": 12})
+
+    assert (shorts.seconds_before + shorts.seconds_after, shorts.min_build_up_seconds) == (15, 12)
+
+
+@pytest.mark.parametrize("width, height", [(1080, 1922), (1081, 1922), (1200, 1920)])
+def test_the_short_must_be_9_by_16_with_even_sides(width, height):
+    data = example("shorts") | {"width": width, "height": height}
+
+    assert problems(ShortsSettings, data) == [
+        f"The short's size {width}x{height} must be 9:16 with even sides, such as 720x1280 or 1080x1920"]
+
+
 def test_the_ball_may_not_be_nearer_than_it_may_be_far():
     data = example("metadata")["moment"] | {"min_ball_distance": 900.0}
 
@@ -241,7 +276,8 @@ def test_a_job_exits_with_setup_when_its_settings_are_missing(monkeypatch, capsy
 
 def test_a_job_exits_with_setup_listing_every_problem_in_its_settings(monkeypatch, capsys):
     editor = example("editor") | {"crf": 99}
-    monkeypatch.setenv("EDITOR_SETTINGS", json.dumps({"channel": {"language": "es"}, "editor": editor, "x": 1}))
+    monkeypatch.setenv("EDITOR_SETTINGS", json.dumps({"channel": {"language": "es"}, "editor": editor,
+                                                      "shorts": example("shorts"), "x": 1}))
 
     with pytest.raises(SystemExit) as exited:
         EditorJobSettings.from_env()

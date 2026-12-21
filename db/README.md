@@ -1,6 +1,6 @@
 # DB
 
-PostgreSQL database that tracks every replay and every video through the jobs. A video joins 2 to 4 matches of one player, so there are two main tables: `matches`, one row per replay, and `videos`.
+PostgreSQL database that tracks every replay and every video through the jobs. A video joins 2 to 4 matches of one player, so there are two main tables: `matches`, one row per replay, and `videos`. The goals of each rendered match, and the short made of each video's, have tables of their own (see [Goals and shorts](#goals-and-shorts)).
 
 ## Matches
 
@@ -16,7 +16,7 @@ PostgreSQL database that tracks every replay and every video through the jobs. A
 
 - The scraper stores what ballchasing lists about the replay: `duration_seconds`, `played_at`, `season`, `playlist`, its `pro_players`, its `download_url`, and `rocket_league_id`, the game's own ID. Two players can upload the same game as two replays, which share that ID, and only one of them is ever used. The matches from before 2026-12-16 have those details only if the scraper saw them again.
 - The downloader stores the replay's stats from ballchasing in `replay_stats`: `overtime`, and `players` with each one's platform ID, team, goals, assists, saves, epic saves, shots, points, flip resets and demolitions.
-- The renderer counts its failed attempts in `render_attempts`. It stores every player of the replay in `replay_players`, as `{name, team, pov}` with the name the game shows, for the editor's intro.
+- The renderer counts its failed attempts in `render_attempts`. It stores every player of the replay in `replay_players`, as `{name, team, pov}` with the name the game shows, for the editor's intro, and what it got of the replay's goals (see [Goals and shorts](#goals-and-shorts)).
 
 ## Videos
 
@@ -40,11 +40,58 @@ PostgreSQL database that tracks every replay and every video through the jobs. A
 
 The videos from before 2026-12-16 have one match each.
 
+## Goals and shorts
+
+Each video gets at most one short, 30 to 60 s, made of the goals its player scored in its matches.
+
+### Each match's goals
+
+The renderer saves what it got of the goals in the transaction that marks the match `rendered` (see the [renderer's goal events](../renderer/README.md#goal-events)). On `matches`:
+- `render_token`: the token of the render attempt, which marks the render's generation. A match rendered again gets a new one, so the goals of an earlier recording never apply to the new one.
+- `events_version`: the version of the render's events file.
+- `goal_capture_problem`: why its goals can't be trusted, such as a frames log that ends before the recording did.
+
+| Capture | Columns | What the match gives the shorts |
+|---|---|---|
+| Complete | `render_token` set, no problem | Its goals: none in a 0-0 match |
+| Problem | `render_token` and `goal_capture_problem` set | No goal is saved, so no plays. The video's other matches still give theirs |
+| Unavailable | All three null: rendered before 2026-12-21 | No plays, and it is not a failure. Goals are never guessed from its POV log |
+
+`replay_events` holds one row per goal of a complete capture: its `match_id`, the `render_token` of its render, `event_type` (`goal`), `event_order` from 1 in the order they were scored, and the replay `frame`.
+- The scorer: `scorer_name` and `scorer_team` as the replay lists them, `scorer_match` (`resolved`, `ambiguous`, `not_found` or `uncertain_team`), and `scorer`, the replay player credited, only when resolved.
+- `by_recorded_player`: the followed pro scored it. Only a resolved goal can be theirs.
+- `time_status` (`ok`, `outside_span` or `unavailable`), `seconds_to_end`, when it shows in the render counted back from its end, only when `ok`, and `time_reason`, only when not.
+
+A render's goals are saved once: `(match_id, render_token, event_type, event_order)` is unique, so a retry never adds a goal twice. The rows of earlier renders stay, because a finished short may use them, and the shorts only read those of the match's current `render_token`. The cleaner never deletes them: they stay for later highlights. No row is marked as used, so a goal can feed a short and later another compilation.
+
+### Shorts
+
+`shorts` holds one row per video (`video_id` is unique), saved once its plays are picked, even when it gives no short, so a rerun never picks another one:
+
+| `state` | Meaning |
+|---|---|
+| `pending_render` | Its plays are picked, and it waits to be rendered |
+| `rendered` | Its file is made and checked, and it waits for its text |
+| `ready` | Its package is ready to upload by hand |
+| `failed` | `failed_stage` (`render` or `metadata`) and `error` say where and why. `attempts` counts the tries |
+| `skipped` | The video gives no short. `skip_reason` says why: `no_eligible_goals` (its player has no goal with a trustworthy time), `under_min_length` (their goals don't fill `shorts.min_seconds`, even with longer build-ups) or `no_trustworthy_goals` (no match with a complete capture) |
+
+- `short_key`: names its folders in `folders.shorts`, as `v<video ID>-<8 hex digits>`. The random part keeps it apart from the folders of a DB recreated since, whose video IDs started over. It never holds the player's name.
+- `layout`: how the gameplay fills the portrait frame, `blurred_background`. Null when skipped.
+- `settings`: the `[shorts]` settings it was picked with, as `settings.toml` may change since.
+- `video_path` and `package_path`: its file, and its package's folder, relative to `folders.shorts`, never with `..`.
+- `width`, `height`, `fps`, `duration_seconds` (at most 60) and `size_bytes`: measured on its file, and required once it is `rendered`.
+- `metadata` and `metadata_version`: its text for each platform, required once it is `ready`.
+
+`short_plays` lists each short's plays in `play_order`: the goal (`event_id`) and its `match_id`, which must be the goal's, and where the play starts, scores and ends in that match's render, in seconds from its start.
+
+A finished short is never changed by a render: a match rendered again gets new goals, under its new token, and the short's plays keep pointing at the old ones. A video with a short can't be deleted until its short is (see [Use a replay again](#use-a-replay-again)).
+
 ## Files
 
 `match_files` lists the files of each match (`replays` and `renders`), and `video_files` those of each video (`edits` and `thumbnails`), one row per file: the match's or video's ID, `folder` and `name`, the file's name in that folder. Each job finds the folder on its own machine, so the same row works for the renderer on Windows and for the jobs in Docker.
 
-The [cleaner](../cleaner/README.md) deletes the files of each `uploaded` video and of its matches, and sets it to `cleaned`. Their rows stay, as a record of what each job saved. It also deletes the files of each `failed` video, and of each match that no video uses, with their rows, so they aren't cleaned again.
+The [cleaner](../cleaner/README.md) deletes the files of each `uploaded` video and of its matches, and sets it to `cleaned`. Their rows stay, as a record of what each job saved, and so do the matches' goals in `replay_events`. The shorts' files are never recorded here, so the cleaner never deletes them. It also deletes the files of each `failed` video, and of each match that no video uses, with their rows, so they aren't cleaned again.
 
 ## Use a replay again
 
@@ -54,8 +101,10 @@ Once the cleaner has run, so no file is left behind. The scraper then takes the 
 -- A failed match.
 UPDATE matches SET status = 'pending', error = NULL, render_attempts = 0 WHERE id = <match>;
 
--- The matches of a failed video, which is deleted.
+-- The matches of a failed video, which is deleted with its short, if it has one. The short's folders stay in
+-- folders.shorts.
 BEGIN;
+DELETE FROM shorts WHERE video_id = <video>;
 UPDATE matches SET status = 'pending', video_id = NULL, render_attempts = 0 WHERE video_id = <video>;
 DELETE FROM videos WHERE id = <video>;
 COMMIT;
@@ -92,7 +141,7 @@ docker compose --env-file ../.env run --rm migrate status      # list applied an
 docker compose --env-file ../.env run --rm migrate rollback    # undo the latest migration
 ```
 
-To add a status, write a migration that drops `matches_status_check` or `videos_status_check` and adds it again with the new value. Add the value to `MatchStatus` in `common/autohighlights_common/matches.py`, or to `VideoStatus` in `videos.py`, as well.
+To add a status, write a migration that drops `matches_status_check`, `videos_status_check` or `shorts_state_check` and adds it again with the new value. Add the value to `MatchStatus` in `common/autohighlights_common/matches.py`, `VideoStatus` in `videos.py` or `ShortState` in `highlights.py` as well.
 
 ## psql
 

@@ -13,9 +13,10 @@ from pathlib import Path
 
 import websocket
 
+from autohighlights_common.highlights import ReplayPlayer
+
 from errors import ReplayFailed, ReplayRejected, SetupError
 from events import ReplayGoals
-from players import ReplayPlayer
 
 BAKKESMOD_DIR = Path(os.path.expandvars(r"%APPDATA%\bakkesmod\bakkesmod"))
 BAKKESMOD_CONFIG = BAKKESMOD_DIR / "cfg" / "config.cfg"

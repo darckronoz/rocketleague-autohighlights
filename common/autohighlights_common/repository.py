@@ -1,15 +1,13 @@
 """Access to the `matches` and `videos` tables, which track each replay and each video through the pipeline jobs."""
 
-import os
 from collections.abc import Collection, Iterator, Sequence
 from contextlib import contextmanager
 from datetime import datetime
-from typing import Self
 
-import psycopg
 from psycopg.types.json import Jsonb
 
-from autohighlights_common.jobs import require_env
+from autohighlights_common.database import Database
+from autohighlights_common.highlights import GoalCapture, save_capture
 from autohighlights_common.matches import (
     Match,
     MatchFile,
@@ -35,7 +33,6 @@ from autohighlights_common.videos import (
     best_first,
 )
 
-DEFAULT_PORT = 5432
 # The columns `_to_match` reads, with the match's video joined.
 MATCH_COLUMNS = ("matches.id, matches.video_id, matches.ballchasing_id, matches.download_url, matches.pro_players, "
                  "matches.replay_players, matches.replay_stats, videos.player")
@@ -124,38 +121,8 @@ LOCK_HELD_QUERY = """
 """
 
 
-class MatchRepository:
+class MatchRepository(Database):
     """The matches and their videos."""
-
-    def __init__(self, host: str, dbname: str, user: str, password: str, port: int = DEFAULT_PORT):
-        self._settings = {"host": host, "port": port, "dbname": dbname, "user": user, "password": password}
-        self._connection: psycopg.Connection | None = None
-
-    @classmethod
-    def from_env(cls) -> Self:
-        return cls(
-            host=require_env("POSTGRES_HOST"),
-            port=int(os.getenv("POSTGRES_PORT") or DEFAULT_PORT),
-            dbname=require_env("POSTGRES_DB"),
-            user=require_env("POSTGRES_USER"),
-            password=require_env("POSTGRES_PASSWORD"),
-        )
-
-    @classmethod
-    def check_connection(cls) -> None:
-        """Connect to the DB with the settings from the environment, as a job does, then disconnect. Raises
-        psycopg.Error if it can't."""
-        with cls.from_env():
-            pass
-
-    def __enter__(self) -> Self:
-        self._connection = psycopg.connect(**self._settings, autocommit=True)
-        return self
-
-    def __exit__(self, *exc_info) -> None:
-        if self._connection is not None:
-            self._connection.close()
-            self._connection = None
 
     # --- The scraper: the replays it saves, and the videos it makes of them ---
 
@@ -283,9 +250,13 @@ class MatchRepository:
         self._update_match(match_id, "status = %s, replay_stats = %s", MatchStatus.DOWNLOADED.value,
                            Jsonb(stats.to_dict()))
 
-    def mark_rendered(self, match_id: int, players: Sequence[MatchPlayer]) -> None:
-        self._update_match(match_id, "status = %s, replay_players = %s", MatchStatus.RENDERED.value,
-                           Jsonb([entry.to_dict() for entry in players]))
+    def mark_rendered(self, match_id: int, players: Sequence[MatchPlayer], capture: GoalCapture) -> str | None:
+        """Mark the match rendered, with its players and what the renderer got of its goals (see `save_capture`).
+        Returns the goal capture's problem as saved, or None if its goals are saved: a problem never stops the match."""
+        with self._connection.transaction():
+            self._update_match(match_id, "status = %s, replay_players = %s", MatchStatus.RENDERED.value,
+                               Jsonb([entry.to_dict() for entry in players]))
+            return save_capture(self._connection, match_id, capture)
 
     def add_render_attempt(self, match_id: int) -> int:
         """Count a failed render attempt and return how many there have been."""

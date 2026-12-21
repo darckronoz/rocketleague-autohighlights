@@ -22,6 +22,10 @@ MAX_TITLE_LENGTH = 100
 MAX_DESCRIPTION_BYTES = 5000
 # A {placeholder} in a text, which the job fills in.
 PLACEHOLDER = re.compile(r"\{(\w*)\}")
+# The longest short the platforms take: YouTube Shorts, Instagram Reels and TikTok.
+MAX_SHORT_SECONDS = 60
+# The highest frame rate of a short.
+MAX_SHORT_FPS = 60
 # libx264's presets, fastest first.
 X264_PRESETS = Literal["ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow", "slower", "veryslow",
                        "placebo"]
@@ -55,11 +59,17 @@ def without_angle_brackets(text: str) -> str:
     return text
 
 
+def check_aspect_ratio(width: int, height: int, across: int, down: int, what: str, examples: str) -> None:
+    """Raises ValueError unless `width` x `height` is `across`:`down` with even sides, which H.264's colour subsampling
+    needs. `examples` are sizes that are."""
+    if width * down != height * across or width % 2 or height % 2:
+        raise ValueError(f"{what} {width}x{height} must be {across}:{down} with even sides, such as {examples}")
+
+
 def check_16_by_9(width: int, height: int, what: str) -> None:
-    """Raises ValueError unless `width` x `height` is 16:9 with even sides, which the overlay pages' layout and
-    H.264's colour subsampling need."""
-    if width * 9 != height * 16 or width % 2 or height % 2:
-        raise ValueError(f"{what} {width}x{height} must be 16:9 with even sides, such as 1280x720 or 2560x1440")
+    """Raises ValueError unless `width` x `height` is 16:9 with even sides, which the overlay pages' layout needs
+    too."""
+    check_aspect_ratio(width, height, 16, 9, what, "1280x720 or 2560x1440")
 
 
 def error_details(error: ValidationError, messages: Mapping[str, str] = MappingProxyType({})) -> list[tuple[str, str]]:
@@ -197,6 +207,40 @@ class EditorSettings(Section):
     hud_fade_seconds: Annotated[float, Field(gt=0, le=5)]
     min_demolished_seconds: PositiveFloat
     texts: OverlayTexts
+
+
+class ShortsSettings(Section):
+    """The vertical shorts: one per video, made of the goals its player scored. Lengths are in seconds."""
+
+    enabled: bool
+    min_seconds: PositiveInt
+    max_seconds: Annotated[int, Field(ge=1, le=MAX_SHORT_SECONDS)]
+    # A play's window around its goal.
+    seconds_before: PositiveFloat
+    seconds_after: PositiveFloat
+    # The shortest build-up before a goal, when a short too long is trimmed to fit.
+    min_build_up_seconds: PositiveFloat
+    # A play starts at least this long after the previous goal of its match, past the goal explosion and the kickoff
+    # countdown.
+    previous_goal_gap_seconds: Annotated[float, Field(ge=0)]
+    width: Annotated[int, Field(ge=720, le=2160)]
+    height: Annotated[int, Field(ge=1280, le=3840)]
+    # The short keeps the render's frame rate, up to this.
+    max_fps: Annotated[int, Field(ge=24, le=MAX_SHORT_FPS)]
+
+    @model_validator(mode="after")
+    def plays_fit(self) -> Self:
+        if self.min_seconds > self.max_seconds:
+            raise ValueError(f"min_seconds ({self.min_seconds}) must not be more than max_seconds "
+                             f"({self.max_seconds})")
+        if self.seconds_before + self.seconds_after > self.max_seconds:
+            raise ValueError(f"a play of seconds_before ({self.seconds_before:g}) and seconds_after "
+                             f"({self.seconds_after:g}) must fit in max_seconds ({self.max_seconds})")
+        if self.min_build_up_seconds > self.seconds_before:
+            raise ValueError(f"min_build_up_seconds ({self.min_build_up_seconds:g}) must not be more than "
+                             f"seconds_before ({self.seconds_before:g})")
+        check_aspect_ratio(self.width, self.height, 9, 16, "The short's size", "720x1280 or 1080x1920")
+        return self
 
 
 class MomentRules(Section):
@@ -364,6 +408,7 @@ class EditorJobSettings(JobSettings):
     ENV = "EDITOR_SETTINGS"
     channel: ChannelSettings
     editor: EditorSettings
+    shorts: ShortsSettings
 
 
 class MetadataJobSettings(JobSettings):

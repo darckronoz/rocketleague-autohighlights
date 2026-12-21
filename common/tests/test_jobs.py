@@ -61,6 +61,15 @@ def test_parse_job_arguments_reads_the_check_flag():
     assert parse_job_arguments("A job.", []).check is False
 
 
+def test_parse_job_arguments_reads_the_shorts_only_flag_of_a_job_that_has_it(capsys):
+    assert parse_job_arguments("A job.", ["--shorts-only"], shorts_only=True).shorts_only is True
+    assert parse_job_arguments("A job.", ["--check"], shorts_only=True).shorts_only is False
+    with pytest.raises(SystemExit):
+        parse_job_arguments("A job.", ["--shorts-only"])
+
+    assert "unrecognized arguments: --shorts-only" in capsys.readouterr().err
+
+
 def test_parse_job_arguments_exits_with_usage_on_an_unknown_argument(capsys):
     with pytest.raises(SystemExit) as exited:
         parse_job_arguments("A job.", ["--videos"])

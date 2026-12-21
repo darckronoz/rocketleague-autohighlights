@@ -7,7 +7,7 @@ from datetime import datetime
 from psycopg.types.json import Jsonb
 
 from autohighlights_common.database import Database
-from autohighlights_common.highlights import GoalCapture, save_capture
+from autohighlights_common.highlights import GoalCapture, ShortState, save_capture
 from autohighlights_common.matches import (
     Match,
     MatchFile,
@@ -46,11 +46,17 @@ MATCHES_WAITING = f"""
 """
 # The match a job takes next: one of the oldest video's, so each video gets done before the next one starts.
 NEXT_MATCH_QUERY = f"SELECT {MATCH_COLUMNS} {MATCHES_WAITING} ORDER BY videos.id, matches.id LIMIT 1"
+# The videos the editor takes: every match is rendered.
+EVERY_MATCH_RENDERED = f"""
+    videos.status = '{VideoStatus.ASSEMBLING}' AND NOT EXISTS (
+        SELECT 1 FROM matches WHERE matches.video_id = videos.id AND matches.status <> '{MatchStatus.RENDERED}')
+"""
 # The videos in each queue.
 VIDEOS_WAITING = {
-    VideoQueue.EDIT: f"""
-        videos.status = '{VideoStatus.ASSEMBLING}' AND NOT EXISTS (
-            SELECT 1 FROM matches WHERE matches.video_id = videos.id AND matches.status <> '{MatchStatus.RENDERED}')
+    VideoQueue.EDIT: EVERY_MATCH_RENDERED,
+    VideoQueue.SHORT: f"""
+        {EVERY_MATCH_RENDERED} AND NOT EXISTS (
+            SELECT 1 FROM shorts WHERE shorts.video_id = videos.id AND shorts.state <> '{ShortState.PENDING_RENDER}')
     """,
     VideoQueue.METADATA: f"videos.status = '{VideoStatus.EDITED}' AND videos.title IS NULL",
     VideoQueue.UPLOAD: f"""

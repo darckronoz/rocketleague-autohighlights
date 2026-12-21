@@ -6,16 +6,41 @@ import pytest
 
 from autohighlights_common import media
 from autohighlights_common.jobs import JobExit
-from autohighlights_common.media import MediaError, VideoInfo, exit_unless_match_fault, failure, probe
+from autohighlights_common.media import (
+    AudioStream,
+    MediaDetails,
+    MediaError,
+    VideoInfo,
+    VideoStream,
+    exit_unless_match_fault,
+    failure,
+    probe,
+    probe_details,
+)
 
 VIDEO = Path("render.mp4")
 STREAM = {"avg_frame_rate": "60/1", "width": 1920, "height": 1080, "duration": "300.5"}
+PICTURE = {"codec_type": "video", "codec_name": "h264", "pix_fmt": "yuv420p", "width": 1080, "height": 1920,
+           "r_frame_rate": "60/1", "avg_frame_rate": "60/1", "start_time": "0.000000", "duration": "42.500000"}
+SOUND = {"codec_type": "audio", "codec_name": "aac", "sample_rate": "48000", "start_time": "0.000000",
+         "duration": "42.517000"}
+FORMAT = {"duration": "42.517000", "size": "12345678"}
+
+
+def answering(monkeypatch, info: dict | str) -> None:
+    """ffprobe answers `info`."""
+    output = info if isinstance(info, str) else json.dumps(info)
+    monkeypatch.setattr(media, "run", lambda command: output)
 
 
 def probed(monkeypatch, info: dict | str) -> VideoInfo:
-    output = info if isinstance(info, str) else json.dumps(info)
-    monkeypatch.setattr(media, "run", lambda command: output)
+    answering(monkeypatch, info)
     return probe(VIDEO)
+
+
+def detailed(monkeypatch, info: dict | str) -> MediaDetails:
+    answering(monkeypatch, info)
+    return probe_details(VIDEO)
 
 
 def test_failure_keeps_the_exit_code_and_error_output():
@@ -55,6 +80,55 @@ def test_probe_fails_on_output_it_cannot_read(monkeypatch, info):
 def test_probe_fails_on_a_length_frame_rate_or_size_of_zero(monkeypatch, field):
     with pytest.raises(MediaError, match=r"^ffprobe reports a length, frame rate or size of 0 or less"):
         probed(monkeypatch, {"streams": [{**STREAM, **field}]})
+
+
+def test_probe_details_reads_the_first_video_and_audio_streams_and_the_file(monkeypatch):
+    other_sound = {**SOUND, "codec_name": "opus"}
+
+    assert detailed(monkeypatch, {"streams": [SOUND, PICTURE, other_sound], "format": FORMAT}) == MediaDetails(
+        VideoStream("h264", "yuv420p", 1080, 1920, Fraction(60), Fraction(60), 0.0, 42.5),
+        AudioStream("aac", 48000, 0.0, 42.517),
+        42.517,
+        12345678,
+    )
+
+
+def test_probe_details_tells_a_file_without_sound(monkeypatch):
+    assert detailed(monkeypatch, {"streams": [PICTURE], "format": FORMAT}).audio is None
+
+
+def test_probe_details_takes_the_file_duration_when_a_stream_has_none(monkeypatch):
+    picture = {key: value for key, value in PICTURE.items() if key != "duration"}
+
+    assert detailed(monkeypatch, {"streams": [picture, SOUND], "format": FORMAT}).video.seconds == 42.517
+
+
+def test_probe_details_fails_when_there_is_no_video_stream(monkeypatch):
+    with pytest.raises(MediaError, match=r"^render\.mp4 has no video stream\.$"):
+        detailed(monkeypatch, {"streams": [SOUND], "format": FORMAT})
+
+
+@pytest.mark.parametrize("info", [
+    {"streams": [{**PICTURE, "r_frame_rate": "0/0"}, SOUND], "format": FORMAT},
+    {"streams": [{key: value for key, value in PICTURE.items() if key != "pix_fmt"}], "format": FORMAT},
+    {"streams": [PICTURE, {**SOUND, "sample_rate": "fast"}], "format": FORMAT},
+    {"streams": [PICTURE, SOUND], "format": {"duration": "42.5"}},
+    ["not", "an", "object"],
+    "not json",
+])
+def test_probe_details_fails_on_output_it_cannot_read(monkeypatch, info):
+    with pytest.raises(MediaError, match=r"^ffprobe could not tell the streams of render\.mp4"):
+        detailed(monkeypatch, info)
+
+
+@pytest.mark.parametrize("info", [
+    {"streams": [{**PICTURE, "avg_frame_rate": "0/1"}, SOUND], "format": FORMAT},
+    {"streams": [PICTURE, {**SOUND, "duration": "0"}], "format": FORMAT},
+    {"streams": [PICTURE, SOUND], "format": {**FORMAT, "size": "0"}},
+])
+def test_probe_details_fails_on_a_length_frame_rate_or_size_of_zero(monkeypatch, info):
+    with pytest.raises(MediaError, match=r"^ffprobe reports a length, frame rate, size or sample rate of 0 or less"):
+        detailed(monkeypatch, info)
 
 
 def test_exit_unless_match_fault_exits_temporary_when_ffmpeg_was_killed(capsys):

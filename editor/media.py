@@ -13,6 +13,9 @@ from autohighlights_common.settings import EditorSettings
 
 # printf-style name of an overlay's frames, numbered from 0.
 FRAME_NAME = "%05d.png"
+# An RGBA overlay as video colours. The renders are BT.709 (OBS's default), so the overlays are converted with that
+# matrix too, or their colours would shift.
+TO_VIDEO_COLOURS = "scale=out_color_matrix=bt709:out_range=tv,format=yuva420p"
 
 
 class EditFailed(Exception):
@@ -88,9 +91,6 @@ def add_overlays(source: Path, info: VideoInfo, hud: HudStream, intro: Overlay, 
     """
     end = info.seconds
     total = end + (outro.seconds if outro else 0)
-    # The overlays are RGBA. The renders are BT.709 (OBS's default), so the overlays are converted with that matrix
-    # too, or their colours would shift.
-    to_video_colours = "scale=out_color_matrix=bt709:out_range=tv,format=yuva420p"
     hud_fade, audio_fade = settings.hud_fade_seconds, settings.audio_fade_seconds
     fade = f"d={hud_fade}:alpha=1"
     fade_in = f"fade=t=in:st={max(intro.seconds - hud_fade, 0):.6f}:{fade}"
@@ -99,21 +99,21 @@ def add_overlays(source: Path, info: VideoInfo, hud: HudStream, intro: Overlay, 
         graph = [
             f"[0:v]tpad=stop_mode=clone:stop_duration={outro.seconds:.6f}[held]",
             # The HUD's last frame stays long enough to fade out over the end card.
-            f"[2:v]tpad=stop_mode=clone:stop_duration={2 * hud_fade},{to_video_colours},{fade_in},"
+            f"[2:v]tpad=stop_mode=clone:stop_duration={2 * hud_fade},{TO_VIDEO_COLOURS},{fade_in},"
             f"fade=t=out:st={end:.6f}:{fade}[hud]",
             f"[held][hud]overlay=x={hud.box.x}:y={hud.box.y}:eof_action=pass[hudded]",
-            f"[3:v]{to_video_colours},setpts=PTS+{end:.6f}/TB[outro]",
+            f"[3:v]{TO_VIDEO_COLOURS},setpts=PTS+{end:.6f}/TB[outro]",
             "[hudded][outro]overlay=eof_action=pass[outroed]",
         ]
         shown = "[outroed]"
     else:
         graph = [
-            f"[2:v]{to_video_colours},{fade_in}[hud]",
+            f"[2:v]{TO_VIDEO_COLOURS},{fade_in}[hud]",
             f"[0:v][hud]overlay=x={hud.box.x}:y={hud.box.y}:eof_action=pass[hudded]",
         ]
         shown = "[hudded]"
     graph += [
-        f"[1:v]{to_video_colours}[intro]",
+        f"[1:v]{TO_VIDEO_COLOURS}[intro]",
         f"{shown}[intro]overlay=eof_action=pass[v]",
         f"[0:a]{sound}[a]",
     ]

@@ -102,10 +102,9 @@ def without_hashtags(text: str) -> str:
 
 
 def fill(text: str, **values: object) -> str:
-    """`text` with each {placeholder} named in `values` replaced by its value."""
-    for name, value in values.items():
-        text = text.replace(f"{{{name}}}", str(value))
-    return text
+    """`text` with each {placeholder} named in `values` replaced by its value, in one pass: a value is never filled in
+    again."""
+    return PLACEHOLDER.sub(lambda found: str(values[found[1]]) if found[1] in values else found[0], text)
 
 
 def words_in(text: str, words: Collection[str]) -> list[str]:

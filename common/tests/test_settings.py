@@ -24,6 +24,7 @@ from autohighlights_common.settings import (
     UploaderSettings,
     check_placeholders,
     describe_errors,
+    fill,
     utf16_length,
 )
 from autohighlights_common.testing import EXAMPLE_FILE, example_settings
@@ -184,6 +185,10 @@ def test_the_renderer_settings_give_bytes_and_seconds():
 def test_check_placeholders_refuses_what_the_job_could_not_fill_in(text, allowed, required, error):
     with pytest.raises(ValueError, match=error.replace("{", r"\{").replace("}", r"\}").replace("(", r"\(")):
         check_placeholders(text, allowed, required)
+
+
+def test_fill_fills_each_placeholder_named_once_and_keeps_the_others():
+    assert fill("{name} vs {rival} en {mode}", name="{rival}", rival="Zen") == "{rival} vs Zen en {mode}"
 
 
 def test_check_placeholders_takes_the_allowed_placeholders_as_often_as_needed():

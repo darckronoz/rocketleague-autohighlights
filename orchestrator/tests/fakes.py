@@ -7,7 +7,7 @@ from datetime import timedelta
 from types import SimpleNamespace
 from uuid import UUID
 
-from autohighlights_common.matches import MatchProgress, MatchStatus, Player
+from autohighlights_common.matches import Eligibility, MatchProgress, MatchStatus, Player
 from autohighlights_common.videos import VideoProgress, VideoQueue, VideoStatus, WaitingVideo
 
 from popups import Answer, Buttons
@@ -61,6 +61,8 @@ class FakeMatches:
         # The video each match is in. A failed one is in none.
         self.video_of: dict[int, int] = {}
         self.locked = locked
+        # Which replays the last count of the unused ones took.
+        self.eligibility: Eligibility | None = None
         self._last_video_id = 0
         for new in videos:
             self.add(new)
@@ -133,7 +135,8 @@ class FakeMatches:
     def count_failed_matches(self) -> int:
         return sum(row.failed for row in self.matches.values())
 
-    def count_unused_replays(self) -> int:
+    def count_unused_replays(self, eligibility: Eligibility) -> int:
+        self.eligibility = eligibility
         return 7
 
     def next_upload(self) -> int | None:

@@ -14,8 +14,9 @@ from autohighlights_common.settings import MetadataJobSettings
 
 from short_writer import ShortFacts, ShortText
 
-# The version of the document's format. A change to it that older readers can't take needs a new one.
-FORMAT_VERSION = 1
+# The version of the document's format. A change to it that older readers can't take needs a new one. 2: a short is of
+# one match, which `match` names, and the plays no longer name theirs.
+FORMAT_VERSION = 2
 METADATA_JSON = "metadata.json"
 METADATA_TXT = "metadata.txt"
 
@@ -27,6 +28,11 @@ class Part(BaseModel):
 class PackagePlayer(Part):
     # As the game showed it, without < > or #.
     name: str
+
+
+class PackageMatch(Part):
+    # The match's replay on ballchasing.com.
+    ballchasing_id: UUID
 
 
 class PackageVideo(Part):
@@ -47,11 +53,10 @@ class PackageGoal(Part):
 
 
 class PackagePlay(Part):
-    """A play of the short, from 1 in the order it plays: the goal it shows, of the match with this replay on
-    ballchasing.com, and where it starts, scores and ends in that match's render, in seconds from its start."""
+    """A play of the short, from 1 in the order it plays: the goal of the match it shows, and where it starts, scores
+    and ends in the match's render, in seconds from its start."""
 
     order: int
-    ballchasing_id: UUID
     goal: PackageGoal
     start_seconds: float
     goal_seconds: float
@@ -72,17 +77,18 @@ class CaptionText(Part):
 
 
 class ShortPackage(Part):
-    """metadata.json: the short, the video it was made for, the player who scored its goals, and its text."""
+    """metadata.json: the short, its match, the video the match was in when its text was written, or None if it was in
+    none, the player who scored its goals, and its text."""
 
     # FORMAT_VERSION: a document of another version is refused.
-    version: Literal[1]
+    version: Literal[2]
     short_key: str
-    video_id: int
+    match: PackageMatch
+    video_id: int | None
     player: PackagePlayer
     language: str
     video: PackageVideo
     goals: int
-    matches: int
     plays: list[PackagePlay]
     youtube: YouTubeText
     instagram: CaptionText
@@ -91,20 +97,19 @@ class ShortPackage(Part):
 
 def build_package(short: Short, sources: ShortSources, facts: ShortFacts, text: ShortText,
                   settings: MetadataJobSettings) -> ShortPackage:
-    """The document of a rendered short, whose plays come from `sources`, with `text` written from `facts`."""
+    """The document of a rendered short, which comes from `sources`, with `text` written from `facts`."""
     media, hashtags = short.media, settings.metadata.shorts
     return ShortPackage(
         version=FORMAT_VERSION,
         short_key=short.key,
-        video_id=short.video_id,
+        match=PackageMatch(ballchasing_id=sources.ballchasing_id),
+        video_id=sources.video_id,
         player=PackagePlayer(name=facts.name),
         language=settings.channel.language,
         video=PackageVideo(file=short.video_path.rsplit("/", 1)[-1], width=media.width, height=media.height,
                            fps=media.fps, duration_seconds=media.duration_seconds, size_bytes=media.size_bytes),
         goals=facts.goals,
-        matches=facts.matches,
-        plays=[PackagePlay(order=order, ballchasing_id=source.ballchasing_id,
-                           goal=PackageGoal(order=source.goal_order, replay_frame=source.replay_frame),
+        plays=[PackagePlay(order=order, goal=PackageGoal(order=source.goal_order, replay_frame=source.replay_frame),
                            start_seconds=source.play.start_seconds, goal_seconds=source.play.goal_seconds,
                            end_seconds=source.play.end_seconds)
                for order, source in enumerate(sources.plays, start=1)],

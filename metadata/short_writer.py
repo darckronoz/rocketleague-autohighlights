@@ -1,5 +1,5 @@
 """A short's text for YouTube Shorts, Instagram Reels and TikTok: a title and a caption, which an LLM writes from who
-scored, how many goals the short has and from how many matches, as hooks for a viral clip. What it writes is checked
+scored and how many goals the short has, all from one match, as hooks for a viral clip. What it writes is checked
 before it is used. When it writes nothing usable, they come from the settings instead.
 
 The title shows the player's name, or the settings' stand-in for a name too long for a title. The caption always shows
@@ -31,8 +31,8 @@ from writer import EXAMPLES, NAME, TITLES, NothingUsable, Unusable, ask_until_us
 
 INSTRUCTIONS = """\
 You write the text of vertical short videos for a Rocket League channel, for YouTube Shorts, Instagram Reels and
-TikTok, in the language "{language}". Each short shows goals that a professional player scored in ranked matches of
-SSL, the highest rank, from their point of view, one after the other.
+TikTok, in the language "{language}". Each short shows the goals that a professional player scored in one ranked
+match of SSL, the highest rank, from their point of view, one after the other.
 
 Rules:
 - Write everything in the language "{language}", as its Rocket League players talk, with correct spelling and accents.
@@ -45,9 +45,9 @@ Rules:
   with a different idea, in the style of the examples and in your own words. Never copy an example.
 - The caption is plain text: 1 or 2 short, punchy sentences about the goals, then one that asks viewers to follow the
   channel for more, in your own words. It can use {name} and a few emojis.
-- Say only what you are told: who scored, how many goals and from how many matches, with only those numbers. Never
-  name a move, a trick or a moment you weren't told about, such as a double tap, a ceiling shot, an overtime goal, an
-  assist or a flip reset. Never say who won, the score, records or rivals.
+- Say only what you are told: who scored and how many goals, with only that number. Never name a move, a trick or a
+  moment you weren't told about, such as a double tap, a ceiling shot, an overtime goal, an assist or a flip reset.
+  Never say who won, the score, records or rivals.
 - No insults, and nothing about anyone as a person.
 - No hashtags, no links, no < and no >."""
 
@@ -65,12 +65,11 @@ AskShortLlm = Callable[[str, str], ShortDraft]
 
 @dataclass(frozen=True)
 class ShortFacts:
-    """What a short's text may say: the player's name, as `short_name` cleans it, how many goals the short has, all
-    theirs, and from how many matches."""
+    """What a short's text may say: the player's name, as `short_name` cleans it, and how many goals the short has, all
+    theirs, from one match."""
 
     name: str
     goals: int
-    matches: int
 
 
 @dataclass(frozen=True)
@@ -98,7 +97,7 @@ def write_short_text(facts: ShortFacts, used_titles: Collection[str], settings: 
     shorts, llm = settings.metadata.shorts, settings.metadata.llm
     phrases = phrases_for(facts, shorts)
     title_name = facts.name if len(facts.name) <= shorts.max_name_length else shorts.name_stand_in
-    told = [f"goals by {NAME} in the short: {facts.goals}", f"matches the goals come from: {facts.matches}"]
+    told = [f"goals by {NAME} in the short: {facts.goals}"]
     instructions = fill(INSTRUCTIONS, language=settings.channel.language, titles=TITLES, stand_in=shorts.name_stand_in)
 
     def attempt() -> ShortText:
@@ -113,7 +112,7 @@ def write_short_text(facts: ShortFacts, used_titles: Collection[str], settings: 
         return ask_until_usable(attempt, llm.retries, sleep)
     except NothingUsable as error:
         problem = str(error)
-    filled = [fill(phrase, goals=facts.goals, matches=facts.matches) for phrase in phrases]
+    filled = [fill(phrase, goals=facts.goals) for phrase in phrases]
     title = choose_short_title(title_name, used_titles, filled, shorts)
     try:
         text = platform_texts(title, fill(shorts.caption, name=facts.name), shorts)
@@ -125,11 +124,8 @@ def write_short_text(facts: ShortFacts, used_titles: Collection[str], settings: 
 
 
 def phrases_for(facts: ShortFacts, shorts: ShortsMetadataSettings) -> list[str]:
-    """The settings' titles for a short like this one: of one goal, of several goals in one match, or of goals from
-    several matches."""
-    if facts.goals == 1:
-        return shorts.one_goal_phrases
-    return shorts.one_match_phrases if facts.matches == 1 else shorts.several_matches_phrases
+    """The settings' titles for a short like this one: of one goal, or of several goals."""
+    return shorts.one_goal_phrases if facts.goals == 1 else shorts.several_goals_phrases
 
 
 def question(told: Sequence[str], phrases: Sequence[str], caption: str) -> str:

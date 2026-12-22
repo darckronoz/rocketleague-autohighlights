@@ -21,6 +21,7 @@ from autohighlights_common.settings import (
     UploaderSettings,
     check_placeholders,
     describe_errors,
+    utf16_length,
 )
 from autohighlights_common.testing import EXAMPLE_FILE, example_settings
 
@@ -310,3 +311,8 @@ def test_a_job_exits_with_setup_listing_every_problem_in_its_settings(monkeypatc
 def test_each_job_reads_its_own_variable():
     assert [model.ENV for model in JOB_SETTINGS] == [
         "SCRAPER_SETTINGS", "RENDERER_SETTINGS", "EDITOR_SETTINGS", "METADATA_SETTINGS", "UPLOADER_SETTINGS"]
+
+
+def test_utf16_length_counts_an_emoji_outside_the_basic_plane_as_2():
+    assert utf16_length("gol ñ") == 5
+    assert utf16_length("🔥") == 2

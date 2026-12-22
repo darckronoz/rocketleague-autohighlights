@@ -7,6 +7,7 @@ from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from enum import IntEnum
 from http import HTTPStatus
+from pathlib import Path
 from typing import NoReturn
 
 import psycopg
@@ -54,6 +55,13 @@ def require_env(name: str, hint: str = ENV_FILE_HINT) -> str:
     if not value:
         exit_job(JobExit.SETUP, f"{name} is not set. {hint}")
     return value
+
+
+def check_writable(folder: Path, setting: str) -> None:
+    """Exit with JobExit.SETUP unless `folder` is a folder the job can write to. `setting` is the key of settings.toml
+    that sets it, such as folders.shorts."""
+    if not folder.is_dir() or not os.access(folder, os.W_OK):
+        exit_job(JobExit.SETUP, f"{folder} is not a folder this job can write to. Check {setting} in settings.toml.")
 
 
 def parse_job_arguments(description: str, args: Sequence[str] | None = None,

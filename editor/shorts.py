@@ -46,6 +46,7 @@ from autohighlights_common.highlights import (
     SkipReason,
 )
 from autohighlights_common.jobs import JobExit, counted, exit_job
+from autohighlights_common.matches import pov_player_name
 from autohighlights_common.media import MediaError, machine_fault
 from autohighlights_common.settings import EditorJobSettings, ShortsSettings, describe_errors
 from autohighlights_common.videos import Video
@@ -325,8 +326,8 @@ def draw_label(video: Video, folder: Path, settings: EditorJobSettings, picked_w
 def pov_name(video: Video) -> str:
     """The player's name as the game shows it in the video's first match, as the titles use it, with runs of spaces
     squeezed."""
-    name = next((player.name for player in video.matches[0].players if player.pov), video.player.name)
-    return " ".join(name.split())
+    name = pov_player_name(video.matches[0].players)
+    return " ".join((video.player.name if name is None else name).split())
 
 
 def fail(highlights: HighlightRepository, short: Short, error: str) -> None:

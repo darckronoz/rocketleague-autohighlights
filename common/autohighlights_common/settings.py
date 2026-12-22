@@ -45,6 +45,12 @@ AudioBitrateKbps = Annotated[int, Field(ge=32, le=512)]
 LabelMarginPercent = Annotated[int, Field(ge=0, le=MAX_LABEL_MARGIN_PERCENT)]
 
 
+def utf16_length(text: str) -> int:
+    """How long `text` is in UTF-16 code units, as Windows and TikTok count it: a character outside the Basic
+    Multilingual Plane, such as most emojis, counts as 2."""
+    return len(text.encode("utf-16-le")) // 2
+
+
 def check_placeholders(text: str, allowed: Collection[str], required: Collection[str] = ()) -> str:
     """`text` if each {placeholder} in it is one of `allowed`, those in `required` are all there, and it has no other
     braces. Raises ValueError that says what is wrong otherwise."""

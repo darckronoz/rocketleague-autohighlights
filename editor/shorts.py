@@ -47,7 +47,7 @@ from autohighlights_common.highlights import (
     SkipReason,
 )
 from autohighlights_common.jobs import JobExit, counted, exit_job
-from autohighlights_common.matches import Account, Match, pov_player_name, shown_name
+from autohighlights_common.matches import Account, Match, pov_shown_name
 from autohighlights_common.media import MediaError, machine_fault
 from autohighlights_common.settings import EditorJobSettings, ShortsSettings, describe_errors
 from autohighlights_common.videos import Video
@@ -323,11 +323,8 @@ def draw_label(name: str, folder: Path, settings: EditorJobSettings, picked_with
 
 
 def pov_name(match: Match, video: Video, listed_names: Mapping[Account, str]) -> str:
-    """The name the scraper's list gives the player the video is about, else their name as the game shows it in
-    `match`, else as the video has it, with runs of spaces squeezed."""
-    in_game = pov_player_name(match.players)
-    return " ".join(shown_name(video.player.account, video.player.name if in_game is None else in_game,
-                               listed_names).split())
+    """The name the channel's text gives the player the video is about, in `match`, with runs of spaces squeezed."""
+    return " ".join(pov_shown_name(video.player, match.players, listed_names).split())
 
 
 def tag(number: int) -> str:

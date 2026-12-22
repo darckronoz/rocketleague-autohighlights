@@ -132,6 +132,13 @@ def shown_name(account: Account, in_game: str, listed_names: Mapping[Account, st
     return listed_names.get(account, in_game)
 
 
+def pov_shown_name(player: Player, players: Iterable[MatchPlayer], listed_names: Mapping[Account, str]) -> str:
+    """The name the channel's text gives `player`, whose view a match of `players` recorded: the one the scraper's list
+    gives their account, else the one the game shows, else the one `player` has."""
+    in_game = pov_player_name(players)
+    return shown_name(player.account, player.name if in_game is None else in_game, listed_names)
+
+
 @dataclass(frozen=True)
 class PlayerStats(JsonbEntry):
     """What a player did in the replay, as stored in the `replay_stats` JSONB object. The platform ID is the one a

@@ -3,10 +3,12 @@ import json
 from autohighlights_common.matches import (
     MatchPlayer,
     MatchStats,
+    Player,
     PlayerStats,
     ProPlayer,
     pov_player,
     pov_player_name,
+    pov_shown_name,
     shown_name,
 )
 
@@ -47,3 +49,12 @@ def test_the_shown_name_is_the_listed_one_when_the_account_is_listed_and_the_gam
     assert shown_name(("steam", "1"), "Mohammed", listed) == "Dark"
     assert shown_name(("steam", "2"), "Mohammed", listed) == "Mohammed"
     assert shown_name((None, None), "Mohammed", listed) == "Mohammed"
+
+
+def test_the_pov_s_shown_name_is_the_listed_one_else_the_game_s_else_the_one_the_player_has():
+    dark = Player("Dark", "steam", "1")
+    players = [MatchPlayer("Rival", "orange"), MatchPlayer("Mohammed", "blue", pov=True)]
+
+    assert pov_shown_name(dark, players, {("steam", "1"): "Dark(?)"}) == "Dark(?)"
+    assert pov_shown_name(dark, players, {}) == "Mohammed"
+    assert pov_shown_name(dark, players[:1], {}) == "Dark"

@@ -1,11 +1,12 @@
 import json
 import tomllib
-from datetime import time, timedelta
+from datetime import datetime, time, timedelta, timezone
 
 import pytest
 from pydantic import ValidationError
 
 from autohighlights_common.jobs import ORCHESTRATOR_HINT, JobExit
+from autohighlights_common.matches import Eligibility, Player
 from autohighlights_common.settings import (
     JOB_SETTINGS,
     ChannelSettings,
@@ -16,6 +17,7 @@ from autohighlights_common.settings import (
     MomentRules,
     OverlayTexts,
     RendererSettings,
+    ScraperJobSettings,
     ScraperSettings,
     ShortsMetadataSettings,
     ShortsSettings,
@@ -63,6 +65,71 @@ def test_every_setting_is_required_and_unknown_ones_are_refused():
 ])
 def test_the_scraper_s_settings_leave_room_for_a_video(changes, error):
     assert problems(ScraperSettings, example("scraper") | changes) == [error]
+
+
+def test_the_scraper_reads_its_list_of_players_its_playlists_and_since():
+    scraper = ScraperSettings.model_validate(example("scraper") | {
+        "players": ["Zen | steam:76561198144145654", "  Joseph Mourinho|epic:0625AB  "],
+        "playlists": ["private", "ranked-doubles"],
+        "since": "2026-03-15",
+    })
+
+    assert scraper.listed_players == (Player("Zen", "steam", "76561198144145654"),
+                                      Player("Joseph Mourinho", "epic", "0625AB"))
+    assert scraper.since_time == datetime(2026, 3, 15, tzinfo=timezone.utc)
+    assert scraper.eligibility == Eligibility(("steam:76561198144145654", "epic:0625AB"),
+                                              ("private", "ranked-doubles"), datetime(2026, 3, 15, tzinfo=timezone.utc),
+                                              120)
+
+
+@pytest.mark.parametrize("change, error", [
+    ({"players": []}, "players: List should have at least 1 item after validation, not 0"),
+    ({"players": ["Zen steam:1"]},
+     "players: 'Zen steam:1' must be \"name | platform:id\", such as \"Zen | steam:76561198144145654\""),
+    ({"players": [" | steam:1"]},
+     "players: ' | steam:1' must be \"name | platform:id\", such as \"Zen | steam:76561198144145654\""),
+    ({"players": ["Zen | steam:"]},
+     "players: 'Zen | steam:' must be \"name | platform:id\", such as \"Zen | steam:76561198144145654\""),
+    ({"players": ["Zen | steam:1 2"]},
+     "players: 'Zen | steam:1 2' must be \"name | platform:id\", such as \"Zen | steam:76561198144145654\""),
+    ({"players": ["Zen | stem:1"]},
+     "players: unknown platform 'stem' in 'Zen | stem:1'. Use one of: steam, epic, ps4, xbox, switch"),
+    ({"players": ["Zen | steam:1", "Zen again | steam:1", "Dark | steam:2"]},
+     "players: players appear more than once: steam:1"),
+    ({"playlists": []}, "playlists: List should have at least 1 item after validation, not 0"),
+    ({"playlists": ["private", "private"]}, "playlists: playlists appear more than once: private"),
+    ({"since": "2026-02-30"}, "since: invalid date '2026-02-30'. Use YYYY-MM-DD, such as 2026-01-01"),
+    ({"since": "2026-1-01"}, "since: invalid date '2026-1-01'. Use YYYY-MM-DD, such as 2026-01-01"),
+    ({"since": ""}, "since: invalid date ''. Use YYYY-MM-DD, such as 2026-01-01"),
+])
+def test_the_scraper_refuses_a_wrong_list_of_players_playlists_or_since(change, error):
+    assert problems(ScraperSettings, example("scraper") | change) == [error]
+
+
+@pytest.mark.parametrize("playlist", ["", "ranked doubles", "Private"])
+def test_the_scraper_takes_only_ballchasing_s_playlists(playlist):
+    [error] = problems(ScraperSettings, example("scraper") | {"playlists": ["ranked-doubles", playlist]})
+
+    assert error.startswith("playlists.1: Input should be 'unranked-duels', ")
+
+
+def test_the_scraper_s_old_single_playlist_is_refused():
+    data = example("scraper") | {"playlist": "ranked-doubles"}
+
+    assert problems(ScraperSettings, data) == ["playlist: Extra inputs are not permitted"]
+
+
+def test_the_scraper_exits_with_setup_on_an_invalid_list_of_players(monkeypatch, capsys):
+    scraper = example("scraper") | {"players": ["Zen | stem:1"]}
+    monkeypatch.setenv("SCRAPER_SETTINGS", json.dumps({"scraper": scraper}))
+
+    with pytest.raises(SystemExit) as exited:
+        ScraperJobSettings.from_env()
+
+    assert exited.value.code == JobExit.SETUP
+    assert capsys.readouterr().err.strip() == (
+        "SCRAPER_SETTINGS is invalid: scraper.players: unknown platform 'stem' in 'Zen | stem:1'. Use one of: steam, "
+        f"epic, ps4, xbox, switch. {ORCHESTRATOR_HINT}")
 
 
 def test_values_are_taken_as_written():

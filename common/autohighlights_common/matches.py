@@ -7,6 +7,11 @@ from enum import StrEnum
 from typing import Self
 from uuid import UUID
 
+# ballchasing's playlist of private lobbies. A video of private matches is one matchup: always the same players, 3 on
+# each team.
+PRIVATE_PLAYLIST = "private"
+PRIVATE_TEAM_SIZE = 3
+
 
 class MatchStatus(StrEnum):
     """How far a match got. Once it is rendered, its video's status says the rest."""
@@ -63,6 +68,11 @@ class Player(JsonbEntry):
     def account(self) -> tuple[str | None, str | None]:
         """What tells one player from another: names change, and repeat."""
         return self.platform, self.platform_id
+
+    @property
+    def account_id(self) -> str:
+        """The account as `platform:id`, as ballchasing filters replays by it, such as `steam:76561198144145654`."""
+        return f"{self.platform}:{self.platform_id}"
 
 
 @dataclass(frozen=True)
@@ -133,6 +143,18 @@ class MatchStats:
     def of(self, player: Player) -> PlayerStats | None:
         """The stats of `player`, found by platform ID, or None if they are not in the replay."""
         return next((stats for stats in self.players if (stats.platform, stats.platform_id) == player.account), None)
+
+
+@dataclass(frozen=True)
+class Eligibility:
+    """Which saved replays a new video may use: those played since `since` in one of `playlists`, at least
+    `min_seconds` long, with one of the players of `accounts` (as `platform:id`). A private one also needs all its
+    players' accounts."""
+
+    accounts: tuple[str, ...]
+    playlists: tuple[str, ...]
+    since: datetime
+    min_seconds: int
 
 
 @dataclass(frozen=True)

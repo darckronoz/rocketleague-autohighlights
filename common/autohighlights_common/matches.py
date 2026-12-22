@@ -8,11 +8,11 @@ from typing import Self
 from uuid import UUID
 
 # The playlists the videos are made of, as ballchasing names them. A video of private matches is one matchup: always the
-# same players, 3 on each team.
+# same players, 2 on each team, as in ranked-doubles.
 RANKED_PLAYLIST = "ranked-doubles"
 PRIVATE_PLAYLIST = "private"
 PLAYLISTS = (PRIVATE_PLAYLIST, RANKED_PLAYLIST)
-PRIVATE_TEAM_SIZE = 3
+PRIVATE_TEAM_SIZE = 2
 
 # A player's account, as their platform and their ID on it: what tells one player from another, as names change and
 # repeat.

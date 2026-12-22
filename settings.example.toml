@@ -68,7 +68,7 @@ players = [
     "BeastMode | steam:76561198284393407",
 ]
 # ballchasing's playlists, in order of preference: private, ranked-doubles, or both. A video of private matches has the
-# same 6 players in all of them, 3 on each team, within 12 hours. The texts say only what is true of each (see
+# same 4 players in all of them, 2 on each team, within 12 hours. The texts say only what is true of each (see
 # [metadata.ranked] and [metadata.private], and the intro's headers in [editor.texts]).
 playlists = ["private", "ranked-doubles"]
 # Games played before this date, YYYY-MM-DD from midnight UTC, are never used.

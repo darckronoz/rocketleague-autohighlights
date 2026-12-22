@@ -35,7 +35,7 @@ SETTINGS = ScraperSettings.model_validate(example_settings(ScraperJobSettings).s
 RANKED_ONLY = ScraperSettings.model_validate(SETTINGS.model_dump() | {"playlists": [RANKED]})
 # A pro ballchasing tags, who is not on the list.
 STRANGER = ProPlayer("stranger", "steam", "9")
-ZEN_MATCHUP = ("steam:3", "steam:31", "steam:32", "steam:33", "steam:34", "steam:35")
+ZEN_MATCHUP = ("steam:3", "steam:31", "steam:32", "steam:33")
 
 
 def eligible(replay: SavedReplay, eligibility: Eligibility) -> bool:
@@ -288,7 +288,7 @@ def test_a_video_gets_another_match_of_its_own_playlist_only():
     assert matches.repaired == {7: [2]}
 
 
-def test_a_repaired_private_video_keeps_its_6_accounts():
+def test_a_repaired_private_video_keeps_its_4_accounts():
     kept = saved(50, 6, playlist=PRIVATE, hours_ago=30)
     matches = FakeMatches(saved(1, 5, playlist=PRIVATE, hours_ago=29, accounts=OTHER_MATCHUP),
                           saved(2, 5, playlist=PRIVATE, hours_ago=50), saved(3, 5, playlist=PRIVATE, hours_ago=31),

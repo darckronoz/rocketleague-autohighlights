@@ -21,7 +21,7 @@ IDEAS:
 
 JOBS:
 
-- [x] Scrapper (the one that looks for the plays on ball chase): it finds the pro players with enough replays of the current season for a whole video, and saves the other replays for later. See [scraper/README.md](scraper/README.md).
+- [x] Scrapper (the one that looks for the plays on ball chase): it finds the players of a list in `settings.toml` with enough replays of private lobbies or ranked doubles since a date for a whole video, and saves the other replays for later. See [scraper/README.md](scraper/README.md).
 - [x] Container DB (just a DB to save the status of each job so that every job can resume an in progress job in case of an unexpected failure or shutdown). See [db/README.md](db/README.md).
 - [x] Downloader (the jobs that grabs the jobs from the DB with a 'ready' status, downloads it and puts it on 'downloaded'). See [downloader/README.md](downloader/README.md).
 - [x] Renderer (the main and complex thing) (This one is an automation of rocket league to grab the file from ballchasing as input and output a video ready to be edited). See [renderer/README.md](renderer/README.md).

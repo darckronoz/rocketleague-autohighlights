@@ -48,7 +48,7 @@ MAX_LABEL_MARGIN_PERCENT = 25
 X264_PRESETS = Literal["ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow", "slower", "veryslow",
                        "placebo"]
 # The playlists the videos are made of, as ballchasing names them: the texts say only what is true of these two.
-Playlist = Literal["private", "ranked-doubles"]
+Playlist = Literal[PRIVATE_PLAYLIST, RANKED_PLAYLIST]
 # The platforms the renderer can find a player of in a replay, as ballchasing names them.
 PLATFORMS = ("steam", "epic", "ps4", "xbox", "switch")
 # A player of the scraper's list: `name | platform:id`, with spaces around the bar allowed.

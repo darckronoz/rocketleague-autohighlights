@@ -22,7 +22,7 @@ from autohighlights_common.jobs import (
     parse_job_arguments,
     require_env,
 )
-from autohighlights_common.matches import Match, MatchFolder
+from autohighlights_common.matches import PLAYLISTS, Match, MatchFolder
 from autohighlights_common.media import MediaError, VideoInfo, exit_unless_match_fault, probe
 from autohighlights_common.repository import MatchRepository
 from autohighlights_common.settings import EditorJobSettings, EditorSettings
@@ -79,6 +79,9 @@ def find_renders(video: Video, renders_dir: Path) -> list[Render]:
         with blaming(match):
             if not match.players:
                 raise EditFailed("The replay's players, which the intro needs, are not in the DB.")
+            if match.playlist not in PLAYLISTS:
+                raise EditFailed(f"The match's playlist, {match.playlist}, has no header for the intro: it must be one "
+                                 f"of {', '.join(PLAYLISTS)}.")
             renders.append(Render(match, source, renders_dir / f"{match.ballchasing_id}{BOOST_SUFFIX}", probe(source)))
     check_same_format(renders)
     return renders
@@ -107,7 +110,8 @@ def edit_match(render: Render, number: int, total: int, overlays: OverlayRendere
     players, info = render.match.players, render.info
     timeline = read_boost_timeline(render.boost, players, info.seconds, settings.min_demolished_seconds)
     frames_dir = work_dir / f"overlays_{number}"
-    intro = overlays.render("intro", intro_query(players, number, total), info, frames_dir / "intro")
+    header = settings.texts.headers[render.match.playlist]
+    intro = overlays.render("intro", intro_query(players, number, total, header), info, frames_dir / "intro")
     outro = overlays.render("outro", [], info, frames_dir / "outro") if number == total else None
     hud = hud_stream(overlays.render_hud(page_query(players), info), timeline, players, info)
     part = work_dir / f"part_{number}.mov"

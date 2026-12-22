@@ -11,6 +11,7 @@ from uuid import UUID
 # same players, 3 on each team.
 RANKED_PLAYLIST = "ranked-doubles"
 PRIVATE_PLAYLIST = "private"
+PLAYLISTS = (PRIVATE_PLAYLIST, RANKED_PLAYLIST)
 PRIVATE_TEAM_SIZE = 3
 
 # A player's account, as their platform and their ID on it: what tells one player from another, as names change and

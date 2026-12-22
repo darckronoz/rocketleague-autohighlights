@@ -1,21 +1,22 @@
-"""Give the next edited video without a title its YouTube title, description and thumbnail, from its first match, the
-best one, which lets the uploader take it. With --shorts-only, give the oldest rendered short instead its text for
+"""Give the next edited video without a title its YouTube title, description and thumbnail, which lets the uploader
+take it. The title is about its first match, the best one, and the description lists every match. With --shorts-only, give the oldest rendered short instead its text for
 YouTube Shorts, Instagram Reels and TikTok, and its package ready to upload by hand."""
 
 import functools
 import shutil
 import sys
 import time
-from collections.abc import Collection, Iterator, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
+from itertools import accumulate
 from pathlib import Path
 
 from PIL import Image
 from playwright.sync_api import Error as BrowserError
 
 from autohighlights_common.jobs import JobExit, exit_job, exit_on_error, parse_job_arguments, require_env
-from autohighlights_common.matches import Match, MatchFolder, MatchPlayer, pov_player_name
+from autohighlights_common.matches import Account, Match, MatchFolder, pov_shown_name
 from autohighlights_common.media import MediaError, VideoInfo, exit_unless_match_fault, probe
 from autohighlights_common.repository import MatchRepository
 from autohighlights_common.settings import MetadataJobSettings, MetadataSettings
@@ -74,11 +75,9 @@ def load_badge(path: Path) -> Image.Image:
         exit_job(JobExit.SETUP, f"Invalid badge: {error}")
 
 
-def pov_name(players: Sequence[MatchPlayer]) -> str:
-    name = pov_player_name(players)
-    if name is None:
-        raise MetadataFailed("The first match has no POV player in replay_players.")
-    return clean_name(name)
+def pov_name(video: Video, listed_names: Mapping[Account, str]) -> str:
+    """The name the video's text and thumbnail give its player, as of its first match."""
+    return clean_name(pov_shown_name(video.player, video.matches[0].players, listed_names))
 
 
 def find_render(video: Video, match: Match, renders_dir: Path) -> Path:
@@ -90,19 +89,21 @@ def find_render(video: Video, match: Match, renders_dir: Path) -> Path:
     return render
 
 
-def find_shot(video: Video, renders_dir: Path, settings: MetadataSettings) -> Shot:
+def probe_renders(video: Video, renders_dir: Path) -> list[tuple[Path, VideoInfo]]:
+    """Each of the video's renders, in the order its matches play, with what it is. Raises MediaError if one can't be
+    read."""
+    renders = [find_render(video, match, renders_dir) for match in video.matches]
+    return [(render, probe(render)) for render in renders]
+
+
+def find_shot(video: Video, renders: Sequence[tuple[Path, VideoInfo]], settings: MetadataSettings) -> Shot:
     """The thumbnail's moment, from the first of the video's matches that has one."""
     problems = []
-    for match in video.matches:
-        render = find_render(video, match, renders_dir)
+    for match, (render, info) in zip(video.matches, renders, strict=True):
         try:
-            info = probe(render)
             samples = read_pov_timeline(render.with_name(f"{match.ballchasing_id}{POV_SUFFIX}"), info.seconds)
             moment = pick_moment(samples, info.seconds, info.width / info.height, settings.moment, Crop(settings.zoom))
             return Shot(match, render, info, moment)
-        except MediaError as error:
-            exit_unless_match_fault(error)
-            problems.append(f"match {match.ballchasing_id}: {error}")
         except MetadataFailed as error:
             problems.append(f"match {match.ballchasing_id}: {error}")
     raise MetadataFailed(f"No match has a moment for the thumbnail. {' '.join(problems)}")
@@ -111,10 +112,13 @@ def find_shot(video: Video, renders_dir: Path, settings: MetadataSettings) -> Sh
 def create(video: Video, renders_dir: Path, badge: Image.Image, used_titles: Collection[str], work_dir: Path,
            thumbnails_dir: Path, settings: MetadataJobSettings, ask_llm: AskLlm) -> Metadata:
     metadata = settings.metadata
-    name = pov_name(video.matches[0].players)
-    shot = find_shot(video, renders_dir, metadata)
+    name = pov_name(video, settings.scraper.listed_names)
+    renders = probe_renders(video, renders_dir)
+    shot = find_shot(video, renders, metadata)
+    # The editor joins the renders whole, one after the other.
+    starts = list(accumulate((info.seconds for _, info in renders[:-1]), initial=0))
     # Written before the thumbnail is saved: a name no title fits fails the video without leaving a file behind.
-    text = write_text(video, name, used_titles, settings, ask_llm)
+    text = write_text(video, name, starts, used_titles, settings, ask_llm)
     frame, badge_file, partial = work_dir / "frame.png", work_dir / "badge.png", work_dir / "thumbnail.png"
     extract_frame(shot.render, shot.info, shot.moment.seconds, shot.moment.crop_top, metadata, frame)
     badge.save(badge_file)

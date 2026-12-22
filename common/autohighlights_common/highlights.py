@@ -7,12 +7,13 @@ from contextlib import contextmanager
 from dataclasses import dataclass, fields
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any, Self
+from uuid import UUID
 
 import psycopg
 from psycopg.types.json import Jsonb
 
 from autohighlights_common.database import Database
-from autohighlights_common.matches import JsonbEntry, MatchStatus
+from autohighlights_common.matches import JsonbEntry, MatchPlayer, MatchStatus, Player
 
 if TYPE_CHECKING:
     # Only for its type: the jobs that use the repository without settings, such as the cleaner, have no pydantic.
@@ -24,7 +25,8 @@ EVENT_COLUMNS = ("replay_events.id, replay_events.event_type, replay_events.even
                  "replay_events.scorer, replay_events.by_recorded_player, replay_events.time_status, "
                  "replay_events.seconds_to_end, replay_events.time_reason")
 # The columns `_to_short` reads.
-SHORT_COLUMNS = "id, video_id, short_key, state, settings, layout, skip_reason, attempts, failed_stage, error"
+SHORT_COLUMNS = ("id, video_id, short_key, state, settings, layout, skip_reason, attempts, failed_stage, error, "
+                 "video_path, width, height, fps, duration_seconds, size_bytes, metadata")
 
 
 class ScorerMatch(StrEnum):
@@ -204,7 +206,9 @@ class ShortMedia:
 @dataclass(frozen=True)
 class Short:
     """A video's short. `key` names its folders. `settings` are the [shorts] settings it was picked with, as JSON:
-    settings.toml may have changed since."""
+    settings.toml may have changed since. Once rendered, `video_path` is its file, relative to folders.shorts, and
+    `media` what was measured on it. `metadata` is its text for each platform, once written, as the metadata job's
+    document."""
 
     id: int
     video_id: int
@@ -217,6 +221,29 @@ class Short:
     attempts: int = 0
     failed_stage: ShortStage | None = None
     error: str | None = None
+    video_path: str | None = None
+    media: ShortMedia | None = None
+    metadata: dict[str, Any] | None = None
+
+
+@dataclass(frozen=True)
+class SourcePlay:
+    """A play of a short and where it comes from: its match's ballchasing ID and players, as the game showed them, and
+    its goal's number in the match and replay frame."""
+
+    play: ShortPlay
+    ballchasing_id: UUID
+    goal_order: int
+    replay_frame: int
+    players: tuple[MatchPlayer, ...]
+
+
+@dataclass(frozen=True)
+class ShortSources:
+    """Where a short's plays come from, in the order they play, and the player its video is about."""
+
+    player: Player
+    plays: tuple[SourcePlay, ...]
 
 
 def save_capture(connection: psycopg.Connection, match_id: int, capture: GoalCapture) -> str | None:
@@ -323,16 +350,55 @@ class HighlightRepository(Database):
         return self._to_short(row) if row else None
 
     @contextmanager
-    def claim_next_short(self, state: ShortState) -> Iterator[Short | None]:
-        """Lock the oldest short in `state` for the duration of the block, or yield None if there is none. Shorts locked
-        by another job are skipped. Changes made in the block are committed when it exits normally and rolled back if
-        it raises."""
+    def claim_next_short(self, state: ShortState, short_id: int | None = None) -> Iterator[Short | None]:
+        """Lock the oldest short in `state`, or the short `short_id` if it is in `state`, for the duration of the block,
+        or yield None if there is none. Shorts locked by another job are skipped. Changes made in the block are
+        committed when it exits normally and rolled back if it raises."""
         with self._connection.transaction():
             row = self._connection.execute(
-                f"SELECT {SHORT_COLUMNS} FROM shorts WHERE state = %s ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED",
-                (state.value,),
+                f"""
+                SELECT {SHORT_COLUMNS} FROM shorts
+                WHERE state = %s AND (%s::bigint IS NULL OR id = %s)
+                ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED
+                """,
+                (state.value, short_id, short_id),
             ).fetchone()
             yield self._to_short(row) if row else None
+
+    def short_sources(self, short_id: int) -> ShortSources:
+        """Where the short's plays come from, whatever became of its video and matches since. Raises LookupError if
+        the short doesn't exist."""
+        row = self._connection.execute(
+            "SELECT videos.player FROM shorts JOIN videos ON videos.id = shorts.video_id WHERE shorts.id = %s",
+            (short_id,),
+        ).fetchone()
+        if row is None:
+            raise LookupError(f"Short {short_id} does not exist.")
+        plays = self._connection.execute(
+            """
+            SELECT short_plays.match_id, short_plays.event_id, short_plays.start_seconds, short_plays.goal_seconds,
+                   short_plays.end_seconds, matches.ballchasing_id, replay_events.event_order, replay_events.frame,
+                   matches.replay_players
+            FROM short_plays
+            JOIN matches ON matches.id = short_plays.match_id
+            JOIN replay_events ON replay_events.id = short_plays.event_id
+            WHERE short_plays.short_id = %s
+            ORDER BY short_plays.play_order
+            """,
+            (short_id,),
+        ).fetchall()
+        return ShortSources(Player.from_dict(row[0]), tuple(
+            SourcePlay(ShortPlay(*play), ballchasing_id, goal_order, frame,
+                       tuple(MatchPlayer.from_dict(entry) for entry in players or ()))
+            for *play, ballchasing_id, goal_order, frame, players in plays
+        ))
+
+    def short_titles(self) -> set[str]:
+        """The YouTube titles given to the shorts so far, which the shorts' titles don't repeat while they can."""
+        rows = self._connection.execute(
+            "SELECT metadata #>> '{youtube,title}' FROM shorts WHERE metadata #>> '{youtube,title}' IS NOT NULL",
+        ).fetchall()
+        return {title for (title,) in rows}
 
     def rerendered_matches(self, short_id: int) -> list[int]:
         """The matches of the short's plays that were rendered again since the plays were picked: the times of their
@@ -372,16 +438,44 @@ class HighlightRepository(Database):
         LookupError unless it does."""
         self._update_unrendered(short_id, "attempts = attempts + 1, error = %s", error)
 
+    def save_short_metadata(self, short_id: int, metadata: dict[str, Any], version: int) -> None:
+        """Save the rendered short's text, the metadata job's document of format `version`, once: a retry gives the
+        same text. Raises LookupError unless the short is rendered without text yet."""
+        self._update_short(short_id, ShortState.RENDERED, "does not wait for its text",
+                           "metadata = %s, metadata_version = %s", Jsonb(metadata), version,
+                           condition="metadata IS NULL")
+
+    def mark_short_ready(self, short_id: int, package_path: str, video_path: str) -> None:
+        """Record the short's package, complete at `package_path`, with its file at `video_path`, both relative to
+        folders.shorts. Raises LookupError unless the short is rendered with its text saved."""
+        self._update_short(short_id, ShortState.RENDERED, "does not wait for its package",
+                           "state = %s, package_path = %s, video_path = %s", ShortState.READY.value, package_path,
+                           video_path, condition="metadata IS NOT NULL")
+
+    def mark_metadata_failed(self, short_id: int, error: str) -> None:
+        """Record that the rendered short can't get its text or package, and why. Raises LookupError unless it is
+        rendered."""
+        self._update_short(short_id, ShortState.RENDERED, "is not rendered",
+                           "state = %s, failed_stage = %s, error = %s", ShortState.FAILED.value,
+                           ShortStage.METADATA.value, error)
+
     def _update_unrendered(self, short_id: int, changes: str, *params) -> None:
+        self._update_short(short_id, ShortState.PENDING_RENDER, "does not wait to be rendered", changes, *params)
+
+    def _update_short(self, short_id: int, state: ShortState, otherwise: str, changes: str, *params,
+                      condition: str = "TRUE") -> None:
+        """Make `changes` to the short if it is in `state` and meets the SQL `condition`. Raises LookupError, saying
+        that it does not exist or `otherwise`, if it isn't."""
         updated = self._connection.execute(
-            f"UPDATE shorts SET {changes} WHERE id = %s AND state = %s",
-            (*params, short_id, ShortState.PENDING_RENDER.value),
+            f"UPDATE shorts SET {changes} WHERE id = %s AND state = %s AND {condition}",
+            (*params, short_id, state.value),
         ).rowcount
         if updated != 1:
-            raise LookupError(f"Short {short_id} does not exist or does not wait to be rendered.")
+            raise LookupError(f"Short {short_id} does not exist or {otherwise}.")
 
     def _to_short(self, row: tuple) -> Short:
-        short_id, video_id, key, state, settings, layout, skip_reason, attempts, failed_stage, error = row
+        (short_id, video_id, key, state, settings, layout, skip_reason, attempts, failed_stage, error, video_path,
+         *media, metadata) = row
         plays = self._connection.execute(
             """
             SELECT match_id, event_id, start_seconds, goal_seconds, end_seconds
@@ -403,6 +497,9 @@ class HighlightRepository(Database):
             attempts=attempts,
             failed_stage=ShortStage(failed_stage) if failed_stage else None,
             error=error,
+            video_path=video_path,
+            media=None if None in media else ShortMedia(*media),
+            metadata=metadata,
         )
 
 

@@ -24,13 +24,16 @@ from autohighlights_common.highlights import (
     ReplayEvent,
     ReplayPlayer,
     ScorerMatch,
+    Short,
     ShortLayout,
     ShortMedia,
     ShortPick,
     ShortPlay,
+    ShortSources,
     ShortStage,
     ShortState,
     SkipReason,
+    SourcePlay,
 )
 from autohighlights_common.matches import (
     MatchFile,
@@ -579,7 +582,9 @@ def test_a_re_render_is_a_new_generation_that_leaves_a_finished_short_alone(matc
 
     assert event_rows(matches, ids[0]) == [(old_token, 1), (again.token, 1), (again.token, 2)]
     assert saved(highlights.match_goals([ids[0]])[0].goals) == list(again.events)
-    assert highlights.short_of(video_id) == replace(short, state=ShortState.READY)
+    assert highlights.short_of(video_id) == replace(
+        short, state=ShortState.READY, video_path=f"ready/{short.key}/short.mp4",
+        media=ShortMedia(1080, 1920, 60.0, 30.5, 1000), metadata={})
 
 
 def test_a_match_rendered_again_since_its_plays_were_picked_is_told_apart(matches, highlights):
@@ -655,6 +660,115 @@ def test_only_a_short_that_waits_to_be_rendered_changes_its_render(matches, high
                 change()
 
     assert highlights.short_of(video_id).state == ShortState.RENDERED
+
+
+def rendered_short(matches: MatchRepository, highlights: HighlightRepository) -> Short:
+    """A short of a new video, made of the first goal of each of its matches, rendered."""
+    video_id, ids = video(matches)
+    short = highlights.save_pick(video_id, short_pick(matches, highlights, *ids), SHORTS)
+    highlights.mark_short_rendered(short.id, f"rendered/{short.key}/short.mp4", MEDIA)
+    return highlights.short_of(video_id)
+
+
+TEXT = {"version": 1, "youtube": {"title": "Nadie vio venir este gol de tom", "description": "Así juega tom"}}
+
+
+def test_a_rendered_short_keeps_its_file_and_saves_its_text_once(matches, highlights):
+    short = rendered_short(matches, highlights)
+    assert (short.video_path, short.media, short.metadata) == (f"rendered/{short.key}/short.mp4", MEDIA, None)
+
+    highlights.save_short_metadata(short.id, TEXT, 1)
+
+    assert highlights.short_of(short.video_id).metadata == TEXT
+    assert matches._connection.execute("SELECT metadata_version FROM shorts WHERE id = %s",
+                                       (short.id,)).fetchone() == (1,)
+    with pytest.raises(LookupError, match=rf"Short {short.id} does not exist or does not wait for its text"):
+        highlights.save_short_metadata(short.id, {"version": 1}, 1)
+    assert highlights.short_of(short.video_id).metadata == TEXT
+
+
+def test_a_short_is_ready_once_rendered_with_its_text_and_only_once(matches, highlights):
+    short = rendered_short(matches, highlights)
+    with pytest.raises(LookupError, match=rf"Short {short.id} does not exist or does not wait for its package"):
+        highlights.mark_short_ready(short.id, f"ready/{short.key}", f"ready/{short.key}/short.mp4")
+    highlights.save_short_metadata(short.id, TEXT, 1)
+
+    highlights.mark_short_ready(short.id, f"ready/{short.key}", f"ready/{short.key}/short.mp4")
+
+    ready = highlights.short_of(short.video_id)
+    assert (ready.state, ready.video_path, ready.media, ready.metadata, ready.attempts) == (
+        ShortState.READY, f"ready/{short.key}/short.mp4", MEDIA, TEXT, 1)
+    assert matches._connection.execute("SELECT package_path FROM shorts WHERE id = %s",
+                                       (short.id,)).fetchone() == (f"ready/{short.key}",)
+    for change in (lambda: highlights.mark_short_ready(short.id, "ready/x", "ready/x/short.mp4"),
+                   lambda: highlights.save_short_metadata(short.id, TEXT, 1),
+                   lambda: highlights.mark_metadata_failed(short.id, "No.")):
+        with pytest.raises(LookupError, match=rf"Short {short.id} does not exist or"):
+            change()
+
+
+def test_a_short_that_cannot_get_its_package_keeps_why_and_its_render_tries(matches, highlights):
+    short = rendered_short(matches, highlights)
+    other_video, other_ids = video(matches)
+    pending = highlights.save_pick(other_video, short_pick(matches, highlights, *other_ids), SHORTS)
+
+    highlights.mark_metadata_failed(short.id, "Its file changed since it was rendered.")
+
+    failed = highlights.short_of(short.video_id)
+    assert (failed.state, failed.failed_stage, failed.error, failed.attempts) == (
+        ShortState.FAILED, ShortStage.METADATA, "Its file changed since it was rendered.", 1)
+    with pytest.raises(LookupError, match=rf"Short {pending.id} does not exist or is not rendered"):
+        highlights.mark_metadata_failed(pending.id, "No.")
+
+
+def test_a_rendered_short_is_claimed_whatever_became_of_its_video(matches, highlights):
+    short = rendered_short(matches, highlights)
+    matches.mark_video_failed(short.video_id, "YouTube refused it.")
+
+    with highlights.claim_next_short(ShortState.RENDERED) as claimed:
+        assert claimed == short
+
+
+def test_a_claim_by_id_takes_only_that_short_and_skips_it_while_another_job_holds_it(matches, highlights, database):
+    first, second = rendered_short(matches, highlights), rendered_short(matches, highlights)
+
+    with highlights.claim_next_short(ShortState.RENDERED, second.id) as claimed:
+        assert claimed == second
+        with HighlightRepository(**database) as other:
+            with other.claim_next_short(ShortState.RENDERED, second.id) as held:
+                assert held is None
+            with other.claim_next_short(ShortState.RENDERED) as next_one:
+                assert next_one == first
+    with highlights.claim_next_short(ShortState.READY, second.id) as not_ready:
+        assert not_ready is None
+
+
+def test_a_short_s_sources_say_where_each_play_comes_from_even_once_its_match_left_the_video(matches, highlights):
+    short = rendered_short(matches, highlights)
+    match_ids = [play.match_id for play in short.plays]
+    ballchasing_ids = [matches._connection.execute("SELECT ballchasing_id FROM matches WHERE id = %s",
+                                                   (match_id,)).fetchone()[0] for match_id in match_ids]
+    [match] = [each for each in matches._matches_of(short.video_id) if each.id == match_ids[1]]
+    matches.mark_match_failed(match, "Its boost timeline is broken.")
+
+    assert highlights.short_sources(short.id) == ShortSources(
+        Player(TOM.name, TOM.platform, TOM.platform_id),
+        tuple(SourcePlay(play, ballchasing_id, 1, 300, (MatchPlayer("tom", "blue", pov=True),))
+              for play, ballchasing_id in zip(short.plays, ballchasing_ids)),
+    )
+    with pytest.raises(LookupError, match="Short 404 does not exist"):
+        highlights.short_sources(404)
+
+
+def test_the_short_titles_are_only_those_of_the_shorts_text(matches, highlights):
+    short = rendered_short(matches, highlights)
+    rendered_short(matches, highlights)
+    matches.set_metadata(short.video_id, "El título del video", "Su descripción")
+    assert highlights.short_titles() == set()
+
+    highlights.save_short_metadata(short.id, TEXT, 1)
+
+    assert highlights.short_titles() == {"Nadie vio venir este gol de tom"}
 
 
 def test_the_shorts_only_editor_takes_a_video_waiting_for_its_edit_until_its_short_is_done(matches, highlights):

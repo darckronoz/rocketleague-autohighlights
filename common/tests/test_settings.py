@@ -76,6 +76,7 @@ def test_the_scraper_reads_its_list_of_players_its_playlists_and_since():
 
     assert scraper.listed_players == (Player("Zen", "steam", "76561198144145654"),
                                       Player("Joseph Mourinho", "epic", "0625AB"))
+    assert scraper.listed_names == {("steam", "76561198144145654"): "Zen", ("epic", "0625AB"): "Joseph Mourinho"}
     assert scraper.since_time == datetime(2026, 3, 15, tzinfo=timezone.utc)
     assert scraper.eligibility == Eligibility(("steam:76561198144145654", "epic:0625AB"),
                                               ("private", "ranked-doubles"), datetime(2026, 3, 15, tzinfo=timezone.utc),
@@ -106,11 +107,10 @@ def test_the_scraper_refuses_a_wrong_list_of_players_playlists_or_since(change, 
     assert problems(ScraperSettings, example("scraper") | change) == [error]
 
 
-@pytest.mark.parametrize("playlist", ["", "ranked doubles", "Private"])
-def test_the_scraper_takes_only_ballchasing_s_playlists(playlist):
-    [error] = problems(ScraperSettings, example("scraper") | {"playlists": ["ranked-doubles", playlist]})
-
-    assert error.startswith("playlists.1: Input should be 'unranked-duels', ")
+@pytest.mark.parametrize("playlist", ["", "ranked doubles", "Private", "ranked-standard", "hoops"])
+def test_the_scraper_takes_only_the_playlists_the_texts_are_true_of(playlist):
+    assert problems(ScraperSettings, example("scraper") | {"playlists": ["ranked-doubles", playlist]}) == [
+        "playlists.1: Input should be 'private' or 'ranked-doubles'"]
 
 
 def test_the_scraper_s_old_single_playlist_is_refused():

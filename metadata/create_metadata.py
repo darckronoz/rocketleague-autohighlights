@@ -159,8 +159,8 @@ def main() -> None:
 
             started = time.monotonic()
             try:
-                result = create(video, renders_dir, badge, matches.video_titles(), work_dir, thumbnails_dir, settings,
-                                ask_llm)
+                result = create(video, renders_dir, badge, matches.video_titles(video.player), work_dir,
+                                thumbnails_dir, settings, ask_llm)
             except (MetadataFailed, MediaError) as error:
                 if isinstance(error, MediaError):
                     exit_unless_match_fault(error)

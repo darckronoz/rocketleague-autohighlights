@@ -16,7 +16,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, ValidationInfo, field_validator, model_validator
 
 from autohighlights_common.jobs import ORCHESTRATOR_HINT, JobExit, exit_job
-from autohighlights_common.matches import Eligibility, Player
+from autohighlights_common.matches import Account, Eligibility, Player
 
 # YouTube's limits, which the DB checks too.
 MAX_TITLE_LENGTH = 100
@@ -47,13 +47,8 @@ MAX_LABEL_MARGIN_PERCENT = 25
 # libx264's presets, fastest first.
 X264_PRESETS = Literal["ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow", "slower", "veryslow",
                        "placebo"]
-# The playlists ballchasing filters replays by, as its API reference listed them in December 2026.
-BallchasingPlaylist = Literal[
-    "unranked-duels", "unranked-doubles", "unranked-standard", "unranked-chaos", "private", "season", "offline",
-    "ranked-duels", "ranked-doubles", "ranked-solo-standard", "ranked-standard", "snowday", "rocketlabs", "hoops",
-    "rumble", "tournament", "dropshot", "ranked-hoops", "ranked-rumble", "ranked-dropshot", "ranked-snowday",
-    "dropshot-rumble", "heatseeker",
-]
+# The playlists the videos are made of, as ballchasing names them: the texts say only what is true of these two.
+Playlist = Literal["private", "ranked-doubles"]
 # The platforms the renderer can find a player of in a replay, as ballchasing names them.
 PLATFORMS = ("steam", "epic", "ps4", "xbox", "switch")
 # A player of the scraper's list: `name | platform:id`, with spaces around the bar allowed.
@@ -188,7 +183,7 @@ class ScraperSettings(Section):
     # Who the videos can be about, as "name | platform:id". The ID is what counts: the name is only for the logs.
     players: Annotated[list[str], Field(min_length=1)]
     # ballchasing's playlists, in order of preference.
-    playlists: Annotated[list[BallchasingPlaylist], Field(min_length=1)]
+    playlists: Annotated[list[Playlist], Field(min_length=1)]
     # Older games are never used, as YYYY-MM-DD, from midnight UTC.
     since: str
     # The replays of these last days go first. The older ones, back to `since`, come after.
@@ -243,6 +238,11 @@ class ScraperSettings(Section):
     def listed_players(self) -> tuple[Player, ...]:
         """The players of the list, in its order, with the names it gives them."""
         return tuple(listed_player(entry) for entry in self.players)
+
+    @property
+    def listed_names(self) -> dict[Account, str]:
+        """The name the list gives each account."""
+        return {player.account: player.name for player in self.listed_players}
 
     @property
     def since_time(self) -> datetime:

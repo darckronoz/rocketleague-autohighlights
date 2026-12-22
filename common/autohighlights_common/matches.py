@@ -1,16 +1,21 @@
 """The matches the pipeline tracks, each one a replay of ballchasing.com, as the `matches` table stores them."""
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import asdict, dataclass, fields
 from datetime import datetime
 from enum import StrEnum
 from typing import Self
 from uuid import UUID
 
-# ballchasing's playlist of private lobbies. A video of private matches is one matchup: always the same players, 3 on
-# each team.
+# The playlists the videos are made of, as ballchasing names them. A video of private matches is one matchup: always the
+# same players, 3 on each team.
+RANKED_PLAYLIST = "ranked-doubles"
 PRIVATE_PLAYLIST = "private"
 PRIVATE_TEAM_SIZE = 3
+
+# A player's account, as their platform and their ID on it: what tells one player from another, as names change and
+# repeat.
+Account = tuple[str | None, str | None]
 
 
 class MatchStatus(StrEnum):
@@ -65,8 +70,7 @@ class Player(JsonbEntry):
     platform_id: str | None = None
 
     @property
-    def account(self) -> tuple[str | None, str | None]:
-        """What tells one player from another: names change, and repeat."""
+    def account(self) -> Account:
         return self.platform, self.platform_id
 
     @property
@@ -94,17 +98,37 @@ class ProPlayer(Player):
 class MatchPlayer(JsonbEntry):
     """A player of the rendered replay, as stored in the `replay_players` JSONB array.
 
-    The name is the one the game shows. `pov` marks the player whose view was recorded.
+    The name is the one the game shows. `pov` marks the player whose view was recorded. The account is the one
+    ballchasing's stats give them, as a Player has it: None for a match rendered before accounts were stored, and for a
+    player the stats don't list.
     """
 
     name: str
     team: str
     pov: bool = False
+    platform: str | None = None
+    platform_id: str | None = None
+
+    @property
+    def account(self) -> Account:
+        return self.platform, self.platform_id
+
+
+def pov_player(players: Iterable[MatchPlayer]) -> MatchPlayer | None:
+    """The player whose view was recorded, or None if none of `players` is marked."""
+    return next((player for player in players if player.pov), None)
 
 
 def pov_player_name(players: Iterable[MatchPlayer]) -> str | None:
     """The name the game shows for the player whose view was recorded, or None if none of `players` is marked."""
-    return next((player.name for player in players if player.pov), None)
+    player = pov_player(players)
+    return player.name if player else None
+
+
+def shown_name(account: Account, in_game: str, listed_names: Mapping[Account, str]) -> str:
+    """The name the channel's text gives a player: the one the scraper's list gives their account, else the one the
+    game shows."""
+    return listed_names.get(account, in_game)
 
 
 @dataclass(frozen=True)
@@ -204,6 +228,9 @@ class Match:
     players: tuple[MatchPlayer, ...] = ()
     # None until the match is downloaded, and for the matches downloaded before the stats were stored.
     stats: MatchStats | None = None
+    # None only for a match saved before 2026-12-16.
+    playlist: str | None = None
+    played_at: datetime | None = None
 
     @property
     def won(self) -> bool:

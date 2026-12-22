@@ -26,7 +26,7 @@ from autohighlights_common.highlights import (
     SourcePlay,
 )
 from autohighlights_common.jobs import JobExit
-from autohighlights_common.matches import MatchPlayer, Player
+from autohighlights_common.matches import RANKED_PLAYLIST, MatchPlayer, Player
 from autohighlights_common.settings import MetadataJobSettings, fill
 from autohighlights_common.testing import example_settings
 
@@ -43,7 +43,7 @@ DRAFT = ShortDraft(titles=["{name} no tiene freno"] * TITLES,
                    caption="{name} no perdona en esta partida 🔥 ¡Síguenos para ver más!")
 PLAYERS = (MatchPlayer("Rival", "orange"), MatchPlayer("Sir<Rex>", "blue", pov=True))
 # Match 3 of video 7, with two goals of tom's.
-SOURCES = ShortSources(UUID(int=3), PLAYERS, (
+SOURCES = ShortSources(UUID(int=3), RANKED_PLAYLIST, PLAYERS, (
     SourcePlay(ShortPlay(11, 2.0, 14.0, 17.0), 1, 840),
     SourcePlay(ShortPlay(12, 21.5, 33.5, 36.5), 2, 1700),
 ), 7, Player("tom", "steam", "76561198000000001"))

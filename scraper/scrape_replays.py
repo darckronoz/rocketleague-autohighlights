@@ -18,13 +18,13 @@ from autohighlights_common.jobs import (
     parse_job_arguments,
     require_env,
 )
-from autohighlights_common.matches import Replay, SavedReplay
+from autohighlights_common.matches import Account, Replay, SavedReplay
 from autohighlights_common.repository import MatchRepository
 from autohighlights_common.settings import ScraperJobSettings, ScraperSettings
 from autohighlights_common.videos import IncompleteVideo
 
 from ballchasing import Throttle, iter_player_replays
-from grouping import Account, Rotation, VideoRules, choose_for, iter_videos, replays_of, total_seconds
+from grouping import Rotation, VideoRules, choose_for, iter_videos, replays_of, total_seconds
 
 REPLAY_PAGE_URL = "https://ballchasing.com/replay"
 

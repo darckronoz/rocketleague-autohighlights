@@ -68,8 +68,8 @@ STRANGER = ProPlayer("stranger", "steam", "9", "orange")
 # What the scraper takes, with tom and Potato listed.
 ELIGIBLE = Eligibility((TOM.account_id, POTATO.account_id), (PLAYLIST, PRIVATE_PLAYLIST), NOW - timedelta(days=30),
                        120)
-# The accounts of a private match, 3 on each team.
-SIX = tuple(sorted(f"steam:{number}" for number in range(1, 7)))
+# The accounts of a private match, 2 on each team.
+FOUR = tuple(sorted(f"steam:{number}" for number in range(1, 5)))
 TOM_IN_REPLAY = ReplayPlayer("Steam|1|0", "tom", "blue", "steam", "1", "")
 SHORTS = example_settings(EditorJobSettings).shorts
 
@@ -192,7 +192,7 @@ def test_a_replay_saved_again_keeps_the_players_it_was_saved_with(matches):
     first = replay(TOM)
     save(matches, first)
 
-    assert not matches.save_replay(replace(first, pro_players=(TOM, POTATO), player_accounts=SIX))
+    assert not matches.save_replay(replace(first, pro_players=(TOM, POTATO), player_accounts=FOUR))
 
     [saved] = matches.unused_replays(ELIGIBLE)
     assert (saved.pro_players, saved.player_accounts) == ((TOM,), None)
@@ -200,21 +200,21 @@ def test_a_replay_saved_again_keeps_the_players_it_was_saved_with(matches):
 
 def test_unused_replays_are_those_a_new_video_may_use_newest_first(matches):
     old, new, private = save(matches, replay(hours_ago=30), replay(hours_ago=2),
-                             replay(POTATO, hours_ago=3, playlist=PRIVATE_PLAYLIST, accounts=SIX))
+                             replay(POTATO, hours_ago=3, playlist=PRIVATE_PLAYLIST, accounts=FOUR))
     save(matches,
          replay(STRANGER, hours_ago=0.5),
          replay(hours_ago=31 * 24),
          replay(seconds=119),
          replay(playlist="ranked-standard"),
          replay(playlist=PRIVATE_PLAYLIST),
-         replay(playlist=PRIVATE_PLAYLIST, accounts=SIX[:4]))
+         replay(playlist=PRIVATE_PLAYLIST, accounts=FOUR[:3]))
 
     assert [saved.match_id for saved in matches.unused_replays(ELIGIBLE)] == [new, private, old]
     assert matches.count_unused_replays(ELIGIBLE) == 3
 
 
 def test_a_playlist_left_out_of_the_settings_is_never_used_even_once_saved(matches):
-    ranked, _ = save(matches, replay(), replay(playlist=PRIVATE_PLAYLIST, accounts=SIX))
+    ranked, _ = save(matches, replay(), replay(playlist=PRIVATE_PLAYLIST, accounts=FOUR))
     ranked_only = replace(ELIGIBLE, playlists=(PLAYLIST,))
 
     assert [saved.match_id for saved in matches.unused_replays(ranked_only)] == [ranked]
@@ -251,7 +251,7 @@ def test_a_game_uploaded_twice_counts_once_and_not_at_all_once_a_video_uses_it(m
 
 
 def test_a_game_uploaded_twice_with_two_ids_counts_once_by_its_players_and_not_at_all_once_a_video_uses_it(matches):
-    game = replay(playlist=PRIVATE_PLAYLIST, accounts=SIX)
+    game = replay(playlist=PRIVATE_PLAYLIST, accounts=FOUR)
     first, _, rematch = save(matches, game, upload(game, seconds_later=1), upload(game, seconds_later=600))
     assert {saved.match_id for saved in matches.unused_replays(ELIGIBLE)} == {first, rematch}
     assert matches.count_unused_replays(ELIGIBLE) == 2
@@ -265,16 +265,16 @@ def test_a_game_uploaded_twice_with_two_ids_counts_once_by_its_players_and_not_a
                                                            (200, 200, 2), (-200, 200, 2)])
 def test_replays_of_the_same_players_are_one_game_while_closer_than_the_shorter_one_lasts(matches, seconds_later,
                                                                                             seconds, games):
-    game = replay(accounts=SIX, seconds=300)
+    game = replay(accounts=FOUR, seconds=300)
     save(matches, game, upload(game, seconds_later, seconds))
 
     assert len(matches.unused_replays(ELIGIBLE)) == games
 
 
 def test_replays_played_at_once_are_of_other_games_without_the_same_known_players(matches):
-    game = replay(accounts=SIX)
+    game = replay(accounts=FOUR)
     unknown = replay()
-    save(matches, game, upload(game, 0, accounts=SIX[:5] + ("steam:7",)), unknown, upload(unknown, 0))
+    save(matches, game, upload(game, 0, accounts=FOUR[:3] + ("steam:7",)), unknown, upload(unknown, 0))
 
     assert len(matches.unused_replays(ELIGIBLE)) == 4
 
@@ -314,7 +314,7 @@ def test_create_video_makes_its_matches_ready_for_the_player(matches):
 
 
 def test_a_match_says_its_playlist_and_when_it_was_played(matches):
-    game = replay(playlist=PRIVATE_PLAYLIST, accounts=SIX, hours_ago=5)
+    game = replay(playlist=PRIVATE_PLAYLIST, accounts=FOUR, hours_ago=5)
     video_id = matches.create_video(TOM, save(matches, game))
 
     with matches.claim_next(MatchStatus.READY) as match:

@@ -20,7 +20,7 @@ One request per page of each listed player's list: their account as `player-id`,
 A saved replay has its playlist, as ballchasing gives it, its duration, its date, its season, its download URL (`https://ballchasing.com/api/replays/<id>/file`), the account of every player as `platform:id`, and its pro players, each with their name, platform and platform ID, team, whether they were MVP and whether their team won. These are left out:
 
 - replays shorter than `min_match_seconds` (120 in the example), such as a match a team forfeits at the start
-- private replays that aren't exactly 3 against 3 players, all with a platform ID: 1v1s, 2v2s, and lobbies with extra players
+- private replays that aren't exactly 2 against 2 players, all with a platform ID: 1v1s, 3v3s, and lobbies with extra players
 - pro players without a platform ID, as the renderer could not find them in the replay, and replays with no other pro player
 
 A pro player is one ballchasing tags as pro, or a player of the list, tagged or not: the renderer finds the video's player among them. A game two listed players played comes in both their lists, and is saved once.
@@ -29,9 +29,9 @@ A pro player is one ballchasing tags as pro, or a player of the list, tagged or 
 
 The rules are in `[scraper]` in `settings.toml`, and the code in `grouping.py`:
 
-- **The replays it may use.** Played since `since`, at least `min_match_seconds` long, of one of `playlists`, with a listed player in them, and not used by a video. A private one also needs all its 6 players' accounts. Replays saved before 2026-12-22 have none, so only their ranked ones can be used. The replays of other players that earlier runs saved stay in the DB, and are never used.
+- **The replays it may use.** Played since `since`, at least `min_match_seconds` long, of one of `playlists`, with a listed player in them, and not used by a video. A private one also needs all its 4 players' accounts. Replays saved before 2026-12-22 have none, so only their ranked ones can be used. The replays of other players that earlier runs saved stay in the DB, and are never used.
 - **The player.** The listed players take turns. Those who never had a video go first, in the order of `players`. Then the one whose latest video is the oldest, by when the scraper made it, leaving out the videos that failed. A player who gets a video goes to the back, so each player gets one before any of them gets a second, and the next run starts with someone else.
-- **The playlist.** A video never mixes playlists. A **private** video is one matchup: all its matches have the same 6 players, on either team, and were played within 12 hours of each other. The matches of any other playlist, such as `ranked-doubles`, may be any of the player's.
+- **The playlist.** A video never mixes playlists. A **private** video is one matchup: all its matches have the same 4 players, on either team, and were played within 12 hours of each other. The matches of any other playlist, such as `ranked-doubles`, may be any of the player's.
 - **The replays.** 2 to 4 (`min_matches`, `max_matches`) whose durations add up to 10 to 15 minutes (`min_video_minutes`, `max_video_minutes`). It takes the choice with the newest replays, then the one with the fewest, which leaves more for other videos. It looks at the player's 20 newest, and for a private video at the 20 newest of each 12 hours of a matchup, so an older matchup still makes a video when the newest can't.
 - **The length.** The limit counts the end card: the replays add up to at most 14:45, so no video passes 15:00.
 - **Never twice.** A replay goes in one video only, even with several listed players in it. Two uploads of one game count as one: those that share its `rocket_league_id`, and those with the same players played closer together than the shorter one lasts, as the same players can't be in two games at once. A tournament's referee can upload each game twice, with two IDs, a second apart.

@@ -37,7 +37,7 @@ def listed(replay_id: str, playlist: str = "ranked-doubles", **fields) -> dict:
     } | fields
 
 
-def private(replay_id: str, blue: int = 3, orange: int = 3, **fields) -> dict:
+def private(replay_id: str, blue: int = 2, orange: int = 2, **fields) -> dict:
     """A private replay of Zen's, of `blue` against `orange` players, all with a platform ID."""
     return listed(replay_id, "private", blue={"goals": 2, "players": [
         player("Zen", ZEN.platform, ZEN.platform_id), *(player(f"Blue {each}", "steam", f"b{each}")
@@ -132,12 +132,11 @@ def test_a_player_without_a_platform_id_leaves_the_accounts_unknown():
     assert parse(replay).player_accounts is None
 
 
-def test_a_private_replay_is_kept_only_with_3_known_players_on_each_team():
-    assert parse(private("a")).player_accounts == (ZEN.account_id, "steam:b1", "steam:b2", "steam:o0", "steam:o1",
-                                                   "steam:o2")
-    assert parse(private("a", blue=2, orange=2)) is None
-    assert parse(private("a", blue=4, orange=3)) is None
-    assert parse(private("a", blue=4, orange=2)) is None
+def test_a_private_replay_is_kept_only_with_2_known_players_on_each_team():
+    assert parse(private("a")).player_accounts == (ZEN.account_id, "steam:b1", "steam:o0", "steam:o1")
+    assert parse(private("a", blue=1, orange=1)) is None
+    assert parse(private("a", blue=3, orange=3)) is None
+    assert parse(private("a", blue=3, orange=2)) is None
     unknown = private("a")
     unknown["orange"]["players"][0]["id"] = {}
     assert parse(unknown) is None

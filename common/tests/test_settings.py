@@ -198,7 +198,7 @@ def test_check_placeholders_takes_the_allowed_placeholders_as_often_as_needed():
 def test_each_playlist_has_its_own_intro_header():
     texts = OverlayTexts.model_validate(example("editor")["texts"])
 
-    assert texts.headers == {"ranked-doubles": "RANKED {size}V{size}", "private": "LOBBY PRIVADO {size}V{size}"}
+    assert texts.headers == {"ranked-doubles": "RANKED {size}V{size}", "private": "SSL {size}V{size}"}
     assert problems(OverlayTexts, example("editor")["texts"] | {"private_header": "PRIVADO {name}"}) == [
         "private_header: unknown placeholder {name} in 'PRIVADO {name}'. It can use: {size}"]
 
@@ -287,8 +287,8 @@ def test_a_word_is_never_both_rival_and_teammate():
 
 
 @pytest.mark.parametrize("phrase, banned", [
-    ("{name} en SSL", "SSL"),
     ("{name} rompe el ranked", "ranked"),
+    ("{name} en clasificatoria", "clasificatoria"),
     ("{name} llega a la final", "final"),
     ("Espera al final: {name}", "final"),
     ("El nuevo nivel de {name}", "nuevo"),
@@ -305,7 +305,8 @@ def test_hoy_is_allowed():
 
 @pytest.mark.parametrize("kind, change, error", [
     ("private", {"mode": "ranked privado"}, "private: the mode and the hashtags have words of its banned_words: ranked"),
-    ("private", {"youtube_hashtags": ["#SSL"]}, "private: the mode and the hashtags have words of its banned_words: SSL"),
+    ("private", {"youtube_hashtags": ["#Ranked"]},
+     "private: the mode and the hashtags have words of its banned_words: ranked"),
     ("ranked", {"mode": "{size}v{size}"},
      "ranked.mode: unknown placeholder {size} in '{size}v{size}'. It can use: none"),
     ("ranked", {"mode": ""}, "ranked.mode: String should have at least 1 character"),
@@ -328,7 +329,7 @@ def test_the_metadata_settings_give_each_playlist_its_kind():
     settings = MetadataSettings.model_validate(example("metadata"))
 
     assert {playlist: kind.mode for playlist, kind in settings.kinds.items()} == {
-        "ranked-doubles": "ranked 2v2", "private": "lobby privado 3v3"}
+        "ranked-doubles": "ranked 2v2", "private": "SSL 2v2"}
 
 
 @pytest.mark.parametrize("change, error", [
@@ -433,9 +434,9 @@ def metadata_with_shorts(**changes) -> dict:
 
 
 def test_every_short_title_fits_with_the_longest_name_and_mode_it_shows():
-    # With a name of 16 characters and the longest mode, "lobby privado 3v3", of 17, and 2 spaces: 35 of the 100.
-    fits = "{name} {mode} " + "x" * 65
-    longer = "{name} {mode} " + "x" * 66
+    # With a name of 16 characters and the longest mode, "ranked 2v2", of 10, and 2 spaces: 28 of the 100.
+    fits = "{name} {mode} " + "x" * 72
+    longer = "{name} {mode} " + "x" * 73
 
     MetadataSettings.model_validate(metadata_with_shorts(one_goal_phrases=[fits]))
     assert problems(MetadataSettings, metadata_with_shorts(one_goal_phrases=[longer])) == [

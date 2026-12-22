@@ -65,7 +65,7 @@ def rfc3339(moment: datetime) -> str:
 def parse_replay(replay: dict, listed: Collection[str], playlists: Collection[str]) -> Replay | None:
     """The replay as ballchasing lists it, or None if no video can use it: without a length, of a playlist the
     settings leave out, without a player the renderer could follow, which it finds by platform ID, or private without
-    3 players on each team whose accounts ballchasing knows."""
+    2 players on each team whose accounts ballchasing knows."""
     playlist = replay.get("playlist_id")
     if playlist not in playlists or "duration" not in replay:
         return None

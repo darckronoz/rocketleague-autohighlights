@@ -92,7 +92,7 @@ Each line is a `match_line` under `matches_heading`: when the match starts in th
 
 ### What the LLM is told
 
-That the video has several whole matches of its kind, said in English in the code (ranked 2v2 matches in SSL, or 3v3 matches in a private lobby that nothing says were of a tournament or a scrim), what `{mode}` becomes, and the kind's `banned_words`. The style and the tone, with 8 example titles of them chosen at random: hooks, or the titles of the video's facts. For a fact title, the facts, from the best, and the words of `[metadata.words]`. The skills the learning text can promise, with the stats that prove them, and `learning` as an example.
+That the video has several whole matches of its kind, said in English in the code (ranked 2v2 matches in SSL, or 2v2 matches of SSL players in a private lobby, which weren't ranked and nothing says were of a tournament or a scrim), what `{mode}` becomes, and the kind's `banned_words`. The style and the tone, with 8 example titles of them chosen at random: hooks, or the titles of the video's facts. For a fact title, the facts, from the best, and the words of `[metadata.words]`. The skills the learning text can promise, with the stats that prove them, and `learning` as an example.
 
 It is never told the score or who won, so it can't give them away. It is never told a name either: it writes `{name}`, and `{rival}` or `{teammate}` in a fact title, and the job puts the names there. So it can't misspell a name, and a name can't give it orders. A title's numbers are placeholders too, such as `{goals}`.
 
@@ -120,7 +120,7 @@ If the learning text or all 5 titles can't be used, the job asks again, up to `r
 
 ### What is true of each kind
 
-`[metadata.ranked]` and `[metadata.private]` say what the texts can say of the matches of each playlist: `mode`, the kind of match where a text has `{mode}`, such as `ranked 2v2` or `lobby privado 3v3`, the `banned_words` that would be false of them, and the hashtags of their shorts. ballchasing doesn't say whether a private match was of a tournament or a scrim, so the text of a private video never says so, nor `ranked`, `SSL` or `final`. The settings' texts are for both kinds: they can't have the banned words of either, and say what only one can with `{mode}`.
+`[metadata.ranked]` and `[metadata.private]` say what the texts can say of the matches of each playlist: `mode`, the kind of match where a text has `{mode}`, such as `ranked 2v2` or `SSL 2v2`, the `banned_words` that would be false of them, and the hashtags of their shorts. A private match is a 2v2 of SSL players, so its text is as a ranked one's, `SSL` and `#SSL` included, but never says `ranked`, as it wasn't. ballchasing doesn't say whether it was of a tournament or a scrim, so the text never says so, nor `final`. The settings' texts are for both kinds: they can't have the banned words of either, and say what only one can with `{mode}`.
 
 ## Shorts
 

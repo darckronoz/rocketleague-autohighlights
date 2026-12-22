@@ -268,7 +268,7 @@ def test_refuses_a_hook_that_says_what_it_mustn_t(title, problem, capsys):
 
 @pytest.mark.parametrize(("title", "banned"), [
     ("{name} rompe el ranked", "ranked"),
-    ("{name} intentando jugadas arriesgadas en SSL", "SSL"),
+    ("{name} en clasificatoria", "clasificatoria"),
     ("{name} llega hasta el final", "final"),
     ("{name} y su mejor scrim", "scrim"),
 ])
@@ -295,9 +295,10 @@ def test_a_kind_written_out_that_copies_an_example_still_copies_it(capsys):
     assert "it copies an example, but for one word at most" in capsys.readouterr().out
 
 
-def test_a_ranked_video_s_title_may_say_ssl():
-    assert FakeLlm(drafts("{name} intentando jugadas arriesgadas en SSL")).write().title == (
-        f"Dark intentando jugadas arriesgadas en SSL{ENDING}")
+@pytest.mark.parametrize("playlist", [RANKED_PLAYLIST, PRIVATE_PLAYLIST])
+def test_a_video_s_title_may_say_ssl_as_its_players_are(playlist):
+    assert FakeLlm(drafts("{name} arriesgando todo en SSL")).write(video(playlist=playlist)).title == (
+        f"Dark arriesgando todo en SSL{ENDING}")
 
 
 def test_a_title_too_similar_to_one_the_player_had_is_never_chosen_while_another_is_left():
@@ -347,7 +348,7 @@ def test_uses_the_settings_titles_of_the_most_preferred_facts_after_the_last_ret
     titles = {no_answer().write(video(playlist=PRIVATE_PLAYLIST), FACT_STYLE).title for _ in range(30)}
 
     lists = METADATA.titles
-    assert titles <= {fill(phrase, name="Dark", rival="Zen", teammate="Atow", mode="lobby privado 3v3") + ENDING
+    assert titles <= {fill(phrase, name="Dark", rival="Zen", teammate="Atow", mode="SSL 2v2") + ENDING
                       for phrase in [*lists.rival, *lists.teammate]}
     assert len(titles) > 1
 

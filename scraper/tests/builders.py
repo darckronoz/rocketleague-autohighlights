@@ -12,9 +12,9 @@ PRIVATE = PRIVATE_PLAYLIST
 TOM = ProPlayer("tom", "steam", "1")
 POTATO = ProPlayer("Potato", "steam", "2")
 ZEN = ProPlayer("Zen", "steam", "3")
-# The accounts of two private matchups of tom's, 3 on each team.
-MATCHUP = ("steam:1", "steam:11", "steam:12", "steam:13", "steam:14", "steam:15")
-OTHER_MATCHUP = ("steam:1", "steam:21", "steam:22", "steam:23", "steam:24", "steam:25")
+# The accounts of two private matchups of tom's, 2 on each team.
+MATCHUP = ("steam:1", "steam:11", "steam:12", "steam:13")
+OTHER_MATCHUP = ("steam:1", "steam:21", "steam:22", "steam:23")
 
 
 def saved(match_id: int, minutes: float, *pros: ProPlayer, days_ago: float | None = None,

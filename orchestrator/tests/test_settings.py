@@ -141,7 +141,8 @@ def test_the_shorts_folder_may_be_anywhere_else(tmp_path):
 
 @pytest.mark.parametrize("header, text, problem", [
     ("private_header", "RANKED {size}V{size}", "header of private matches has words that are banned for them: ranked"),
-    ("private_header", "SSL {size}V{size}", "header of private matches has words that are banned for them: SSL"),
+    ("private_header", "COMPETITIVO {size}V{size}",
+     "header of private matches has words that are banned for them: competitivo"),
     ("ranked_header", "GRAN FINAL", "header of ranked-doubles matches has words that are banned for them: final"),
 ])
 def test_the_intro_header_of_a_playlist_says_nothing_its_kind_bans(header, text, problem):

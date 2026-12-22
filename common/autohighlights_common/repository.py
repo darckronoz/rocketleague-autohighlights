@@ -102,7 +102,7 @@ NEXT_UNUSED_WITH_FILES_QUERY = """
 """
 # The replays no video uses that a new video may use, with the parameters `_eligible` gives: played since a date, in
 # one of the playlists, long enough, and with one of the listed players. A private one needs all its players'
-# accounts, 3 on each team. Of the replays of one game, only the first one saved counts, and none once a video uses
+# accounts, 2 on each team. Of the replays of one game, only the first one saved counts, and none once a video uses
 # one of them. Two replays are of one game when they share its rocket_league_id, or when they have the same players and
 # were played closer together than the shorter one lasts, as the same players can't be in two games at once: a
 # tournament's referee can upload one game twice, with two IDs.

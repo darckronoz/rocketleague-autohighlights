@@ -64,7 +64,7 @@ The short is made in `<folders.shorts>/.partial/<short key>/` and checked. Then 
 - the picture exactly as long as planned, to half a frame, and the sound as long as it, both from the start
 - the file and both streams from `min_seconds` to `max_seconds`
 
-A job stopped after the move but before the DB leaves a file in `rendered/`. The next run checks it, and keeps it or makes it again. The [cleaner](../cleaner/README.md) never deletes the shorts' files.
+A job stopped after the move but before the DB leaves a file in `rendered/`. The next run checks it, and keeps it or makes it again. The [metadata job](../metadata/README.md#shorts) then gives the short its text, and moves its folder to `<folders.shorts>/ready/<short key>/` with it. The [cleaner](../cleaner/README.md) never deletes the shorts' files.
 
 ### When it fails
 

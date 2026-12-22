@@ -71,7 +71,7 @@ A render's goals are saved once: `(match_id, render_token, event_type, event_ord
 | `state` | Meaning |
 |---|---|
 | `pending_render` | Its plays are picked, and it waits to be rendered |
-| `rendered` | Its file is made and checked, and it waits for its text |
+| `rendered` | Its file is made and checked, and it waits for its text and package |
 | `ready` | Its package is ready to upload by hand |
 | `failed` | `failed_stage` (`render` or `metadata`) and `error` say where and why. `attempts` counts the tries. A failed short isn't tried again |
 | `skipped` | The video gives no short. `skip_reason` says why: `no_eligible_goals` (its player has no goal with a trustworthy time), `under_min_length` (their goals don't fill `shorts.min_seconds`, even with longer build-ups) or `no_trustworthy_goals` (no match with a complete capture) |
@@ -79,9 +79,9 @@ A render's goals are saved once: `(match_id, render_token, event_type, event_ord
 - `short_key`: names its folders in `folders.shorts`, as `v<video ID>-<8 hex digits>`. The random part keeps it apart from the folders of a DB recreated since, whose video IDs started over. It never holds the player's name.
 - `layout`: how the gameplay fills the portrait frame, `blurred_background`. Null when skipped.
 - `settings`: the `[shorts]` settings it was picked with, as `settings.toml` may change since.
-- `video_path` and `package_path`: its file, and its package's folder, relative to `folders.shorts`, never with `..`.
+- `video_path` and `package_path`: its file, and its package's folder, relative to `folders.shorts`, never with `..`. Once it is `ready`, its file is in its package: `ready/<short key>/short.mp4`.
 - `width`, `height`, `fps`, `duration_seconds` (at most 60) and `size_bytes`: measured on its file, and required once it is `rendered`.
-- `metadata` and `metadata_version`: its text for each platform, required once it is `ready`.
+- `metadata` and `metadata_version`: its text for each platform, as its package's `metadata.json` holds it, and that format's version (see the [metadata job](../metadata/README.md#the-package)). Required once it is `ready`. The metadata job saves it once, while the short is `rendered`, and sets `ready`, or `failed` with `failed_stage = metadata`, only on a rendered short. It doesn't count `attempts`.
 - `attempts` and `error`: the [editor](../editor/README.md#shorts) counts each try at rendering it. A try that hits a temporary error keeps its error while the short still waits, and the last try allowed by the short's `max_attempts` fails it. The editor sets `rendered` or `failed` only on a short that waits to be rendered.
 
 `short_plays` lists each short's plays in `play_order`: the goal (`event_id`) and its `match_id`, which must be the goal's, and where the play starts, scores and ends in that match's render, in seconds from its start.

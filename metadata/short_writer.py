@@ -26,7 +26,7 @@ from autohighlights_common.settings import (
 )
 
 from errors import MetadataFailed
-from phrases import choose_title, clean_name
+from phrases import choose_title
 from writer import EXAMPLES, NAME, TITLES, NothingUsable, Unusable, ask_until_usable, usable_description, usable_titles
 
 INSTRUCTIONS = """\
@@ -65,7 +65,7 @@ AskShortLlm = Callable[[str, str], ShortDraft]
 
 @dataclass(frozen=True)
 class ShortFacts:
-    """What a short's text may say: the player's name, as `short_name` cleans it, and how many goals the short has, all
+    """What a short's text may say: the player's name, as `plain_name` cleans it, and how many goals the short has, all
     theirs, from one match."""
 
     name: str
@@ -82,11 +82,6 @@ class ShortText:
     tiktok_caption: str
     # Why it comes from the settings, when the LLM wrote nothing usable.
     warning: str | None = None
-
-
-def short_name(name: str) -> str:
-    """The player's name as a short's text shows it: as a title does, and without #, so it never adds a hashtag."""
-    return clean_name(name.replace("#", " "))
 
 
 def write_short_text(facts: ShortFacts, used_titles: Collection[str], settings: MetadataJobSettings, ask: AskShortLlm,

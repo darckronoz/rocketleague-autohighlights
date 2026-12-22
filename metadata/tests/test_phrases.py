@@ -3,7 +3,7 @@ import pytest
 from autohighlights_common.settings import MAX_TITLE_LENGTH
 
 from errors import MetadataFailed
-from phrases import choose_title, clean_name
+from phrases import PHONE_TITLE_LENGTH, choose_title, clean_name, new_titles, plain_name, too_similar, with_ending
 
 PHRASES = ("{name} dominando SSL", "Así juega un PRO: {name}", "{name} en otro nivel")
 TAG = " | Rocket League"
@@ -78,3 +78,53 @@ def test_cleans_the_name_for_youtube(name, cleaned):
 def test_fails_when_nothing_is_left_of_the_name():
     with pytest.raises(MetadataFailed):
         clean_name(" <> ")
+
+
+def test_a_plain_name_has_no_hash_so_it_never_adds_a_hashtag():
+    assert plain_name("<#Zen#>  RL") == "Zen RL"
+    with pytest.raises(MetadataFailed):
+        plain_name("<#>")
+
+
+@pytest.mark.parametrize(("title", "other"), [
+    ("Zen demuestra por qué es el mejor", "Zen demuestra por qué es el mejor"),
+    ("Zen demuestra por qué es el mejor", "¡ZEN demuestra, por qué es el MEJOR!"),
+    ("Zen demuestra por qué es el mejor", "Zen demuestra por qué es el peor"),
+    ("Zen demuestra por qué es el mejor", "Zen demuestra por qué el mejor"),
+    ("Zen demuestra por qué es el mejor", "Zen nos demuestra por qué es el mejor"),
+    ("Zen nos demuestra por qué es el mejor", "Zen demuestra por qué es el mejor"),
+])
+def test_titles_one_word_apart_are_too_similar(title, other):
+    assert too_similar(title, other)
+
+
+@pytest.mark.parametrize(("title", "other"), [
+    ("Zen demuestra por qué es el mejor", "Zen demuestra por qué es el mejor del mundo"),
+    ("Zen demuestra por qué es el mejor", "Dark demuestra por qué es el peor"),
+    ("Zen demuestra por qué es el mejor", "Por qué Zen es el mejor"),
+])
+def test_titles_more_than_one_word_apart_are_not(title, other):
+    assert not too_similar(title, other)
+
+
+def test_new_titles_are_those_too_similar_to_none_of_the_used_ones_without_their_ending():
+    used = ["Zen en otro nivel | Rocket League", "Nadie juega como Zen"]
+
+    assert new_titles(["Zen en otro planeta", "Nadie juega como Zen hoy", "Zen sin miedo"], used,
+                      " | Rocket League") == ["Zen sin miedo"]
+
+
+def test_the_ending_goes_on_a_title_that_fits_phones_with_it_first():
+    short, long = "x" * (PHONE_TITLE_LENGTH - len(TAG)), "y" * (PHONE_TITLE_LENGTH - len(TAG) + 1)
+
+    assert {with_ending([short, long], TAG) for _ in range(20)} == {short + TAG}
+
+
+def test_else_on_a_title_that_fits_youtube_with_it():
+    long, longest = "y" * (MAX_TITLE_LENGTH - len(TAG)), "z" * MAX_TITLE_LENGTH
+
+    assert {with_ending([long, longest], TAG) for _ in range(20)} == {long + TAG}
+
+
+def test_else_a_title_goes_without_it():
+    assert with_ending(["z" * MAX_TITLE_LENGTH], TAG) == "z" * MAX_TITLE_LENGTH

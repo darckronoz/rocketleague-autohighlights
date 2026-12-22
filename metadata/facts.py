@@ -9,7 +9,7 @@ from autohighlights_common.matches import Account
 from autohighlights_common.settings import STAT_FACTS, StandoutStats
 from autohighlights_common.videos import Video
 
-from phrases import clean_name
+from phrases import plain_name
 
 # How much a title of each fact is preferred: the lower, the more. Another listed player first, then what stands out in
 # the first match, then the format.
@@ -31,15 +31,15 @@ class Fact:
 def video_facts(video: Video, listed_names: Mapping[Account, str], standout: StandoutStats,
                 choose: Callable[[Sequence[str]], str] = random.choice) -> list[Fact]:
     """The facts of the video, from the most preferred. A rival and a teammate are one of the other listed players of
-    the first match, on the other team or on the player's, as the scraper's list names them. A stat counts at its
-    `standout`. Without the player's stats, only the format is known."""
+    the first match, on the other team or on the player's, with the name the scraper's list gives them. A stat counts
+    from its `standout`. Without the player's stats, only the format is known."""
     match = video.matches[0]
     player = match.player_stats
     facts = []
     if player is not None:
         others = [stats for stats in match.stats.players if stats.account != player.account]
         for kind, same_team in (("rival", False), ("teammate", True)):
-            if names := [clean_name(listed_names[other.account]) for other in others
+            if names := [plain_name(listed_names[other.account]) for other in others
                          if other.account in listed_names and (other.team == player.team) == same_team]:
                 facts.append(Fact(kind, {kind: choose(names)}))
         facts += [Fact(stat, {stat: str(getattr(player, stat))}) for stat in STAT_FACTS

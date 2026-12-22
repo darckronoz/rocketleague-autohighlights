@@ -5,7 +5,7 @@ from autohighlights_common.testing import example_settings
 
 from errors import MetadataFailed
 from llm import LlmError
-from short_writer import ShortDraft, ShortFacts, short_name, write_short_text
+from short_writer import ShortDraft, ShortFacts, write_short_text
 from writer import RETRY_WAIT_SECONDS, TITLES
 
 SETTINGS = example_settings(MetadataJobSettings)
@@ -151,9 +151,3 @@ def test_the_settings_titles_start_with_the_stand_in_with_a_capital():
 def test_a_short_whose_settings_text_does_not_fit_either_fails():
     with pytest.raises(MetadataFailed, match="the text of settings.toml doesn't fit: the Instagram caption is longer"):
         no_answer().write(ShortFacts("x" * 1990, 1))
-
-
-def test_the_name_in_a_short_s_text_never_adds_a_hashtag_or_an_angle_bracket():
-    assert short_name("<#Zen#>  RL") == "Zen RL"
-    with pytest.raises(MetadataFailed):
-        short_name("<#>")

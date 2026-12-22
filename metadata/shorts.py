@@ -25,7 +25,8 @@ from autohighlights_common.settings import MetadataJobSettings
 from errors import MetadataFailed
 from llm import ask
 from package import FORMAT_VERSION, ShortPackage, build_package, package_files
-from short_writer import AskShortLlm, ShortDraft, ShortFacts, short_name, write_short_text
+from phrases import plain_name
+from short_writer import AskShortLlm, ShortDraft, ShortFacts, write_short_text
 
 # In SHORTS_DIR: the packages ready to upload, each in a folder named by its short's key.
 READY_DIR_NAME = "ready"
@@ -85,7 +86,7 @@ def write_package(short: Short, highlights: HighlightRepository, settings: Metad
     name = pov_player_name(sources.players)
     if name is None and sources.player is None:
         raise MetadataFailed("Its match has no POV player and is in no video, so its player's name is unknown.")
-    facts = ShortFacts(short_name(sources.player.name if name is None else name), len(sources.plays))
+    facts = ShortFacts(plain_name(sources.player.name if name is None else name), len(sources.plays))
     print(f"Goals:     {facts.goals} of {facts.name}")
     text = write_short_text(facts, highlights.short_titles(), settings, ask_llm)
     print(f"Title:     {text.title}")

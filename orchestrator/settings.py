@@ -28,6 +28,7 @@ from autohighlights_common.settings import (
     UploaderSettings,
     error_details,
     utf16_length,
+    words_in,
 )
 
 from steps import REPO_DIR
@@ -150,6 +151,19 @@ class Settings(Section):
     metadata: MetadataSettings
     uploader: UploaderSettings
     shorts: ShortsSettings
+
+    @model_validator(mode="after")
+    def headers_are_true(self) -> Self:
+        """The intro's header of each playlist has no word its kind of match bans, nor llm.banned_words."""
+        problems = []
+        for playlist, header in self.editor.texts.headers.items():
+            kind = self.metadata.kinds[playlist]
+            if banned := words_in(header, [*kind.banned_words, *self.metadata.llm.banned_words]):
+                problems.append(f"editor.texts' header of {playlist} matches has words that are banned for them: "
+                                f"{', '.join(banned)}")
+        if problems:
+            raise ValueError("; ".join(problems))
+        return self
 
 
 def folder_path(folder: str) -> Path:

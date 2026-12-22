@@ -190,6 +190,14 @@ def test_check_placeholders_takes_the_allowed_placeholders_as_often_as_needed():
     assert check_placeholders("RANKED {size}V{size}", {"size"}) == "RANKED {size}V{size}"
 
 
+def test_each_playlist_has_its_own_intro_header():
+    texts = OverlayTexts.model_validate(example("editor")["texts"])
+
+    assert texts.headers == {"ranked-doubles": "RANKED {size}V{size}", "private": "LOBBY PRIVADO {size}V{size}"}
+    assert problems(OverlayTexts, example("editor")["texts"] | {"private_header": "PRIVADO {name}"}) == [
+        "private_header: unknown placeholder {name} in 'PRIVADO {name}'. It can use: {size}"]
+
+
 def test_overlay_texts_use_only_their_own_placeholders():
     data = example("editor")["texts"] | {"match_number": "PARTIDA", "blue_team": "AZUL {size}",
                                          "promise": "SUBIRÁS A {name}!"}
@@ -201,26 +209,137 @@ def test_overlay_texts_use_only_their_own_placeholders():
     ]
 
 
-def test_each_title_phrase_has_the_name_once_and_fits():
-    for phrase, error in [
-        ("Sin nombre", "title_phrases: {name} is missing from 'Sin nombre'"),
-        ("{name} y {name}", "title_phrases: {name} appears more than once in '{name} y {name}'"),
-        ("{name} <3", "title_phrases: YouTube refuses < and > in titles and descriptions: '{name} <3'"),
-        ("{name} " + "x" * 99, "title_phrases: '{name} " + "x" * 99 + "' is longer than YouTube's 100 characters "
-                                                                       "with any name"),
-    ]:
-        data = example("metadata") | {"title_phrases": [phrase], "bad_title_phrases": [phrase]}
-
-        assert problems(MetadataSettings, data) == [error, f"bad_{error}"]
+def titles(**changes) -> dict:
+    """The example's metadata, with the lists of both tones' titles in `changes` changed."""
+    data = example("metadata")
+    for tone in ("titles", "bad_titles"):
+        data[tone] |= changes
+    return data
 
 
-def test_the_title_phrases_are_not_empty():
-    data = example("metadata") | {"title_phrases": [], "bad_title_phrases": []}
+@pytest.mark.parametrize("field, phrase, error", [
+    ("hooks", "Sin nombre", "{name} is missing from 'Sin nombre'"),
+    ("hooks", "{name} y {name}", "{name} appears more than once in '{name} y {name}'"),
+    ("hooks", "{name} <3", "YouTube refuses < and > in titles and descriptions: '{name} <3'"),
+    ("hooks", "{name} " + "x" * 99, "'{name} " + "x" * 99 + "' is longer than YouTube's 100 characters with any name"),
+    ("hooks", "{name} contra {rival}",
+     "unknown placeholder {rival} in '{name} contra {rival}'. It can use: {mode}, {name}"),
+    ("hooks", "{name} mete 5 goles", "'{name} mete 5 goles' has a number: a title's numbers come only from its "
+                                     "placeholders"),
+    ("rival", "{name} contra todos", "{rival} is missing from '{name} contra todos'"),
+    ("teammate", "{name} y {rival} juntos",
+     "unknown placeholder {rival} in '{name} y {rival} juntos'. It can use: {matches}, {mode}, {name}, {teammate}"),
+    ("goals", "{name} mete goles en una partida", "{goals} is missing from '{name} mete goles en una partida'"),
+    ("format", "{name}: {matches} partidas", "{mode} is missing from '{name}: {matches} partidas'"),
+    ("saves", "Mira las {saves} salvadas de {name} en una partida",
+     "'Mira las {saves} salvadas de {name} en una partida' has more than 2 words before {name}"),
+])
+def test_each_title_has_the_name_once_and_what_says_its_fact(field, phrase, error):
+    assert problems(MetadataSettings, titles(**{field: [phrase]})) == [
+        f"{tone}.{field}: {error}" for tone in ("titles", "bad_titles")]
 
-    assert problems(MetadataSettings, data) == [
-        "title_phrases: List should have at least 1 item after validation, not 0",
-        "bad_title_phrases: List should have at least 1 item after validation, not 0",
-    ]
+
+def test_a_hook_may_have_the_name_anywhere():
+    settings = MetadataSettings.model_validate(titles(hooks=["Cómo jugar como un PRO, por {name}"]))
+
+    assert settings.titles.hooks == ["Cómo jugar como un PRO, por {name}"]
+
+
+@pytest.mark.parametrize("field", ["hooks", "rival", "teammate", "goals", "saves", "flip_resets", "overtime", "format"])
+def test_no_list_of_titles_is_empty(field):
+    assert problems(MetadataSettings, titles(**{field: []})) == [
+        f"{tone}.{field}: List should have at least 1 item after validation, not 0" for tone in ("titles", "bad_titles")]
+
+
+@pytest.mark.parametrize("field, phrase, problem", [
+    ("rival", "{name} y {rival}", "it doesn't say that {rival} is a rival, with a word of words.rival"),
+    ("rival", "{name} contra {rival}, juntos", "it calls {rival} a teammate: juntos"),
+    ("teammate", "{name} y {teammate}", "it doesn't say that {teammate} is a teammate, with a word of words.teammate"),
+    ("teammate", "{name} con {teammate} contra todos", "it calls {teammate} a rival: contra"),
+    ("goals", "{name} mete {goals} goles", "it doesn't say that the stat is of one match, with a word of "
+                                           "words.one_match"),
+    ("flip_resets", "{name}: {flip_resets} flip resets", "it doesn't say that the stat is of one match, with a word "
+                                                         "of words.one_match"),
+    ("overtime", "{name} hasta el final", "it doesn't say that the match went to overtime, with a word of "
+                                          "words.overtime"),
+])
+def test_a_fact_title_says_its_fact_the_way_it_is(field, phrase, problem):
+    [error] = problems(MetadataSettings, titles(**{field: [phrase]}))
+
+    assert f"titles.{field}: {phrase!r}: {problem}" in error
+    assert f"bad_titles.{field}: {phrase!r}: {problem}" in error
+
+
+def test_a_word_is_never_both_rival_and_teammate():
+    data = example("metadata")
+    data["words"]["teammate"] = [*data["words"]["teammate"], "Contra"]
+
+    assert problems(MetadataSettings, data) == ["words: words are both rival and teammate: Contra"]
+
+
+@pytest.mark.parametrize("phrase, banned", [
+    ("{name} en SSL", "SSL"),
+    ("{name} rompe el ranked", "ranked"),
+    ("{name} llega a la final", "final"),
+    ("Espera al final: {name}", "final"),
+    ("El nuevo nivel de {name}", "nuevo"),
+])
+def test_the_titles_are_for_every_playlist_and_say_what_only_one_can_with_mode(phrase, banned):
+    assert problems(MetadataSettings, titles(hooks=[phrase])) == [
+        "the titles, the learning text, the match list and the shorts' text are for every playlist, and have words "
+        f"that are banned for one: {banned}. Use {{mode}} for what is true of only one"]
+
+
+def test_hoy_is_allowed():
+    assert MetadataSettings.model_validate(titles(hooks=["A {name} hoy no le salió nada"]))
+
+
+@pytest.mark.parametrize("kind, change, error", [
+    ("private", {"mode": "ranked privado"}, "private: the mode and the hashtags have words of its banned_words: ranked"),
+    ("private", {"youtube_hashtags": ["#SSL"]}, "private: the mode and the hashtags have words of its banned_words: SSL"),
+    ("ranked", {"mode": "{size}v{size}"},
+     "ranked.mode: unknown placeholder {size} in '{size}v{size}'. It can use: none"),
+    ("ranked", {"mode": ""}, "ranked.mode: String should have at least 1 character"),
+])
+def test_each_kind_of_match_says_only_what_is_true_of_it(kind, change, error):
+    data = example("metadata")
+    data[kind] |= change
+
+    assert problems(MetadataSettings, data) == [error]
+
+
+def test_a_kind_s_mode_and_hashtags_never_have_a_banned_word():
+    data = example("metadata")
+    data["ranked"]["mode"] = "ranked nuevo"
+
+    assert problems(MetadataSettings, data) == ["the modes and hashtags have words of llm.banned_words: nuevo"]
+
+
+def test_the_metadata_settings_give_each_playlist_its_kind():
+    settings = MetadataSettings.model_validate(example("metadata"))
+
+    assert {playlist: kind.mode for playlist, kind in settings.kinds.items()} == {
+        "ranked-doubles": "ranked 2v2", "private": "lobby privado 3v3"}
+
+
+@pytest.mark.parametrize("change, error", [
+    ({"fact_title_one_in": 0}, "fact_title_one_in: Input should be greater than or equal to 1"),
+    ({"months": ["enero"] * 11}, "months: List should have at least 12 items after validation, not 11"),
+    ({"months": ["{month}"] * 12}, "months: unknown placeholder {month} in '{month}'. It can use: none"),
+    ({"match_line": "{start} {team} vs. {opponents}"},
+     "match_line: {month}, {year} is missing from '{start} {team} vs. {opponents}'"),
+    ({"match_line": "{start} {team} vs. {opponents} ({month} {year}) {score}"},
+     "match_line: unknown placeholder {score} in '{start} {team} vs. {opponents} ({month} {year}) {score}'. It can "
+     "use: {month}, {number}, {opponents}, {start}, {team}, {year}"),
+    ({"match_line": "{start}\n{team} vs. {opponents} {month} {year}"},
+     "match_line: '{start}\\n{team} vs. {opponents} {month} {year}' must be one line"),
+    ({"matches_heading": "<b>Partidas</b>"},
+     "matches_heading: YouTube refuses < and > in titles and descriptions: '<b>Partidas</b>'"),
+    ({"standout": {"goals": 0, "saves": 5, "flip_resets": 10}},
+     "standout.goals: Input should be greater than or equal to 1"),
+])
+def test_the_description_s_settings_say_what_a_line_needs(change, error):
+    assert problems(MetadataSettings, example("metadata") | change) == [error]
 
 
 @pytest.mark.parametrize("model", ["gemma4:e4b", "qwen3.5:4b", "hf.co/bartowski/gemma-GGUF:Q4_K_M"])
@@ -233,20 +352,23 @@ def test_the_llm_s_model_is_not_anything_else(model):
     assert len(problems(LlmSettings, example("metadata")["llm"] | {"model": model})) == 1
 
 
-def test_the_description_fits_youtube_and_has_no_angle_brackets():
-    long = example("metadata") | {"description": "é" * 2501}
-    tagged = example("metadata") | {"description": "<b>Hola</b>"}
+def test_the_learning_text_fits_youtube_and_has_no_angle_brackets():
+    long = example("metadata") | {"learning": "é" * 2501}
+    tagged = example("metadata") | {"learning": "<b>Hola</b>"}
+    placeholder = example("metadata") | {"learning": "Aprende de {rival}"}
 
-    assert problems(MetadataSettings, long) == ["description: the description is longer than YouTube's 5000 bytes"]
+    assert problems(MetadataSettings, long) == ["learning: the learning text is longer than YouTube's 5000 bytes"]
     assert problems(MetadataSettings, tagged) == [
-        "description: YouTube refuses < and > in titles and descriptions: '<b>Hola</b>'"]
+        "learning: YouTube refuses < and > in titles and descriptions: '<b>Hola</b>'"]
+    assert problems(MetadataSettings, placeholder) == [
+        "learning: unknown placeholder {rival} in 'Aprende de {rival}'. It can use: {mode}, {name}"]
 
 
-def test_the_title_tag_leaves_room_for_a_title():
-    data = example("metadata") | {"title_tag": "x" * 100}
+def test_the_title_ending_leaves_room_for_a_title():
+    data = example("metadata") | {"title_ending": "x" * 100}
 
     assert problems(MetadataSettings, data) == [
-        "title_tag: the tag leaves no room for a title in YouTube's 100 characters"]
+        "title_ending: the ending leaves no room for a title in YouTube's 100 characters"]
 
 
 @pytest.mark.parametrize("badge", ["../ssl.png", "assets/ssl.png", "assets\\ssl.png", ".."])
@@ -270,11 +392,12 @@ def short_texts(**changes) -> dict:
 @pytest.mark.parametrize("field, phrase, error", [
     ("one_goal_phrases", "Sin nombre", "{name} is missing from 'Sin nombre'"),
     ("one_goal_phrases", "{name} y {name}", "{name} appears more than once in '{name} y {name}'"),
-    ("one_goal_phrases", "{goals} de {name}", "unknown placeholder {goals} in '{goals} de {name}'. It can use: {name}"),
+    ("one_goal_phrases", "{goals} de {name}",
+     "unknown placeholder {goals} in '{goals} de {name}'. It can use: {mode}, {name}"),
     ("one_goal_phrases", "{name} en {matches}",
-     "unknown placeholder {matches} in '{name} en {matches}'. It can use: {name}"),
+     "unknown placeholder {matches} in '{name} en {matches}'. It can use: {mode}, {name}"),
     ("several_goals_phrases", "{name} en {matches}",
-     "unknown placeholder {matches} in '{name} en {matches}'. It can use: {goals}, {name}"),
+     "unknown placeholder {matches} in '{name} en {matches}'. It can use: {goals}, {mode}, {name}"),
     ("several_goals_phrases", "{name} <3", "YouTube refuses < and > in titles and descriptions: '{name} <3'"),
     ("several_goals_phrases", "{name} #gol", "hashtags go in the hashtag lists, not in '{name} #gol'"),
 ])
@@ -294,41 +417,54 @@ def test_the_lists_of_shorts_from_several_matches_are_gone(key):
         f"{key}: Extra inputs are not permitted"]
 
 
-def test_every_short_title_fits_with_the_longest_name_it_shows():
-    fits = "{name} " + "x" * 83
-    longer = "{name} " + "x" * 84
+def metadata_with_shorts(**changes) -> dict:
+    data = example("metadata")
+    data["shorts"] = short_texts(**changes)
+    return data
 
-    ShortsMetadataSettings.model_validate(short_texts(one_goal_phrases=[fits]))
-    assert problems(ShortsMetadataSettings, short_texts(one_goal_phrases=[longer])) == [
-        f"Value error, '{longer}' would be longer than YouTube's 100 characters with a name of 16 characters"
-        .removeprefix("Value error, ")]
-    assert problems(ShortsMetadataSettings, short_texts(one_goal_phrases=[fits], name_stand_in="un PRO" * 3)) == [
-        f"'{fits}' would be longer than YouTube's 100 characters with a name of 18 characters"]
+
+def test_every_short_title_fits_with_the_longest_name_and_mode_it_shows():
+    # With a name of 16 characters and the longest mode, "lobby privado 3v3", of 17, and 2 spaces: 35 of the 100.
+    fits = "{name} {mode} " + "x" * 65
+    longer = "{name} {mode} " + "x" * 66
+
+    MetadataSettings.model_validate(metadata_with_shorts(one_goal_phrases=[fits]))
+    assert problems(MetadataSettings, metadata_with_shorts(one_goal_phrases=[longer])) == [
+        f"the shorts' '{longer}' would be longer than YouTube's 100 characters with a name of 16 characters"]
+    assert problems(MetadataSettings, metadata_with_shorts(one_goal_phrases=[fits], name_stand_in="un PRO" * 3)) == [
+        f"the shorts' '{fits}' would be longer than YouTube's 100 characters with a name of 18 characters"]
 
 
 def test_the_short_caption_fits_every_platform_with_the_longest_title_and_name():
     # A 16-character title, a blank line, a 32-character name and the é, a blank line and #RL: 55 units and the é.
     phrases = {field: ["{name}"] for field in ("one_goal_phrases", "several_goals_phrases")}
-    data = short_texts(**phrases, instagram_hashtags=["#RL"], tiktok_hashtags=["#RL"])
+    data = metadata_with_shorts(**phrases)
+    for kind in ("ranked", "private"):
+        data[kind] |= {"instagram_hashtags": ["#RL"], "tiktok_hashtags": ["#RL"]}
 
-    ShortsMetadataSettings.model_validate(data | {"caption": "{name}" + "é" * 1945})
-    assert problems(ShortsMetadataSettings, data | {"caption": "{name}" + "é" * 1946}) == [
-        "the instagram caption would be longer than 2000 characters with the longest title; the tiktok caption would "
-        "be longer than 2000 characters with the longest title, and a name of 32 characters"]
+    MetadataSettings.model_validate(data | {"shorts": data["shorts"] | {"caption": "{name}" + "é" * 1945}})
+    assert problems(MetadataSettings, data | {"shorts": data["shorts"] | {"caption": "{name}" + "é" * 1946}}) == [
+        "; ".join(f"the {platform} caption of a {playlist} short would be longer than 2000 characters with the longest "
+                  "title" for playlist in ("ranked-doubles", "private") for platform in ("instagram", "tiktok"))
+        + ", and a name of 32 characters"]
 
 
-def test_the_short_youtube_description_fits_with_its_hashtags():
-    data = short_texts(caption="{name}" + "é" * 950, instagram_hashtags=[], tiktok_hashtags=[],
-                       youtube_hashtags=["#" + "x" * 3100])
+def test_the_short_youtube_description_fits_with_its_kind_s_hashtags():
+    data = metadata_with_shorts(caption="{name}" + "é" * 950)
+    for kind in ("ranked", "private"):
+        data[kind] |= {"instagram_hashtags": [], "tiktok_hashtags": []}
+    data["private"]["youtube_hashtags"] = ["#" + "x" * 3100]
 
-    assert problems(ShortsMetadataSettings, data) == [
-        "the YouTube description would be longer than YouTube's 5000 bytes, and a name of 32 characters"]
+    assert problems(MetadataSettings, data) == [
+        "the YouTube description of a private short would be longer than YouTube's 5000 bytes, and a name of 32 "
+        "characters"]
 
 
 @pytest.mark.parametrize("change, error", [
     ({"caption": "Mira <esto>"}, "caption: YouTube refuses < and > in titles and descriptions: 'Mira <esto>'"),
     ({"caption": "Gol de {name} #RL"}, "caption: hashtags go in the hashtag lists, not in 'Gol de {name} #RL'"),
-    ({"caption": "{goals} goles"}, "caption: unknown placeholder {goals} in '{goals} goles'. It can use: {name}"),
+    ({"caption": "{goals} goles"},
+     "caption: unknown placeholder {goals} in '{goals} goles'. It can use: {mode}, {name}"),
     ({"name_stand_in": "{name}"}, "name_stand_in: unknown placeholder {name} in '{name}'. It can use: none"),
     ({"name_stand_in": ""}, "name_stand_in: String should have at least 1 character"),
     ({"max_name_length": 0}, "max_name_length: Input should be greater than or equal to 1"),
@@ -341,24 +477,29 @@ def test_the_short_caption_and_stand_in_are_plain_text(change, error):
     (["#a", "#b", "#c", "#d", "#e"], "List should have at most 4 items after validation, not 5"),
     (["RocketLeague"], "'RocketLeague' must be # and then letters, digits or underscores"),
     (["#Rocket League", "#"], "'#Rocket League', '#' must be # and then letters, digits or underscores"),
-    (["#SSL", "#ssl"], "hashtags appear more than once: #SSL, #ssl"),
+    (["#RL", "#rl"], "hashtags appear more than once: #RL, #rl"),
 ])
 def test_each_platform_takes_up_to_4_real_hashtags(hashtags, error):
     for field in ("youtube_hashtags", "instagram_hashtags", "tiktok_hashtags"):
-        assert problems(ShortsMetadataSettings, short_texts(**{field: hashtags})) == [f"{field}: {error}"]
+        data = example("metadata")
+        data["private"][field] = hashtags
+
+        assert problems(MetadataSettings, data) == [f"private.{field}: {error}"]
 
 
 def test_a_hashtag_may_have_letters_of_any_language():
-    assert ShortsMetadataSettings.model_validate(short_texts(tiktok_hashtags=["#Fútbol_2"])).tiktok_hashtags == [
-        "#Fútbol_2"]
+    data = example("metadata")
+    data["ranked"]["tiktok_hashtags"] = ["#Fútbol_2"]
+
+    assert MetadataSettings.model_validate(data).ranked.tiktok_hashtags == ["#Fútbol_2"]
 
 
 def test_the_short_texts_never_have_a_banned_word():
-    data = example("metadata")
-    data["shorts"] = short_texts(one_goal_phrases=["El doble toque de {name}"], caption="Un récord de {name}")
+    data = metadata_with_shorts(one_goal_phrases=["El doble toque de {name}"], caption="Un récord de {name}")
 
     assert problems(MetadataSettings, data) == [
-        "the phrases and the caption of shorts have words of llm.banned_words: doble toque, récord"]
+        "the titles, the learning text, the match list and the shorts' text are for every playlist, and have words "
+        "that are banned for one: doble toque, récord. Use {mode} for what is true of only one"]
 
 
 @pytest.mark.parametrize("change, error", [
@@ -462,8 +603,8 @@ def test_a_job_exits_with_setup_when_its_settings_are_missing(monkeypatch, capsy
 
 def test_a_job_exits_with_setup_listing_every_problem_in_its_settings(monkeypatch, capsys):
     editor = example("editor") | {"crf": 99}
-    monkeypatch.setenv("EDITOR_SETTINGS", json.dumps({"channel": {"language": "es"}, "editor": editor,
-                                                      "shorts": example("shorts"), "x": 1}))
+    monkeypatch.setenv("EDITOR_SETTINGS", json.dumps({"channel": {"language": "es"}, "scraper": example("scraper"),
+                                                      "editor": editor, "shorts": example("shorts"), "x": 1}))
 
     with pytest.raises(SystemExit) as exited:
         EditorJobSettings.from_env()

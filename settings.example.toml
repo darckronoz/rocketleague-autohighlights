@@ -66,10 +66,10 @@ players = [
     "Firstkiller | steam:76561198327846028",
     "BeastMode | steam:76561198284393407",
 ]
-# ballchasing's playlists, in order of preference, such as private or ranked-doubles. A video of private matches has
-# the same 6 players in all of them, 3 on each team, within 12 hours. The titles, the shorts' text and the intro still
-# say ranked: add "private" first only once they are about the match's playlist.
-playlists = ["ranked-doubles"]
+# ballchasing's playlists, in order of preference: private, ranked-doubles, or both. A video of private matches has the
+# same 6 players in all of them, 3 on each team, within 12 hours. The texts say only what is true of each (see
+# [metadata.ranked] and [metadata.private], and the intro's headers in [editor.texts]).
+playlists = ["private", "ranked-doubles"]
 # Games played before this date, YYYY-MM-DD from midnight UTC, are never used.
 since = "2026-01-01"
 # The replays of the last days, by the game's date, go first. It only looks at the older ones, back to since, when
@@ -123,8 +123,10 @@ match_number = "PARTIDA {number}"
 # Each team's tag.
 blue_team = "AZUL"
 orange_team = "NARANJA"
-# The intro's header. {size} is the number of players per team.
-header = "RANKED {size}V{size}"
+# The intro's header for ranked-doubles matches and for private ones. {size} is the number of players per team. A
+# header can't have a word its kind bans (see [metadata.ranked] and [metadata.private]).
+ranked_header = "RANKED {size}V{size}"
+private_header = "LOBBY PRIVADO {size}V{size}"
 # After the header, the POV player's name in capitals as {name}.
 pov_header = "POV {name}"
 # Next to the POV player's name.
@@ -143,78 +145,24 @@ demolished = "DEMO"
 
 # The thumbnail, the title and the description.
 [metadata]
-# An LLM writes each video's title and description (see [metadata.llm]). It writes titles in the style of these phrases
-# when the player won the video's first match, their best one, with their name as {name}, exactly once. When it can't,
-# the title is one of them: a player's videos only repeat a phrase once every phrase was used. No < or >: YouTube
-# refuses them.
-title_phrases = [
-    "{name} dominando SSL, no tiene comparación",
-    "Así juega un PRO en SSL: {name}",
-    "{name} en otro nivel: POV de un SSL",
-    "POV: juegas como {name} en SSL",
-    "{name} hace ver fácil el SSL",
-    "Nadie puede parar a {name} en SSL",
-    "{name} humillando en SSL",
-    "El nivel de {name} es de otro planeta",
-    "{name}: mecánicas de PRO en SSL",
-    "Así se juega en SSL, por {name}",
-    "{name} no tiene rival en SSL",
-    "Aprende de los mejores: {name} en SSL",
-    "Lo que hace {name} en SSL es ilegal",
-    "{name} demuestra por qué es PRO",
-    "Juega como un PRO: POV de {name}",
-    "{name} en SSL: puro nivel PRO",
-    "La clase magistral de {name} en SSL",
-    "{name} rompiendo el ranked en SSL",
-    "Así de bueno es {name} en SSL",
-    "{name} no perdona en SSL",
-    "El POV de {name} que todo SSL debe ver",
-    "{name} juega a otro ritmo en SSL",
-    "Velocidad de PRO: {name} en SSL",
-    "{name} haciendo magia en SSL",
-    "Un PRO en ranked: {name} lo destroza",
-    "{name} y el control total del balón",
-    "¿Cómo juega {name} en SSL? Así",
-    "{name} enseñando cómo se juega en SSL",
-    "Esto es SSL de verdad: {name}",
-    "El ranked de {name}: nivel PRO puro",
-    "{name} sin piedad en el ranked 2v2",
-    "{name}, el SSL que todos quieren ser",
-    "Mira jugar a {name}: así es un PRO",
-    "{name} lleva el ranked a otro nivel",
-    "Nivel SSL desbloqueado: {name}",
-    "Partida de {name} en SSL: imperdible",
-    "{name} jugando como si fuera fácil",
-    "Puro talento: {name} en SSL",
-    "{name} manda en el lobby de SSL",
-    "Cuando un PRO juega ranked: {name}",
-]
-# The same, for a video whose matches the player all lost or drew: light teasing about the match, nothing about the
-# person.
-bad_title_phrases = [
-    "{name} nos demuestra que en SSL también son humanos",
-    "{name} nos muestra cómo no jugar en SSL",
-    "Hasta {name} tiene días malos en SSL",
-    "Ni los PRO se salvan: {name} en SSL",
-    "{name} y la partida que querrá olvidar",
-    "El SSL no perdona ni a {name}",
-    "A {name} hoy no le salió nada en SSL",
-    "Lo que NO debes hacer en SSL, por {name}",
-    "{name} también sufre en SSL",
-    "¿Qué le pasó a {name} en esta partida?",
-    "El día para olvidar de {name} en SSL",
-    "{name} descubre lo difícil que es el SSL",
-    "El ranked pone en su sitio a {name}",
-    "Nadie es invencible: {name} en SSL",
-    "{name} y el ranked hoy no se llevaron bien",
-]
-# Added to the title when the player won the first match and it still fits in YouTube's 100 characters.
-title_tag = " | Rocket League competitivo de alto nivel"
-# The LLM writes each description in the style of this one. When it can't, the description is this one. Up to 5000
-# bytes. No < or >.
-description = """Rocket League de alto nivel.
+# Added to every title that still fits in YouTube's 100 characters. With it, a title of up to 70 characters isn't cut
+# off on phones: the titles that fit are preferred.
+title_ending = " | Rocket League"
+# A video gets a title that says a fact of it (see [metadata.titles]) 1 time in this many, at random. The others get a
+# hook, which grabs attention without a fact.
+fact_title_one_in = 3
+# The description starts with a text for the viewer: what they can learn from the player, and the call to follow the
+# channel. The LLM writes it in the style of this one, which is the text when it can't. {name} is the player's name,
+# and {mode} the kind of match (see [metadata.ranked]). Then come the video's matches: the heading, and a line for each
+# one in the order they play. {start} is when it starts in the video, from 0:00, {number} its number, {team} the
+# player's team and {opponents} the other one, and {month} and {year} when it was played. No < or >.
+learning = """Si quieres aprender a jugar como un PRO, mira cómo {name} se posiciona, rota y decide cada jugada en {mode}.
 
-Si te gustó la jugada, dale like 👍 y suscríbete 🔔 para ver más partidas de pros y SSL todos los días."""
+Síguenos y no te pierdas ningún video: hoy es {name}, mañana puedes ser tú 🔔"""
+matches_heading = "Partidas:"
+match_line = "{start} Partida {number}: {team} vs. {opponents} ({month} de {year})"
+months = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre",
+          "diciembre"]
 # The SSL badge's file name, in the assets folder: a PNG with a transparent background.
 badge = "ssl.png"
 # The thumbnail's size: 16:9, from 640x360 to 1280x720 (YouTube refuses thumbnails over 2 MB).
@@ -224,6 +172,160 @@ thumbnail_height = 720
 # render, a zoom of 2 or less is never upscaled to 1280x720.
 zoom = 1.5
 
+# The titles of a video whose player won its first match, their best one. An LLM writes them in the style of these,
+# which are the titles when it can't. Each has the player's name as {name}, exactly once, and no number of its own, no
+# < and no >. They are for both playlists: what is true of only one comes from {mode} (see [metadata.ranked]). A
+# player's titles are never one word apart while another one is left.
+[metadata.titles]
+# Hooks, which grab attention without saying a fact. {name} can go anywhere.
+hooks = [
+    "{name} demuestra por qué es el mejor del mundo",
+    "{name} intentando jugadas arriesgadas",
+    "Cómo jugar como un PRO, por {name}",
+    "Nadie juega como {name}",
+    "Así piensa un PRO: {name} desde su POV",
+    "Esto es lo que hace {name} y tú no",
+    "{name} juega a otra velocidad",
+    "Por esto {name} está entre los mejores",
+    "Mira cómo {name} lee cada jugada",
+    "{name} sin miedo a nada",
+    "Si quieres jugar como {name}, mira esto",
+    "El nivel de {name} no es humano",
+    "Lo que hace {name} parece imposible",
+    "{name} hace que parezca fácil",
+    "¿Por qué {name} es tan bueno?",
+    "{name} en modo bestia",
+    "El juego desde los ojos de {name}",
+    "Copia esto de {name} y sube de nivel",
+]
+# Titles that say a fact of the video, with {name} at most 2 words in. Another listed player of its first match, who is
+# a rival as {rival} or a teammate as {teammate}, said with a word of [metadata.words]: they come first. Then that
+# player's goals, saves or flip resets in that match, as {goals}, {saves} or {flip_resets}, when they reach
+# [metadata.standout], said to be of one match, or that it went to overtime. Otherwise the video's format: {mode} and
+# {matches}, how many matches it has.
+rival = [
+    "{name} contra {rival} en {mode}",
+    "{name} contra {rival}: duelo de PROs",
+    "{name} se enfrenta a {rival} en {mode}",
+    "{name} vs {rival}, desde su POV",
+    "{name} frente a {rival}: ¿quién manda?",
+]
+teammate = [
+    "{name} y {teammate} juntos en {mode}",
+    "{name} junto a {teammate}: dúo de PROs",
+    "{name} hace equipo con {teammate}",
+    "El dúo {name} y {teammate}, juntos en {mode}",
+]
+goals = [
+    "{name} mete {goals} goles en una partida de {mode}",
+    "{name}: {goals} goles en una sola partida",
+    "{name} no para: {goals} goles en una partida",
+    "{name} y sus {goals} goles en una sola partida",
+]
+saves = [
+    "{name} es un muro: {saves} salvadas en una partida",
+    "{name}: {saves} salvadas en una sola partida",
+    "{name} y sus {saves} salvadas en una partida de {mode}",
+]
+flip_resets = [
+    "{name}: {flip_resets} flip resets en una sola partida",
+    "{name} hace {flip_resets} flip resets en una partida",
+    "{name} y sus {flip_resets} flip resets en una partida de {mode}",
+]
+overtime = [
+    "{name} se va a la prórroga en {mode}: POV completo",
+    "{name} lleva la partida a la prórroga",
+    "{name} y una prórroga de infarto en {mode}",
+]
+format = [
+    "{name}: {matches} partidas de {mode} desde su POV",
+    "{name} en {mode}: {matches} partidas completas",
+    "{name} desde su POV: {matches} partidas de {mode}",
+    "POV de {name}: {matches} partidas de {mode}",
+]
+
+# The same, for a video whose matches the player all lost or drew: light teasing about how it went, nothing about the
+# person, and never who won.
+[metadata.bad_titles]
+hooks = [
+    "Hasta {name} tiene partidas así",
+    "{name} nos demuestra que los PRO también son humanos",
+    "¿Qué le pasó a {name} en esta partida?",
+    "{name} y la partida que querrá olvidar",
+    "Ni los PRO se salvan: {name}",
+    "Lo que NO debes hacer, por {name}",
+    "A {name} hoy no le salió nada",
+    "{name} también sufre",
+    "Nadie es invencible, ni {name}",
+    "El día para olvidar de {name}",
+]
+rival = [
+    "{name} contra {rival}: no todo sale bien",
+    "{name} se enfrenta a {rival} y sufre",
+    "{name} vs {rival}: una partida para olvidar",
+]
+teammate = [
+    "{name} y {teammate} juntos... y aun así sufren",
+    "{name} junto a {teammate}: ni así",
+    "{name} hace equipo con {teammate} y nada sale bien",
+]
+goals = [
+    "{name} mete {goals} goles en una partida y aun así sufre",
+    "{name}: {goals} goles en una partida que querrá olvidar",
+]
+saves = [
+    "{name} hace {saves} salvadas en una partida y aun así sufre",
+    "{name}: {saves} salvadas en una partida de puro sufrimiento",
+]
+flip_resets = [
+    "{name}: {flip_resets} flip resets en una partida que querrá olvidar",
+    "{name} hace {flip_resets} flip resets en una partida y aun así sufre",
+]
+overtime = [
+    "{name} sufre hasta la prórroga en {mode}",
+    "{name} y una prórroga para olvidar",
+]
+format = [
+    "{name} sufre en {mode}: {matches} partidas desde su POV",
+    "{name}: {matches} partidas de {mode} que querrá olvidar",
+    "POV de {name}: {matches} partidas de {mode} para sufrir",
+]
+
+# How much of a stat, in the first match, is worth a title.
+[metadata.standout]
+goals = 5
+saves = 5
+flip_resets = 10
+
+# How a title says a fact, as whole words in any case. A title about a rival has a rival word and no teammate word, and
+# the other way round. A stat is always said to be of one match, as it is not the whole video's. A title about
+# overtime says it.
+[metadata.words]
+rival = ["contra", "vs", "frente a", "se enfrenta", "enfrenta", "rival", "duelo"]
+teammate = ["junto a", "juntos", "con", "compañero", "compañeros", "dúo", "hace equipo", "mismo equipo"]
+one_match = ["una partida", "una sola partida", "un partido", "la primera partida"]
+overtime = ["prórroga", "tiempo extra", "overtime"]
+
+# What the texts say of each kind of match: ranked-doubles matches here, private ones below. mode is the kind of match
+# where the settings' texts have {mode}. The texts of its videos and shorts can't have its banned_words, as whole
+# words in any case. Its shorts get its hashtags on each platform: up to 4, as # and then letters, digits or
+# underscores.
+[metadata.ranked]
+mode = "ranked 2v2"
+banned_words = ["torneo", "torneos", "RLCS", "scrim", "scrims", "final", "finales"]
+youtube_hashtags = ["#RocketLeague", "#Shorts", "#SSL", "#RL"]
+instagram_hashtags = ["#RocketLeague", "#Reels", "#SSL", "#Gaming"]
+tiktok_hashtags = ["#RocketLeague", "#SSL", "#fyp", "#gaming"]
+
+# ballchasing doesn't say whether a private match is of a tournament or a scrim, so the texts claim neither.
+[metadata.private]
+mode = "lobby privado 3v3"
+banned_words = ["ranked", "competitivo", "competitiva", "clasificatoria", "SSL", "RLCS", "torneo", "torneos", "scrim",
+                "scrims", "final", "finales"]
+youtube_hashtags = ["#RocketLeague", "#Shorts", "#RL", "#3v3"]
+instagram_hashtags = ["#RocketLeague", "#Reels", "#RL", "#Gaming"]
+tiktok_hashtags = ["#RocketLeague", "#RL", "#fyp", "#gaming"]
+
 # The LLM that writes the titles and descriptions from the POV player's stats. It runs on this PC, in Docker, with
 # Ollama (see llm/README.md).
 [metadata.llm]
@@ -232,8 +334,8 @@ model = "gemma4:e4b"
 # How many times it is asked again when it can't be reached or what it wrote can't be used. After the last, the title is
 # one of the phrases above, with a warning.
 retries = 3
-# What it can't write, as whole words, in any case: what tells who won, insults, and moves or feats no video's data can
-# show. The shorts' phrases and caption below can't have them either.
+# What it can't write, as whole words, in any case: what tells who won, insults, moves or feats no video's data can
+# show, and what would present an older match as new. The texts of the settings can't have them either.
 banned_words = [
     "victoria",
     "derrota",
@@ -273,6 +375,13 @@ banned_words = [
     "hat-trick",
     "hat trick",
     "récord",
+    "nuevo",
+    "nueva",
+    "nuevos",
+    "nuevas",
+    "reciente",
+    "recientes",
+    "recién",
 ]
 
 # The moment the thumbnail shows: the POV player in the air, with the ball in front of their car, just before they hit
@@ -296,11 +405,13 @@ max_car_over_ball = 0.5
 
 # The text of each short, for YouTube Shorts, Instagram Reels and TikTok (see [shorts]). The LLM of [metadata.llm]
 # writes it in the style of these phrases and caption, with more of a hook than the videos' titles, and says only who
-# scored and how many goals, all in one match. When it writes nothing usable, the text comes from here.
+# scored and how many goals, all in one match. When it writes nothing usable, the text comes from here. Its hashtags
+# come from its kind of match (see [metadata.ranked]).
 [metadata.shorts]
 # Titles for a short of one goal, and of several goals, all from one match. {name} is the player's name, exactly once,
-# and {goals} how many goals the short has, only in the second list. Each must read well with name_stand_in in place
-# of {name}. Up to YouTube's 100 characters, and no < or > or hashtags.
+# {goals} how many goals the short has, only in the second list, and {mode} the kind of match. Each must read well with
+# name_stand_in in place of {name}. Up to YouTube's 100 characters, and no < or > or hashtags. They are for both
+# playlists, as the videos' titles are.
 one_goal_phrases = [
     "{name} la clava y el lobby se queda callado",
     "Nadie vio venir este gol de {name}",
@@ -308,14 +419,14 @@ one_goal_phrases = [
     "Este gol de {name} no es normal",
     "{name} no perdona, mira este gol",
     "¿Cómo metió esto {name}?",
-    "Espera al final: el gol de {name}",
+    "Mira hasta el último segundo: el gol de {name}",
     "El gol de {name} que reventó el lobby",
-    "{name} hace que el SSL parezca fácil",
+    "{name} hace que parezca fácil",
     "{name} la mete y nadie entiende nada",
     "Lo que hace {name} aquí es otro nivel",
-    "Ojo a este gol de {name} en SSL",
+    "Ojo a este gol de {name} en {mode}",
     "{name} contra todo el lobby, y adentro",
-    "Este gol de {name} rompe el ranked",
+    "Este gol de {name} rompe el lobby",
 ]
 several_goals_phrases = [
     "{goals} goles de {name} en una sola partida",
@@ -329,18 +440,15 @@ several_goals_phrases = [
     "¿Quién para a {name}? {goals} goles en una partida",
     "{name} convirtió esta partida en su show",
 ]
-# After the title, on every platform: the YouTube description, and the Instagram and TikTok captions. {name} is the
-# player's full name. No < or > or hashtags.
-caption = """Así juega {name} en ranked SSL, desde su POV ⚽
+# After the title, on every platform: the YouTube description, and the Instagram and TikTok captions. A short text for
+# the viewer, with what they can learn from the goals and the call to follow. {name} is the player's full name and
+# {mode} the kind of match. No < or > or hashtags.
+caption = """¿Quieres definir como {name}? Mira cómo prepara cada gol en {mode} ⚽
 
-Síguenos para ver más jugadas de pros todos los días 🔥"""
+Síguenos y no te pierdas ningún video: hoy es {name}, mañana puedes ser tú 🔥"""
 # In the titles, a name longer than max_name_length characters shows as name_stand_in.
 max_name_length = 16
 name_stand_in = "un PRO"
-# The hashtags at the end of each platform's text: up to 4, as # and then letters, digits or underscores.
-youtube_hashtags = ["#RocketLeague", "#Shorts", "#SSL", "#RL"]
-instagram_hashtags = ["#RocketLeague", "#Reels", "#SSL", "#Gaming"]
-tiktok_hashtags = ["#RocketLeague", "#SSL", "#fyp", "#gaming"]
 
 # The upload to YouTube. Each video stays private until its slot, then goes public.
 [uploader]

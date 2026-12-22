@@ -1,7 +1,8 @@
-"""Make the next video whose matches are all rendered: with shorts on, first its vertical short from its player's goals,
-then the video itself: draw the boost HUD and an intro with the match's number on each match, and the outro on the last
-one, join them, the best match first, and mark the video as edited. With --shorts-only, make only the short of the next
-video waiting to be edited whose short isn't made yet."""
+"""Make the next video whose matches are all rendered: with shorts on, first the vertical short of each of its matches,
+from its player's goals in that match, then the video itself: draw the boost HUD and an intro with the match's number
+on each match, and the outro on the last one, join them, the best match first, and mark the video as edited. With
+--shorts-only, make only the shorts of the next video waiting to be edited that has a match whose short isn't made
+yet."""
 
 import shutil
 import sys
@@ -30,7 +31,7 @@ from autohighlights_common.videos import Video, VideoQueue, VideoStatus
 from hud import BOOST_SUFFIX, hud_stream, read_boost_timeline
 from media import EditFailed, Render, add_overlays, join
 from overlays import OverlayRenderer, intro_query, page_query
-from shorts import make_short
+from shorts import make_shorts
 
 VIDEO_SUFFIX = ".mp4"
 # Work files of a video being edited go in <EDITS_DIR>/.partial/<video id>/.
@@ -151,7 +152,7 @@ def main() -> None:
         queue = VideoQueue.SHORT if arguments.shorts_only else VideoQueue.EDIT
         with MatchRepository.from_env() as matches, matches.claim_next_video(queue) as video:
             if video is None:
-                print("No videos waiting for their short." if arguments.shorts_only
+                print("No videos waiting for their shorts." if arguments.shorts_only
                       else "No videos with every match rendered to edit.")
                 return
 
@@ -162,7 +163,7 @@ def main() -> None:
                 renders = find_renders(video, renders_dir)
                 if shorts_dir:
                     with HighlightRepository.from_env() as highlights:
-                        make_short(video, renders, highlights, shorts_dir, settings)
+                        make_shorts(video, renders, highlights, shorts_dir, settings)
                 if not arguments.shorts_only:
                     edited, dest = make_video(video, renders, edits_dir, settings, matches)
             except MatchFailed as error:

@@ -197,8 +197,8 @@ def usable_titles(titles: Sequence[str], name: str, facts: Sequence[str], phrase
 
 
 def usable_description(description: str, name: str, facts: Sequence[str], example: str,
-                       banned_words: Collection[str]) -> str:
-    """The description with the player's name. Raises Unusable if it can't be used."""
+                       banned_words: Collection[str], what: str = "description") -> str:
+    """The description, or the text that is `what`, with the player's name. Raises Unusable if it can't be used."""
     filled = description.strip().replace(NAME, name)
     problem = problem_in(description, facts, banned_words)
     if problem is None and not filled:
@@ -208,7 +208,7 @@ def usable_description(description: str, name: str, facts: Sequence[str], exampl
     if problem is None and description.split() == example.split():
         problem = "it copies the example"
     if problem is not None:
-        raise Unusable(f"the description can't be used: {problem}")
+        raise Unusable(f"the {what} can't be used: {problem}")
     return filled
 
 

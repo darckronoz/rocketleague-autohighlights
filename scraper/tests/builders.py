@@ -30,7 +30,7 @@ def saved(match_id: int, minutes: float, *pros: ProPlayer, days_ago: float | Non
                        accounts)
 
 
-def listed(*pros: ProPlayer) -> tuple[Player, ...]:
+def listed_players(*pros: ProPlayer) -> tuple[Player, ...]:
     """The players of the list, as the settings give them."""
     return tuple(Player(pro.name, pro.platform, pro.platform_id) for pro in pros)
 

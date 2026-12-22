@@ -5,11 +5,11 @@ from itertools import islice
 from autohighlights_common.settings import ScraperJobSettings
 from autohighlights_common.testing import example_settings
 
-from builders import NOW, OTHER_MATCHUP, POTATO, PRIVATE, RANKED, TOM, ZEN, ids, listed, saved
+from builders import NOW, OTHER_MATCHUP, POTATO, PRIVATE, RANKED, TOM, ZEN, ids, listed_players, saved
 from grouping import Rotation, VideoRules, choose_for, choose_replays, iter_videos
 
 RULES = VideoRules.from_settings(example_settings(ScraperJobSettings).scraper)
-PLAYERS = listed(TOM, POTATO)
+PLAYERS = listed_players(TOM, POTATO)
 
 
 def videos(*replays, playlist: str = RANKED, rotation: Rotation | None = None) -> list[tuple[str, list[int]]]:
@@ -114,14 +114,14 @@ def test_each_player_gets_a_video_before_any_gets_another():
 
 
 def test_players_without_a_video_go_first_in_the_list_s_order_then_the_one_whose_latest_video_is_oldest():
-    rotation = Rotation(listed(TOM, POTATO, ZEN), {TOM.account: NOW - timedelta(days=1),
+    rotation = Rotation(listed_players(TOM, POTATO, ZEN), {TOM.account: NOW - timedelta(days=1),
                                                    POTATO.account: NOW - timedelta(days=3)})
 
     assert order(rotation) == ["Zen", "Potato", "tom"]
 
 
 def test_players_whose_latest_videos_are_as_old_follow_the_list():
-    rotation = Rotation(listed(ZEN, TOM, POTATO), {ZEN.account: NOW, TOM.account: NOW, POTATO.account: NOW})
+    rotation = Rotation(listed_players(ZEN, TOM, POTATO), {ZEN.account: NOW, TOM.account: NOW, POTATO.account: NOW})
 
     assert order(rotation) == ["Zen", "tom", "Potato"]
 

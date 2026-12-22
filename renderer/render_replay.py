@@ -168,8 +168,8 @@ def record(match: Match, replay_path: Path, renders_dir: Path, rocket_league: Ro
     partial_pov.replace(pov)
     partial_events.replace(events_file)
     recording.replace(video)
-    return Render(match.player, match_players(replay.players, player), video, boost, pov, events_file, seconds,
-                  frames, game_fps, capture, goals)
+    players = match_players(replay.players, player, match.stats.players if match.stats else ())
+    return Render(match.player, players, video, boost, pov, events_file, seconds, frames, game_fps, capture, goals)
 
 
 def obs_recorder(settings: RendererSettings) -> ObsRecorder:

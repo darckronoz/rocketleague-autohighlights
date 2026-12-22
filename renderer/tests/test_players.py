@@ -1,7 +1,7 @@
 import pytest
 
 from autohighlights_common.highlights import ReplayPlayer
-from autohighlights_common.matches import MatchPlayer, ProPlayer
+from autohighlights_common.matches import MatchPlayer, PlayerStats, ProPlayer
 
 from errors import ReplayRejected
 from players import find_player, match_players, require_player
@@ -65,8 +65,19 @@ def test_require_player_rejects_a_replay_the_player_is_not_in(pro, named):
 
 
 def test_match_players_keeps_game_order_and_marks_followed_player():
-    assert match_players(PLAYERS, STEAM_PLAYER) == (
+    assert match_players(PLAYERS, STEAM_PLAYER, ()) == (
         MatchPlayer("Rocket", "orange"),
         MatchPlayer("☆ esk. ☆", "orange", pov=True),
         MatchPlayer("Joseph Mourinho", "blue"),
+    )
+
+
+def test_match_players_get_the_account_of_their_stats_as_ballchasing_names_it():
+    stats = (PlayerStats("epic", EPIC_PRO.platform_id, "blue"), PlayerStats("steam", STEAM_PRO.platform_id, "orange"),
+             PlayerStats(None, None, "orange"))
+
+    assert match_players(PLAYERS, STEAM_PLAYER, stats) == (
+        MatchPlayer("Rocket", "orange"),
+        MatchPlayer("☆ esk. ☆", "orange", pov=True, platform="steam", platform_id="76561198314070409"),
+        MatchPlayer("Joseph Mourinho", "blue", platform="epic", platform_id="062501267958489AAFA8AE3671732975"),
     )

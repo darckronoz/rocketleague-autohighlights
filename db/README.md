@@ -1,6 +1,6 @@
 # DB
 
-PostgreSQL database that tracks every replay and every video through the jobs. A video joins 2 to 4 matches of one player, so there are two main tables: `matches`, one row per replay, and `videos`. The goals of each rendered match, and the short made of each video's, have tables of their own (see [Goals and shorts](#goals-and-shorts)).
+PostgreSQL database that tracks every replay and every video through the jobs. A video joins 2 to 4 matches of one player, so there are two main tables: `matches`, one row per replay, and `videos`. The goals of each rendered match, and the short made of each match's, have tables of their own (see [Goals and shorts](#goals-and-shorts)).
 
 ## Matches
 
@@ -42,7 +42,7 @@ The videos from before 2026-12-16 have one match each.
 
 ## Goals and shorts
 
-Each video gets at most one short, 30 to 60 s, made of the goals its player scored in its matches.
+Each match of a video gets at most one short, 30 to 60 s, made of the goals the video's player scored in it. A video of 2 to 4 matches gives up to 4 shorts.
 
 ### Each match's goals
 
@@ -54,8 +54,8 @@ The renderer saves what it got of the goals in the transaction that marks the ma
 | Capture | Columns | What the match gives the shorts |
 |---|---|---|
 | Complete | `render_token` set, no problem | Its goals: none in a 0-0 match |
-| Problem | `render_token` and `goal_capture_problem` set | No goal is saved, so no plays. The video's other matches still give theirs |
-| Unavailable | All three null: rendered before 2026-12-21 | No plays, and it is not a failure. Goals are never guessed from its POV log |
+| Problem | `render_token` and `goal_capture_problem` set | No goal is saved, so no short. The video's other matches still give theirs |
+| Unavailable | All three null: rendered before 2026-12-21 | No short, and it is not a failure. Goals are never guessed from its POV log |
 
 `replay_events` holds one row per goal of a complete capture: its `match_id`, the `render_token` of its render, `event_type` (`goal`), `event_order` from 1 in the order they were scored, and the replay `frame`.
 - The scorer: `scorer_name` and `scorer_team` as the replay lists them, `scorer_match` (`resolved`, `ambiguous`, `not_found` or `uncertain_team`), and `scorer`, the replay player credited, only when resolved.
@@ -66,7 +66,7 @@ A render's goals are saved once: `(match_id, render_token, event_type, event_ord
 
 ### Shorts
 
-`shorts` holds one row per video (`video_id` is unique), saved once its plays are picked, even when it gives no short, so a rerun never picks another one:
+`shorts` holds one row per match (`match_id` is unique), saved once its plays are picked, even when it gives no short, so a rerun never picks another one. A short belongs to its match, and through it to the video the match is in: a match that leaves its video, as when it fails in the full edit or the scraper lets its video go, keeps its short, and one that joins another video later never gets a second one.
 
 | `state` | Meaning |
 |---|---|
@@ -74,9 +74,9 @@ A render's goals are saved once: `(match_id, render_token, event_type, event_ord
 | `rendered` | Its file is made and checked, and it waits for its text and package |
 | `ready` | Its package is ready to upload by hand |
 | `failed` | `failed_stage` (`render` or `metadata`) and `error` say where and why. `attempts` counts the tries. A failed short isn't tried again |
-| `skipped` | The video gives no short. `skip_reason` says why: `no_eligible_goals` (its player has no goal with a trustworthy time), `under_min_length` (their goals don't fill `shorts.min_seconds`, even with longer build-ups) or `no_trustworthy_goals` (no match with a complete capture) |
+| `skipped` | The match gives no short. `skip_reason` says why: `no_eligible_goals` (the video's player has no goal in it with a trustworthy time), `under_min_length` (their goals don't fill `shorts.min_seconds`, even with longer build-ups) or `no_trustworthy_goals` (its goal capture isn't complete) |
 
-- `short_key`: names its folders in `folders.shorts`, as `v<video ID>-<8 hex digits>`. The random part keeps it apart from the folders of a DB recreated since, whose video IDs started over. It never holds the player's name.
+- `short_key`: names its folders in `folders.shorts`, as `v<video ID>-m<match ID>-<8 hex digits>`, with the video the match was in when its short was picked. The random part keeps it apart from the folders of a DB recreated since, whose IDs started over. It never holds the player's name.
 - `layout`: how the gameplay fills the portrait frame, `blurred_background`. Null when skipped.
 - `settings`: the `[shorts]` settings it was picked with, as `settings.toml` may change since.
 - `video_path` and `package_path`: its file, and its package's folder, relative to `folders.shorts`, never with `..`. Once it is `ready`, its file is in its package: `ready/<short key>/short.mp4`.
@@ -84,9 +84,9 @@ A render's goals are saved once: `(match_id, render_token, event_type, event_ord
 - `metadata` and `metadata_version`: its text for each platform, as its package's `metadata.json` holds it, and that format's version (see the [metadata job](../metadata/README.md#the-package)). Required once it is `ready`. The metadata job saves it once, while the short is `rendered`, and sets `ready`, or `failed` with `failed_stage = metadata`, only on a rendered short. It doesn't count `attempts`.
 - `attempts` and `error`: the [editor](../editor/README.md#shorts) counts each try at rendering it. A try that hits a temporary error keeps its error while the short still waits, and the last try allowed by the short's `max_attempts` fails it. The editor sets `rendered` or `failed` only on a short that waits to be rendered.
 
-`short_plays` lists each short's plays in `play_order`: the goal (`event_id`) and its `match_id`, which must be the goal's, and where the play starts, scores and ends in that match's render, in seconds from its start.
+`short_plays` lists each short's plays in `play_order`: the goal (`event_id`) and its `match_id`, which must be both the goal's and the short's, and where the play starts, scores and ends in that match's render, in seconds from its start.
 
-A finished short is never changed by a render: a match rendered again gets new goals, under its new token, and the short's plays keep pointing at the old ones. A short that still waits to be rendered fails instead, as its plays' times are those of the earlier render. A video with a short can't be deleted until its short is (see [Use a replay again](#use-a-replay-again)).
+A finished short is never changed by a render: a match rendered again gets new goals, under its new token, and the short's plays keep pointing at the old ones. A short that still waits to be rendered fails instead, as its plays' times are those of the earlier render.
 
 ## Files
 
@@ -102,10 +102,9 @@ Once the cleaner has run, so no file is left behind. The scraper then takes the 
 -- A failed match.
 UPDATE matches SET status = 'pending', error = NULL, render_attempts = 0 WHERE id = <match>;
 
--- The matches of a failed video, which is deleted with its short, if it has one. The short's folders stay in
--- folders.shorts.
+-- The matches of a failed video, which is deleted. Each match keeps its short, if it has one, so a match used again
+-- never gets a second one.
 BEGIN;
-DELETE FROM shorts WHERE video_id = <video>;
 UPDATE matches SET status = 'pending', video_id = NULL, render_attempts = 0 WHERE video_id = <video>;
 DELETE FROM videos WHERE id = <video>;
 COMMIT;

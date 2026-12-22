@@ -55,8 +55,9 @@ EVERY_MATCH_RENDERED = f"""
 VIDEOS_WAITING = {
     VideoQueue.EDIT: EVERY_MATCH_RENDERED,
     VideoQueue.SHORT: f"""
-        {EVERY_MATCH_RENDERED} AND NOT EXISTS (
-            SELECT 1 FROM shorts WHERE shorts.video_id = videos.id AND shorts.state <> '{ShortState.PENDING_RENDER}')
+        {EVERY_MATCH_RENDERED} AND EXISTS (
+            SELECT 1 FROM matches LEFT JOIN shorts ON shorts.match_id = matches.id
+            WHERE matches.video_id = videos.id AND (shorts.id IS NULL OR shorts.state = '{ShortState.PENDING_RENDER}'))
     """,
     VideoQueue.METADATA: f"videos.status = '{VideoStatus.EDITED}' AND videos.title IS NULL",
     VideoQueue.UPLOAD: f"""
@@ -283,8 +284,9 @@ class MatchRepository(Database):
         """Lock the next video in `queue` for the duration of the block, or yield None if there is none, as
         `claim_next` does with a match.
 
-        The lock still keeps every other job off the video, but lets another connection add rows that refer to it,
-        such as the editor saving the video's short on a connection of its own, committed apart from the block."""
+        The lock still keeps every other job off the video, but lets another connection add rows that refer to it. Its
+        matches aren't locked, so the editor saves their shorts on a connection of its own, committed apart from the
+        block."""
         with self._connection.transaction():
             row = self._connection.execute(
                 f"""

@@ -31,20 +31,22 @@ from autohighlights_common.settings import MetadataJobSettings, fill
 from autohighlights_common.testing import example_settings
 
 from llm import LlmError
+from package import FORMAT_VERSION
 from short_writer import ShortDraft
 from shorts import READY_DIR_NAME, package_next
 from writer import TITLES
 
 EXAMPLE = example_settings(MetadataJobSettings)
 SETTINGS = EXAMPLE.model_copy(update={"shorts": EXAMPLE.shorts.model_copy(update={"enabled": True})})
-KEY = "v7-abcdef12"
+KEY = "v7-m3-abcdef12"
 DRAFT = ShortDraft(titles=["{name} no tiene freno"] * TITLES,
-                   caption="{name} la mete partida tras partida 🔥 ¡Síguenos para ver más!")
+                   caption="{name} no perdona en esta partida 🔥 ¡Síguenos para ver más!")
 PLAYERS = (MatchPlayer("Rival", "orange"), MatchPlayer("Sir<Rex>", "blue", pov=True))
-SOURCES = ShortSources(Player("tom", "steam", "76561198000000001"), (
-    SourcePlay(ShortPlay(1, 11, 2.0, 14.0, 17.0), UUID(int=1), 2, 840, PLAYERS),
-    SourcePlay(ShortPlay(2, 21, 1.5, 13.5, 16.5), UUID(int=2), 1, 700, PLAYERS),
-))
+# Match 3 of video 7, with two goals of tom's.
+SOURCES = ShortSources(UUID(int=3), PLAYERS, (
+    SourcePlay(ShortPlay(11, 2.0, 14.0, 17.0), 1, 840),
+    SourcePlay(ShortPlay(12, 21.5, 33.5, 36.5), 2, 1700),
+), 7, Player("tom", "steam", "76561198000000001"))
 
 
 def as_jsonb(value: Any) -> Any:
@@ -82,7 +84,7 @@ class FakeHighlights:
         return self.titles
 
     def save_short_metadata(self, short_id: int, metadata: dict, version: int) -> None:
-        assert (self.short.state, self.short.metadata, version) == (ShortState.RENDERED, None, 1)
+        assert (self.short.state, self.short.metadata, version) == (ShortState.RENDERED, None, FORMAT_VERSION)
         self.short = dataclasses.replace(self.short, metadata=as_jsonb(json.loads(json.dumps(metadata))))
 
     def mark_short_ready(self, short_id: int, package_path: str, video_path: str) -> None:
@@ -142,7 +144,7 @@ def shorts_dir(tmp_path, made) -> Path:
 
 @pytest.fixture
 def db(made) -> FakeHighlights:
-    return FakeHighlights(Short(1, 7, KEY, ShortState.RENDERED, {}, ShortLayout.BLURRED_BACKGROUND, None,
+    return FakeHighlights(Short(1, 3, KEY, ShortState.RENDERED, {}, ShortLayout.BLURRED_BACKGROUND, None,
                                 tuple(source.play for source in SOURCES.plays), attempts=1,
                                 video_path=f"rendered/{KEY}/short.mp4", media=made[1]))
 
@@ -165,22 +167,22 @@ def test_a_rendered_short_gets_its_whole_package_in_ready_and_is_marked_ready(db
     assert (db.short.state, db.short.video_path, db.package_path) == (
         ShortState.READY, f"ready/{KEY}/short.mp4", f"ready/{KEY}")
     document = json.loads(files["metadata.json"])
-    caption = "SirRex la mete partida tras partida 🔥 ¡Síguenos para ver más!"
+    caption = "SirRex no perdona en esta partida 🔥 ¡Síguenos para ver más!"
     assert document == {
-        "version": 1,
+        "version": 2,
         "short_key": KEY,
+        "match": {"ballchasing_id": str(UUID(int=3))},
         "video_id": 7,
         "player": {"name": "SirRex"},
         "language": "es",
         "video": {"file": "short.mp4", "width": 72, "height": 128, "fps": 30.0, "duration_seconds": 1.0,
                   "size_bytes": made[1].size_bytes},
         "goals": 2,
-        "matches": 2,
         "plays": [
-            {"order": 1, "ballchasing_id": str(UUID(int=1)), "goal": {"order": 2, "replay_frame": 840},
+            {"order": 1, "goal": {"order": 1, "replay_frame": 840},
              "start_seconds": 2.0, "goal_seconds": 14.0, "end_seconds": 17.0},
-            {"order": 2, "ballchasing_id": str(UUID(int=2)), "goal": {"order": 1, "replay_frame": 700},
-             "start_seconds": 1.5, "goal_seconds": 13.5, "end_seconds": 16.5},
+            {"order": 2, "goal": {"order": 2, "replay_frame": 1700},
+             "start_seconds": 21.5, "goal_seconds": 33.5, "end_seconds": 36.5},
         ],
         "youtube": {"title": "SirRex no tiene freno", "description": f"{caption}\n\n#RocketLeague #Shorts #SSL #RL",
                     "hashtags": ["#RocketLeague", "#Shorts", "#SSL", "#RL"]},
@@ -197,6 +199,27 @@ def test_a_rendered_short_gets_its_whole_package_in_ready_and_is_marked_ready(db
         f"Instagram Reels\n===============\n\n{document['instagram']['caption']}\n\n\n"
         f"TikTok\n======\n\n{document['tiktok']['caption']}\n"
     )
+
+
+def test_a_short_of_a_match_in_no_video_is_packaged_without_one(db, shorts_dir):
+    db.sources = dataclasses.replace(SOURCES, video_id=None, player=None)
+
+    package(db, shorts_dir, DRAFT)
+
+    assert db.short.state == ShortState.READY
+    document = json.loads(ready_files(shorts_dir)["metadata.json"])
+    assert (document["video_id"], document["player"]) == (None, {"name": "SirRex"})
+
+
+def test_the_other_shorts_of_its_video_stay_where_they_are(db, shorts_dir, made):
+    other = shorts_dir / "rendered" / "v7-m4-01234567"
+    other.mkdir()
+    shutil.copy(made[0], other / "short.mp4")
+
+    package(db, shorts_dir, DRAFT)
+
+    assert [path.name for path in (shorts_dir / READY_DIR_NAME).iterdir()] == [KEY]
+    assert [path.name for path in other.iterdir()] == ["short.mp4"]
 
 
 def test_a_retry_after_its_text_was_saved_gives_the_same_text_without_asking_the_llm(db, shorts_dir, capsys):
@@ -290,8 +313,8 @@ def test_ffprobe_stopped_by_a_signal_leaves_the_short_for_a_retry(db, shorts_dir
 
 
 def test_the_title_repeats_none_of_the_shorts_titles_while_one_is_left(db, shorts_dir):
-    phrases = SETTINGS.metadata.shorts.several_matches_phrases
-    titles = [fill(phrase, name="SirRex", goals=2, matches=2) for phrase in phrases]
+    phrases = SETTINGS.metadata.shorts.several_goals_phrases
+    titles = [fill(phrase, name="SirRex", goals=2) for phrase in phrases]
     db.titles = set(titles[1:])
 
     hashtagged = ShortDraft(titles=["{name} #golazo"] * TITLES, caption=DRAFT.caption)
@@ -301,22 +324,26 @@ def test_the_title_repeats_none_of_the_shorts_titles_while_one_is_left(db, short
 
 
 def test_the_name_is_the_video_s_player_s_when_no_player_is_marked_as_recorded(db, shorts_dir):
-    db.sources = dataclasses.replace(SOURCES, plays=tuple(
-        dataclasses.replace(source, players=(MatchPlayer("Rival", "orange"),)) for source in SOURCES.plays))
+    db.sources = dataclasses.replace(SOURCES, players=(MatchPlayer("Rival", "orange"),))
 
     package(db, shorts_dir, DRAFT)
 
     assert db.short.metadata["player"] == {"name": "tom"}
 
 
-def test_a_short_whose_player_s_name_has_nothing_to_show_fails_without_text(db, shorts_dir):
-    db.sources = dataclasses.replace(SOURCES, plays=tuple(
-        dataclasses.replace(source, players=(MatchPlayer("<#>", "blue", pov=True),)) for source in SOURCES.plays))
+@pytest.mark.parametrize("sources, error", [
+    (dataclasses.replace(SOURCES, players=(MatchPlayer("<#>", "blue", pov=True),)),
+     "The POV player's name '< >' has nothing a title can show."),
+    (dataclasses.replace(SOURCES, players=(MatchPlayer("Rival", "orange"),), video_id=None, player=None),
+     "Its match has no POV player and is in no video, so its player's name is unknown."),
+])
+def test_a_short_whose_player_s_name_has_nothing_to_show_fails_without_text(db, shorts_dir, sources, error):
+    db.sources = sources
 
     package(db, shorts_dir, DRAFT)
 
-    assert (db.short.state, db.short.failed_stage, db.short.metadata) == (
-        ShortState.FAILED, ShortStage.METADATA, None)
+    assert (db.short.state, db.short.failed_stage, db.short.metadata, db.short.error) == (
+        ShortState.FAILED, ShortStage.METADATA, None, error)
     assert (shorts_dir / "rendered" / KEY / "short.mp4").is_file()
 
 

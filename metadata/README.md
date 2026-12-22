@@ -80,33 +80,33 @@ If the description or all 5 titles can't be used, the job asks again, up to `ret
 
 ## Shorts
 
-`--shorts-only` gives the oldest `rendered` short (see the [editor](../editor/README.md#shorts)) its text for YouTube Shorts, Instagram Reels and TikTok, and its package, ready to upload by hand, then marks it `ready`. It takes a rendered short whatever became of its video since, even failed, uploaded or cleaned. It never touches the videos, and a normal run never touches the shorts. With shorts off, it exits with code 78. The orchestrator doesn't pass it yet: its shorts-only run comes with [#26](https://github.com/darckronoz/rocketleague-autohighlights/issues/26).
+`--shorts-only` gives the oldest `rendered` short (see the [editor](../editor/README.md#shorts)) its text for YouTube Shorts, Instagram Reels and TikTok, and its package, ready to upload by hand, then marks it `ready`. Each match of a video has its own short, so a video gives up to 4, each packaged on its own run. It takes a rendered short whatever became of its match's video since, even failed, uploaded or cleaned, or if its match left it. It never touches the videos, and a normal run never touches the shorts. With shorts off, it exits with code 78. The orchestrator doesn't pass it yet: its shorts-only run comes with [#26](https://github.com/darckronoz/rocketleague-autohighlights/issues/26).
 
 On each run it:
 
 1. Takes the oldest `rendered` short, and locks its row as a run does a video.
 2. Writes its text (see [the shorts' text](#the-shorts-text)) and saves it in the short's `metadata`, as `metadata.json` holds it (see [the package](#the-package)), unless an earlier run saved it. That is committed at once, so whatever happens next, every run makes the same package.
 3. Takes the short again, and checks its video, `<folders.shorts>/rendered/<short key>/short.mp4`: it has the bytes the editor measured, and ffprobe reads it at the size it was made. It writes `metadata.json` and `metadata.txt` next to it, and moves that folder to `<folders.shorts>/ready/<short key>/` in one step. The video is never copied or encoded again.
-4. Sets the short `ready`, with its package's folder and its video's new place, then prints the short, its goals, the title, the package's folder and how long it took.
+4. Sets the short `ready`, with its package's folder and its video's new place, then prints the short, its match, its goals, the title, the package's folder and how long it took.
 
 If there is no rendered short, it prints a message and exits without error. Nothing deletes or uploads the packages, and as many as you leave wait in `ready/`.
 
 ### The shorts' text
 
-The LLM writes 5 titles and a caption in `channel.language`. The titles are hooks that stop the scroll: bold and a bit provocative, never mean. It is told only that `{name}` scored, how many goals the short has and from how many matches, with 8 example titles for that kind of short and the `caption` of `[metadata.shorts]` as examples. The job then:
+The LLM writes 5 titles and a caption in `channel.language`. The titles are hooks that stop the scroll: bold and a bit provocative, never mean. It is told that the short shows goals from one ranked match, and only that `{name}` scored them and how many there are, with 8 example titles for that kind of short and the `caption` of `[metadata.shorts]` as examples. The job then:
 
 - Picks one of the titles that can be used at random, and leaves out those of earlier shorts if it can. The full videos' titles don't count.
-- Puts the name in: the POV player's in-game name in the match of the short's first play, else the video's player's, without `<`, `>` or `#`. A name longer than `max_name_length` (16 in the example) shows in the title as `name_stand_in`, `un PRO`, with a capital at the start: `Un PRO ...`. The caption keeps the full name.
+- Puts the name in: the POV player's in-game name in the short's match, else the player of the video the match is in, without `<`, `>` or `#`. A name longer than `max_name_length` (16 in the example) shows in the title as `name_stand_in`, `un PRO`, with a capital at the start: `Un PRO ...`. The caption keeps the full name.
 - Builds each platform's text, with a blank line between its parts:
   - **YouTube**: the title, and a description of the caption and `youtube_hashtags`.
   - **Instagram** and **TikTok**: one caption of the title, the caption and `instagram_hashtags` or `tiktok_hashtags`.
 
-The titles are checked as the full videos' are (see [what is checked](#what-is-checked)), with the goals and the matches as the only numbers they may give. The caption is checked as the description is. `banned_words` also holds the claims no short can back up, such as `doble toque`, `remontada` or `récord`. On top of that:
+The titles are checked as the full videos' are (see [what is checked](#what-is-checked)), with the goals as the only number they may give. The caption is checked as the description is. `banned_words` also holds the claims no short can back up, such as `doble toque`, `remontada` or `récord`. On top of that:
 
 - No `#`: hashtags come only from the settings, at most 4 per platform.
 - Each platform's text fits: the title 100 characters, the YouTube description 5,000 bytes, and the Instagram and TikTok captions 2,000 characters, counted as TikTok does, with an emoji as 2.
 
-As with the videos, the job asks again up to `retries` times. After the last one, the title is one of the settings' phrases for that kind of short, `one_goal_phrases`, `one_match_phrases` (several goals in one match) or `several_matches_phrases`, with `{goals}` and `{matches}` filled in. It leaves out those of earlier shorts if it can, and the caption is `caption`. The log shows a `Warning:` line with why. The settings are checked to fit every platform with the longest names a title shows, so this text fits.
+As with the videos, the job asks again up to `retries` times. After the last one, the title is one of the settings' phrases for that kind of short, `one_goal_phrases` or `several_goals_phrases`, with `{goals}` filled in. It leaves out those of earlier shorts if it can, and the caption is `caption`. The log shows a `Warning:` line with why. The settings are checked to fit every platform with the longest names a title shows, so this text fits.
 
 ### The package
 
@@ -116,23 +116,25 @@ As with the videos, the job asks again up to `retries` times. After the last one
 - `metadata.json`: where the short comes from, and its text for each platform.
 - `metadata.txt`: the text to copy and paste. Under `YouTube Shorts`, the title and the description, then the caption under `Instagram Reels`, and under `TikTok`.
 
-Both text files are made from the text saved in the DB, so every run writes them the same, byte for byte. They hold no account IDs and no paths. `metadata.json`, in version 1:
+Both text files are made from the text saved in the DB, so every run writes them the same, byte for byte. They hold no account IDs and no paths. `metadata.json`, in version 2:
 
 | Field | What it holds |
 |---|---|
-| `version` | `1`: the format's version |
-| `short_key`, `video_id` | The short, and the video it was made for |
+| `version` | `2`: the format's version. Version 1 was for one short per video, and is never made now |
+| `short_key` | The short |
+| `match.ballchasing_id` | Its match's replay on ballchasing.com |
+| `video_id` | The video its match was in when its text was written, or `null` if it was in none |
 | `player.name` | The name its text uses |
 | `language` | `channel.language` |
 | `video` | `file` (`short.mp4`), and its `width`, `height`, `fps`, `duration_seconds` and `size_bytes`, as the editor measured them |
-| `goals`, `matches` | How many goals it has, and from how many matches |
-| `plays` | Each play in the order it plays: its `order` from 1, its match's `ballchasing_id`, its `goal` (its `order` among the match's goals, and its `replay_frame`), and its `start_seconds`, `goal_seconds` and `end_seconds` in that match's render |
+| `goals` | How many goals it has |
+| `plays` | Each play in the order it plays: its `order` from 1, its `goal` (its `order` among the match's goals, and its `replay_frame`), and its `start_seconds`, `goal_seconds` and `end_seconds` in the match's render |
 | `youtube` | `title`, `description` (with the hashtags at its end) and `hashtags` |
 | `instagram`, `tiktok` | `caption` (the title, the caption and the hashtags) and `hashtags` |
 
 ### When a short fails
 
-- **The short's own fault**: its video changed since it was made (another size, in bytes or pixels, or ffprobe can't read it), its folder holds other files, `ready/` has a folder by its key that isn't its package, its player's name has nothing to show, or the settings' text doesn't fit. It's set to `failed`, with `failed_stage = metadata` and the reason in `error`, and the log shows a `Warning:` line. Its files stay where they are, and the job exits without error. `attempts` stays the editor's count of render tries.
+- **The short's own fault**: its video changed since it was made (another size, in bytes or pixels, or ffprobe can't read it), its folder holds other files, `ready/` has a folder by its key that isn't its package, its player's name has nothing to show, its match has no POV player and is in no video, or the settings' text doesn't fit. It's set to `failed`, with `failed_stage = metadata` and the reason in `error`, and the log shows a `Warning:` line. Its files stay where they are, and the job exits without error. `attempts` stays the editor's count of render tries.
 - **Its video is missing**, and there is no package: the job exits with code 78 and the short stays `rendered`. A wrong `folders.shorts` looks the same.
 - **ffprobe was stopped by a signal**, such as when memory runs out: code 75. **A disk or DB error**: code 78. The short stays `rendered`.
 - **The job is stopped after the move but before the DB**: the next run finds the package in `ready/`, checks that its video has the bytes the editor measured and that its text files are those the saved text gives, and sets the short `ready`.

@@ -1,13 +1,13 @@
 # Editor
 
-One-shot job that makes one video out of its 2 to 4 `rendered` matches: it puts a boost HUD and an intro on each match, joins them, and adds the outro at the end. Then it marks the video `edited`. With `shorts.enabled`, it first makes the video's vertical short from its player's goals (see [Shorts](#shorts)).
+One-shot job that makes one video out of its 2 to 4 `rendered` matches: it puts a boost HUD and an intro on each match, joins them, and adds the outro at the end. Then it marks the video `edited`. With `shorts.enabled`, it first makes the vertical short of each match from its player's goals in it (see [Shorts](#shorts)).
 
 The matches play from the best to the worst: the ones the player won first, then by their points, then by their goals (`best_first` in [`common`](../common/README.md)).
 
 On each run it:
 
 1. Takes the oldest video whose matches are all `rendered` and locks its row until the run ends. Rows locked by another editor are skipped.
-2. Reads, for each match, `<folders.renders>/<ballchasing_id>.mp4`, the boost timeline the renderer saved next to it as `<ballchasing_id>.boost.csv`, and the replay's players that the renderer stored in `replay_players`. With shorts on, it makes the video's short from the renders, and records it at once, so a full edit that fails later doesn't lose it. Then it writes each match as one part of the video, in `<folders.edits>/.partial/<video id>/`, as steps 3 to 5 say.
+2. Reads, for each match, `<folders.renders>/<ballchasing_id>.mp4`, the boost timeline the renderer saved next to it as `<ballchasing_id>.boost.csv`, and the replay's players that the renderer stored in `replay_players`. With shorts on, it makes the short of each match from its render, and records each at once, so a full edit that fails later doesn't lose them. Then it writes each match as one part of the video, in `<folders.edits>/.partial/<video id>/`, as steps 3 to 5 say.
 3. Draws the overlays with headless Chromium, one transparent PNG per video frame, in the same work folder. Their texts are `[editor.texts]` in `settings.toml`, in the channel's language; the ones below are the example's:
    - **Intro** (4.5 s, over each match's kickoff). Two see-through slabs, blue and orange, slam together on a diagonal seam. The players' names come out of the seam, with the POV player marked, and a "VS" is stamped on it. A header reads `RANKED 2V2 / POV <PRO>`, under a plate with the match's number in the video, `PARTIDA 1`. Then everything collapses into the seam.
    - **Outro** (5 s end card, after the last match only). A rank bar climbs DIAMANTE → CAMPEÓN → GRAN CAMPEÓN → SSL and bursts. Then "¡SUSCRÍBETE Y SUBIRÁS A SSL!" lands, and a cursor clicks the SUSCRÍBETE button, which turns into SUSCRITO.
@@ -38,23 +38,24 @@ The renderer saves every player's boost, about 240 times a second, in `<ballchas
 
 ## Shorts
 
-With `shorts.enabled` in `settings.toml`, each video also gets one vertical short, 30 to 60 s, made of the goals its player scored in its matches. Its settings are `[shorts]` (see the [orchestrator's settings](../orchestrator/README.md#settings)).
+With `shorts.enabled` in `settings.toml`, each match of a video also gets one vertical short, 30 to 60 s, made of the goals the video's player scored in that match. A video of 2 to 4 matches gives up to 4 shorts. They're picked and made in the video's order of matches, before the full video. Their settings are `[shorts]` (see the [orchestrator's settings](../orchestrator/README.md#settings)).
 
 ### Which goals
 
-- A play is one goal that the renderer credited to the video's player and timed on the render. The plays follow the video's order of matches, then the order the goals were scored in.
-- A match whose goals weren't all captured gives no plays, and the log says why. If no match was captured, the video gets no short.
-- A play shows `seconds_before` its goal and `seconds_after` it. It never starts before the previous goal of its match plus `previous_goal_gap_seconds`, which skips that goal's replay and kickoff, nor before the end of the previous play of its match, and it ends before the next goal. So no play shows another goal or repeats a moment. A goal next to one whose time is unknown is left out, as its play could show that one.
-- If the plays last under `min_seconds`, their build-ups are lengthened evenly within those limits. If they still can't reach it, the video gets no short. Over `max_seconds`, the build-ups are shortened evenly down to `min_build_up_seconds`, then the last plays are left out until it fits.
-- Every start and end is on the short's frame grid: the renders' frame rate, at most `max_fps`. So the short's length is known to the frame before it is made.
-- The pick is saved once, in `shorts` and `short_plays` (see the [DB](../db/README.md#shorts)), with the `[shorts]` settings it was picked with, even when the video gets no short. A rerun makes the same short, and a change to `settings.toml` applies from the next video.
+- A play is one goal of the match that the renderer credited to the video's player and timed on the match's render. The plays follow the order the goals were scored in.
+- A match whose goals weren't all captured gets no short, and the log says why. So does a match without a goal of the player's timed on its render. The video's other matches still get theirs.
+- A play shows `seconds_before` its goal and `seconds_after` it. It never starts before the previous goal plus `previous_goal_gap_seconds`, which skips that goal's replay and kickoff, nor before the end of the previous play, and it ends before the next goal. So no play shows another goal or repeats a moment. A goal next to one whose time is unknown is left out, as its play could show that one.
+- If the plays last under `min_seconds`, their build-ups are lengthened evenly within those limits. If they still can't reach it, the match gets no short. Over `max_seconds`, the build-ups are shortened evenly down to `min_build_up_seconds`, then the last plays are left out until it fits.
+- Every start and end is on the short's frame grid: the render's frame rate, at most `max_fps`. So the short's length is known to the frame before it is made.
+- The pick is saved once per match, in `shorts` and `short_plays` (see the [DB](../db/README.md#shorts)), with the `[shorts]` settings it was picked with, even when the match gets no short. A rerun makes the same shorts, never a second one for a match, and a change to `settings.toml` applies from the next pick.
+- The log numbers the shorts as the full video numbers its matches: `Short 1:`, `Short 2:`, and so on.
 
 ### What it looks like
 
 - `width` x `height`, 1080x1920 in the example, in H.264 with the `crf` and `preset` of `[shorts]`, and the sound in AAC at `audio_bitrate_kbps`.
 - The plays one after the other, with hard cuts. The game sound fades in and out over `audio_fade_seconds` at each cut. Each play is cut on the exact frame, and its sound is made exactly as long as its picture, so they stay together after every cut.
 - The gameplay, uncropped and sharp, across the middle of the frame, over a blurred copy of itself that fills the rest.
-- The label at the top: `label`, where `{name}` is the POV player's name in the video's first match, as the game shows it. It's in the thumbnail's style, `safe_top_percent` of the height from the top, and keeps `safe_side_percent` of the width clear on each side, shrinking to fit. `label = ""` draws none.
+- The label at the top: `label`, where `{name}` is the POV player's name in the short's match, as the game shows it, or the video's player's if none is marked. It's in the thumbnail's style, `safe_top_percent` of the height from the top, and keeps `safe_side_percent` of the width clear on each side, shrinking to fit. `label = ""` draws none.
 
 ### Files
 
@@ -68,21 +69,21 @@ A job stopped after the move but before the DB leaves a file in `rendered/`. The
 
 ### When it fails
 
-The full video is made either way.
+The video's other shorts, and the full video, are made either way.
 
-- **The short's own fault**: ffmpeg can't make it, it fails its check, one of its matches was rendered again since the pick or left the video, or the settings it was picked with no longer pass today's rules. It's set to `failed`, with `failed_stage = render` and the reason in `error`, and the log shows a `Warning:` line.
-- **A temporary error**: headless Chromium fails on the label, or ffmpeg was stopped by a signal, such as when memory runs out. The try is counted in `attempts`, the error is kept, and the job exits with code 75, so the orchestrator tries again after a wait. The last of `max_attempts` tries fails the short instead, and the full video goes on.
+- **The short's own fault**: ffmpeg can't make it, it fails its check, its match was rendered again since the pick, or the settings it was picked with no longer pass today's rules. It's set to `failed`, with `failed_stage = render` and the reason in `error`, the log shows a `Warning:` line, and the job goes on with the next short.
+- **A temporary error**: headless Chromium fails on the label, or ffmpeg was stopped by a signal, such as when memory runs out. The try is counted in that short's `attempts`, the error is kept, and the job exits with code 75, so the orchestrator tries again after a wait. The next run keeps the shorts already made and goes on from that one. The last of `max_attempts` tries, counted per short, fails the short instead, and the job goes on.
 - **The disk fills up, or a file or DB error**: the job exits with code 78, and the try isn't counted.
 
 A failed short isn't tried again: once the cleaner deletes the renders, it can't be.
 
 ### Shorts only
 
-`--shorts-only` makes only the short of the oldest video that waits for its full edit and whose short isn't picked yet or waits to be rendered. It leaves the full edit to a normal run. With shorts off, it exits with code 78. The orchestrator doesn't pass it yet: its shorts-only run comes with [#26](https://github.com/darckronoz/rocketleague-autohighlights/issues/26).
+`--shorts-only` makes only the shorts of the oldest video that waits for its full edit and has a match whose short isn't picked yet or waits to be rendered: all of that video's shorts that still need it, in one run. It leaves the full edit to a normal run. With shorts off, it exits with code 78. The orchestrator doesn't pass it yet: its shorts-only run comes with [#26](https://github.com/darckronoz/rocketleague-autohighlights/issues/26).
 
 ## Failures
 
-- **The short fails**: see [When it fails](#when-it-fails). The full video goes on.
+- **A short fails**: see [When it fails](#when-it-fails). The other shorts and the full video go on.
 - **A match has no `replay_players`**, or **its boost timeline is missing, is not a UTF-8 CSV file, or is not for its players**, or **ffmpeg or ffprobe cannot read its render or write its part**: that match is set to `failed`, with the reason in its `error` column, and the job exits with code 1. Its video becomes `incomplete`, and the scraper finds it [another match](../scraper/README.md#a-video-that-lost-a-match). The matches that were fine are not rendered again.
 - **ffmpeg can't join the parts**: no match is at fault, so the video is set to `failed`, with the end of ffmpeg's output in its `error` column, and the job exits with code 1.
 - **Anything else**: nothing is written to the DB, so the video waits for the next run. The exit code says what kind of error it was (see [common's exit codes](../common/README.md#exit-codes)):

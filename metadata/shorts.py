@@ -17,7 +17,7 @@ import time
 from pathlib import Path
 
 from autohighlights_common.highlights import HighlightRepository, Short, ShortMedia, ShortState
-from autohighlights_common.jobs import JobExit, check_writable, counted, exit_job, exit_on_error, require_env
+from autohighlights_common.jobs import JobExit, check_writable, exit_job, exit_on_error, require_env
 from autohighlights_common.matches import pov_player_name
 from autohighlights_common.media import MediaError, exit_unless_match_fault, probe_details
 from autohighlights_common.settings import MetadataJobSettings
@@ -56,7 +56,7 @@ def package_next(highlights: HighlightRepository, shorts_dir: Path, settings: Me
             print("No rendered shorts waiting for their package.")
             return
         started = time.monotonic()
-        print(f"Short:     {short.key}, of video {short.video_id}")
+        print(f"Short:     {short.key}")
         if short.metadata is not None:
             print("Text:      saved by an earlier run")
         else:
@@ -81,10 +81,12 @@ def write_package(short: Short, highlights: HighlightRepository, settings: Metad
                   ask_llm: AskShortLlm) -> ShortPackage:
     """The short's document, with its text written. Raises MetadataFailed if it can't have one."""
     sources = highlights.short_sources(short.id)
-    name = pov_player_name(sources.plays[0].players)
-    facts = ShortFacts(short_name(sources.player.name if name is None else name), len(sources.plays),
-                       len({source.play.match_id for source in sources.plays}))
-    print(f"Goals:     {facts.goals} of {facts.name}, from {counted(facts.matches, 'match', 'matches')}")
+    print(f"Match:     {sources.ballchasing_id}")
+    name = pov_player_name(sources.players)
+    if name is None and sources.player is None:
+        raise MetadataFailed("Its match has no POV player and is in no video, so its player's name is unknown.")
+    facts = ShortFacts(short_name(sources.player.name if name is None else name), len(sources.plays))
+    print(f"Goals:     {facts.goals} of {facts.name}")
     text = write_short_text(facts, highlights.short_titles(), settings, ask_llm)
     print(f"Title:     {text.title}")
     if text.warning:

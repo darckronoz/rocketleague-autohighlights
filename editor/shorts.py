@@ -1,23 +1,24 @@
-"""A video's vertical short: which of its player's goals it shows, and where each play starts and ends.
+"""The vertical short of each match of a video: which of its player's goals in that match it shows, and where each play
+starts and ends.
 
-Each play is one goal by the video's player that the renderer credited to them and timed on the video, cut from its
-match's render. The plays follow the video's order of matches, then the order the goals were scored in. A play shows
-`seconds_before` its goal and `seconds_after` it. It never starts before the previous goal of its match plus
-`previous_goal_gap_seconds`, nor before the end of the previous play of its match, and it ends before the next goal of
-its match, so no play shows another goal or repeats a moment. A goal next to one whose time is unknown is left out, as
-its play could show that one.
+Each play is one goal by the video's player that the renderer credited to them and timed on the match's render, cut
+from that render, in the order the goals were scored. A play shows `seconds_before` its goal and `seconds_after` it. It
+never starts before the previous goal plus `previous_goal_gap_seconds`, nor before the end of the previous play, and it
+ends before the next goal, so no play shows another goal or repeats a moment. A goal next to one whose time is unknown
+is left out, as its play could show that one.
 
 The short lasts from `min_seconds` to `max_seconds`. Too short, the build-ups before the goals are lengthened evenly
-within those limits, and if it still can't reach `min_seconds`, the video gets no short. Too long, they are shortened
+within those limits, and if it still can't reach `min_seconds`, the match gets no short. Too long, they are shortened
 evenly down to `min_build_up_seconds`, then the last plays are left out until it fits.
 
 Every start and end is on the short's frame grid, so the short's length is a whole number of frames, known before it
 is made.
 
-The pick is saved once, even when the video gets no short, so a retry never picks another one. The short is then made
-with the settings it was picked with, in folders.shorts: in .partial/<short key>/, checked, moved to
-rendered/<short key>/ on the same disk, and only then recorded as rendered. A file found in rendered/ for a short still
-waiting to be rendered, left by a job stopped between the move and the DB, counts only once checked again.
+The shorts of a video are picked and made in the video's order of matches. Each pick is saved once, even when the match
+gets no short, so a retry never picks another one. The short is then made with the settings it was picked with, in
+folders.shorts: in .partial/<short key>/, checked, moved to rendered/<short key>/ on the same disk, and only then
+recorded as rendered. A file found in rendered/ for a short still waiting to be rendered, left by a job stopped between
+the move and the DB, counts only once checked again.
 """
 
 import math
@@ -46,7 +47,7 @@ from autohighlights_common.highlights import (
     SkipReason,
 )
 from autohighlights_common.jobs import JobExit, counted, exit_job
-from autohighlights_common.matches import pov_player_name
+from autohighlights_common.matches import Match, pov_player_name
 from autohighlights_common.media import MediaError, machine_fault
 from autohighlights_common.settings import EditorJobSettings, ShortsSettings, describe_errors
 from autohighlights_common.videos import Video
@@ -64,17 +65,19 @@ RENDERED_DIR_NAME = "rendered"
 SHORT_FILE_NAME = "short.mp4"
 LABEL_FILE_NAME = "label.png"
 LABEL_PAGE = "short_label"
-# Why a video gets no short, as the log says it.
+# Why a match gets no short, as the log says it.
 SKIP_REASONS = {
-    SkipReason.NO_TRUSTWORTHY_GOALS: "no match of the video has its goals captured",
-    SkipReason.NO_ELIGIBLE_GOALS: "its player scored no goal timed on the video",
+    SkipReason.NO_TRUSTWORTHY_GOALS: "its goals weren't captured",
+    SkipReason.NO_ELIGIBLE_GOALS: "its player scored no goal timed on its render",
     SkipReason.UNDER_MIN_LENGTH: "its player's goals can't fill shorts.min_seconds",
 }
+# Where the log's values start, after labels such as "Short 1:".
+LOG_COLUMN = 10
 
 
 @dataclass(frozen=True)
 class MatchSource:
-    """A match of the video, as its short sees it: how long its render lasts, and what it gives the shorts."""
+    """A match, as its short sees it: how long its render lasts, and what it gives the shorts."""
 
     render_seconds: float
     goals: MatchGoals
@@ -86,7 +89,6 @@ class Candidate:
     latest, the one it starts on by default, and the one it ends on. Every start is before the goal, and the end after
     it."""
 
-    match_id: int
     event_id: int
     goal_seconds: float
     earliest: int
@@ -100,12 +102,11 @@ def short_fps(render_fps: Fraction, settings: ShortsSettings) -> Fraction:
     return min(render_fps, Fraction(settings.max_fps))
 
 
-def pick_plays(sources: Sequence[MatchSource], settings: ShortsSettings, fps: Fraction) -> ShortPick:
-    """The plays of the short of a video whose matches are `sources`, in the video's order, at `fps`, or why it gives
-    no short."""
-    if not any(source.goals.state == CaptureState.COMPLETE for source in sources):
+def pick_plays(source: MatchSource, settings: ShortsSettings, fps: Fraction) -> ShortPick:
+    """The plays of the short of the match `source`, at `fps`, or why it gives no short."""
+    if source.goals.state != CaptureState.COMPLETE:
         return ShortPick(skip_reason=SkipReason.NO_TRUSTWORTHY_GOALS)
-    candidates = [candidate for source in sources for candidate in match_candidates(source, settings, fps)]
+    candidates = match_candidates(source, settings, fps)
     if not candidates:
         return ShortPick(skip_reason=SkipReason.NO_ELIGIBLE_GOALS)
 
@@ -128,18 +129,15 @@ def pick_plays(sources: Sequence[MatchSource], settings: ShortsSettings, fps: Fr
         starts = [start - shift for start, shift in zip(starts, earlier)]
 
     plays = tuple(
-        ShortPlay(candidate.match_id, candidate.event_id, float(start / fps), candidate.goal_seconds,
-                  float(candidate.end / fps))
+        ShortPlay(candidate.event_id, float(start / fps), candidate.goal_seconds, float(candidate.end / fps))
         for candidate, start in zip(candidates, starts)
     )
     return ShortPick(plays, ShortLayout.BLURRED_BACKGROUND)
 
 
 def match_candidates(source: MatchSource, settings: ShortsSettings, fps: Fraction) -> list[Candidate]:
-    """The goals of the match that can make a play, in the order they were scored. Its render lasts
-    `source.render_seconds`, and each goal is timed back from its end."""
-    if source.goals.state != CaptureState.COMPLETE:
-        return []
+    """The goals of the match, whose capture is complete, that can make a play, in the order they were scored. Its
+    render lasts `source.render_seconds`, and each goal is timed back from its end."""
     render_end = Fraction(source.render_seconds)
     last_frame = math.floor(render_end * fps)
     goals = source.goals.goals
@@ -166,7 +164,7 @@ def match_candidates(source: MatchSource, settings: ShortsSettings, fps: Fractio
             continue
         default = max(earliest, math.ceil((at - Fraction(settings.seconds_before)) * fps))
         latest = max(default, min(before_goal, math.floor((at - Fraction(settings.min_build_up_seconds)) * fps)))
-        candidates.append(Candidate(source.goals.match_id, goal.id, float(at), earliest, default, latest, end))
+        candidates.append(Candidate(goal.id, float(at), earliest, default, latest, end))
     return candidates
 
 
@@ -193,71 +191,72 @@ def spread(rooms: Sequence[int], frames: int) -> list[int]:
     return taken
 
 
-def make_short(video: Video, renders: Sequence[Render], highlights: HighlightRepository, shorts_dir: Path,
+def make_shorts(video: Video, renders: Sequence[Render], highlights: HighlightRepository, shorts_dir: Path,
+                settings: EditorJobSettings) -> list[Short]:
+    """Pick the short of each of the video's matches unless it is picked already, then make it if it waits to be
+    rendered, in the video's order, and return them as saved. `renders` are those of the video's matches, in the video's
+    order.
+
+    A short that can't be made, through its own fault, is recorded as failed, and the job goes on with the next one. A
+    temporary error counts a try on that short and exits with TEMPORARY, so the orchestrator tries again after a wait,
+    unless it was the last of shorts.max_attempts tries: then the short is failed, and the job goes on. A fault of the
+    machine, such as a full disk, exits without counting a try. Either way, the shorts finished before stay as they
+    are."""
+    return [make_short(number, render, video, highlights, shorts_dir, settings)
+            for number, render in enumerate(renders, start=1)]
+
+
+def make_short(number: int, render: Render, video: Video, highlights: HighlightRepository, shorts_dir: Path,
                settings: EditorJobSettings) -> Short:
-    """Pick the video's short unless it is picked already, then make it if it waits to be rendered, and return it as
-    saved. `renders` are those of the video's matches, in the video's order, all of one size and frame rate.
-
-    A short that can't be made, through its own fault, is recorded as failed, and the job goes on. A temporary error
-    counts a try and exits with TEMPORARY, so the orchestrator tries again after a wait, unless it was the last of
-    shorts.max_attempts tries: then the short is failed, and the job goes on. A fault of the machine, such as a full
-    disk, exits without counting a try."""
-    short = highlights.short_of(video.id)
+    """Pick the short of the match of `render`, the video's match `number`, unless it is picked already, then make it if
+    it waits to be rendered, and return it as saved."""
+    short = highlights.short_of(render.match.id)
     if short is None:
-        short = pick(video, renders, highlights, settings.shorts)
+        short = pick(number, render, highlights, settings.shorts)
     elif short.state != ShortState.PENDING_RENDER:
-        print(f"Short:    already {short.state}")
+        print(f"{tag(number)}already {short.state}")
     if short.state == ShortState.PENDING_RENDER:
-        render_pending(short, video, renders, highlights, shorts_dir, settings)
-        short = highlights.short_of(video.id)
+        render_pending(number, short, render, video, highlights, shorts_dir, settings)
+        short = highlights.short_of(render.match.id)
     return short
 
 
-def pick(video: Video, renders: Sequence[Render], highlights: HighlightRepository,
-         settings: ShortsSettings) -> Short:
-    """Pick the plays of the video's short, or why it gets none, and save the pick."""
-    goals = highlights.match_goals([match.id for match in video.matches])
-    for match, match_goals in zip(video.matches, goals):
-        if match_goals.state != CaptureState.COMPLETE:
-            why = match_goals.problem or "it was rendered before the renderer captured goals."
-            print(f"Short:    match {match.ballchasing_id} gives no plays: {why}")
-    seconds = {render.match.id: render.info.seconds for render in renders}
-    chosen = pick_plays([MatchSource(seconds[each.match_id], each) for each in goals], settings,
-                        short_fps(renders[0].info.fps, settings))
-    short = highlights.save_pick(video.id, chosen, settings)
+def pick(number: int, render: Render, highlights: HighlightRepository, settings: ShortsSettings) -> Short:
+    """Pick the plays of the short of the match of `render`, or why it gets none, and save the pick."""
+    goals = highlights.match_goals(render.match.id)
+    chosen = pick_plays(MatchSource(render.info.seconds, goals), settings, short_fps(render.info.fps, settings))
+    short = highlights.save_pick(render.match.id, chosen, settings)
     if short.skip_reason:
-        print(f"Short:    none, as {SKIP_REASONS[short.skip_reason]}")
+        why = SKIP_REASONS[short.skip_reason]
+        if short.skip_reason == SkipReason.NO_TRUSTWORTHY_GOALS and goals.state != CaptureState.COMPLETE:
+            why = f"{why}: {goals.problem or 'it was rendered before the renderer captured goals.'}"
+        print(f"{tag(number)}none, as {why}")
     else:
-        matches = len({play.match_id for play in short.plays})
-        print(f"Short:    {counted(len(short.plays), 'play')} of {counted(matches, 'match', 'matches')}")
+        print(f"{tag(number)}{counted(len(short.plays), 'play')}")
     return short
 
 
-def render_pending(short: Short, video: Video, renders: Sequence[Render], highlights: HighlightRepository,
+def render_pending(number: int, short: Short, render: Render, video: Video, highlights: HighlightRepository,
                    shorts_dir: Path, settings: EditorJobSettings) -> None:
-    """Make the short that waits to be rendered, or record why it can't be."""
+    """Make the short, of the match of `render`, that waits to be rendered, or record why it can't be."""
     try:
         picked_with = ShortsSettings.model_validate(short.settings)
     except ValidationError as error:
         problems = "; ".join(describe_errors(error))
-        fail(highlights, short, f"The settings it was picked with no longer apply: {problems}.")
+        fail(number, highlights, short, f"The settings it was picked with no longer apply: {problems}.")
         return
-    paths = {render.match.id: render.video for render in renders}
-    if gone := sorted({play.match_id for play in short.plays} - paths.keys()):
-        fail(highlights, short, f"Matches {gone} left the video before it was rendered.")
-        return
-    if rerendered := highlights.rerendered_matches(short.id):
-        fail(highlights, short, f"Matches {rerendered} were rendered again since its plays were picked.")
+    if highlights.rendered_again(short.id):
+        fail(number, highlights, short, "Its match was rendered again since its plays were picked.")
         return
 
-    fps = short_fps(renders[0].info.fps, picked_with)
-    cuts = [play_cut(play, paths[play.match_id], fps) for play in short.plays]
+    fps = short_fps(render.info.fps, picked_with)
+    cuts = [play_cut(play, render.video, fps) for play in short.plays]
     frames = sum(cut.frames for cut in cuts)
     rendered = shorts_dir / RENDERED_DIR_NAME / short.key
     video_path = f"{RENDERED_DIR_NAME}/{short.key}/{SHORT_FILE_NAME}"
-    if media := recovered(rendered / SHORT_FILE_NAME, frames, fps, picked_with):
+    if media := recovered(number, rendered / SHORT_FILE_NAME, frames, fps, picked_with):
         highlights.mark_short_rendered(short.id, video_path, media)
-        print(f"Short:    {rendered / SHORT_FILE_NAME}, made before the job stopped, checked and kept")
+        print(f"{tag(number)}{rendered / SHORT_FILE_NAME}, made before the job stopped, checked and kept")
         return
 
     work = shorts_dir / PARTIAL_DIR_NAME / short.key
@@ -266,7 +265,7 @@ def render_pending(short: Short, video: Video, renders: Sequence[Render], highli
     work.mkdir(parents=True)
     started = time.monotonic()
     try:
-        label = draw_label(video, work, settings, picked_with)
+        label = draw_label(pov_name(render.match, video), work, settings, picked_with)
         render_short(cuts, label, work / SHORT_FILE_NAME, fps, picked_with)
         media = check_short(work / SHORT_FILE_NAME, frames, fps, picked_with)
         if label:
@@ -274,25 +273,25 @@ def render_pending(short: Short, video: Video, renders: Sequence[Render], highli
         rendered.parent.mkdir(parents=True, exist_ok=True)
         work.replace(rendered)
     except BrowserError as error:
-        retry_later(highlights, short, f"Headless Chromium could not draw its label: {error}", picked_with)
+        retry_later(number, highlights, short, f"Headless Chromium could not draw its label: {error}", picked_with)
         return
     except MediaError as error:
         fault = machine_fault(error)
         if fault == JobExit.TEMPORARY:
-            retry_later(highlights, short, str(error), picked_with)
+            retry_later(number, highlights, short, str(error), picked_with)
         elif fault is not None:
             exit_job(fault, str(error))
         else:
-            fail(highlights, short, f"Making it failed: {error}")
+            fail(number, highlights, short, f"Making it failed: {error}")
         return
     except ShortCheckFailed as error:
-        fail(highlights, short, str(error))
+        fail(number, highlights, short, str(error))
         return
     finally:
         shutil.rmtree(work, ignore_errors=True)
     highlights.mark_short_rendered(short.id, video_path, media)
-    print(f"Short:    saved {rendered / SHORT_FILE_NAME} ({media.size_bytes:,} bytes, {media.duration_seconds:.1f} s) "
-          f"in {time.monotonic() - started:.0f} s")
+    print(f"{tag(number)}saved {rendered / SHORT_FILE_NAME} ({media.size_bytes:,} bytes, "
+          f"{media.duration_seconds:.1f} s) in {time.monotonic() - started:.0f} s")
 
 
 def play_cut(play: ShortPlay, render: Path, fps: Fraction) -> PlayCut:
@@ -301,20 +300,20 @@ def play_cut(play: ShortPlay, render: Path, fps: Fraction) -> PlayCut:
     return PlayCut(render, start, round(play.end_seconds * fps) - start)
 
 
-def recovered(path: Path, frames: int, fps: Fraction, settings: ShortsSettings) -> ShortMedia | None:
+def recovered(number: int, path: Path, frames: int, fps: Fraction, settings: ShortsSettings) -> ShortMedia | None:
     """The short a stopped job left at `path`, once checked, or None if there is none or it isn't as made."""
     if not path.is_file():
         return None
     try:
         return check_short(path, frames, fps, settings)
     except (ShortCheckFailed, MediaError) as error:
-        print(f"Short:    {path}, left by a stopped job, is made again, as it isn't as made: {error}")
+        print(f"{tag(number)}{path}, left by a stopped job, is made again, as it isn't as made: {error}")
         return None
 
 
-def draw_label(video: Video, folder: Path, settings: EditorJobSettings, picked_with: ShortsSettings) -> Path | None:
-    """Draw the short's label in `folder`, or return None if its text is empty."""
-    text = picked_with.label.replace("{name}", pov_name(video))
+def draw_label(name: str, folder: Path, settings: EditorJobSettings, picked_with: ShortsSettings) -> Path | None:
+    """Draw the short's label, with the player's `name`, in `folder`, or return None if its text is empty."""
+    text = picked_with.label.replace("{name}", name)
     if not text.strip():
         return None
     query = [("text", text), ("top", str(picked_with.safe_top_percent)), ("side", str(picked_with.safe_side_percent))]
@@ -323,24 +322,30 @@ def draw_label(video: Video, folder: Path, settings: EditorJobSettings, picked_w
                                      folder / LABEL_FILE_NAME)
 
 
-def pov_name(video: Video) -> str:
-    """The player's name as the game shows it in the video's first match, as the titles use it, with runs of spaces
-    squeezed."""
-    name = pov_player_name(video.matches[0].players)
+def pov_name(match: Match, video: Video) -> str:
+    """The player's name as the game shows it in `match`, else the name of the player the video is about, with runs of
+    spaces squeezed."""
+    name = pov_player_name(match.players)
     return " ".join((video.player.name if name is None else name).split())
 
 
-def fail(highlights: HighlightRepository, short: Short, error: str) -> None:
+def tag(number: int) -> str:
+    """The log's label for the short of the video's match `number`."""
+    return f"Short {number}:".ljust(LOG_COLUMN)
+
+
+def fail(number: int, highlights: HighlightRepository, short: Short, error: str) -> None:
     highlights.mark_render_failed(short.id, error)
-    print(f"Warning:  the short failed: {error} The full video goes on.")
+    print(f"Warning:  short {number} failed: {error} The other shorts and the full video go on.")
 
 
-def retry_later(highlights: HighlightRepository, short: Short, error: str, picked_with: ShortsSettings) -> None:
+def retry_later(number: int, highlights: HighlightRepository, short: Short, error: str,
+                picked_with: ShortsSettings) -> None:
     """Count the try, which hit a temporary error, and exit so the orchestrator tries again after a wait, or, if it was
     the last try, record that the short failed."""
     tries = short.attempts + 1
     if tries >= picked_with.max_attempts:
-        fail(highlights, short, f"Gave up after {counted(tries, 'try', 'tries')}. The last one: {error}")
+        fail(number, highlights, short, f"Gave up after {counted(tries, 'try', 'tries')}. The last one: {error}")
         return
     highlights.record_render_retry(short.id, error)
-    exit_job(JobExit.TEMPORARY, f"The short's try {tries} of {picked_with.max_attempts} failed: {error}")
+    exit_job(JobExit.TEMPORARY, f"Try {tries} of {picked_with.max_attempts} at short {number} failed: {error}")

@@ -25,7 +25,7 @@ EVENT_COLUMNS = ("replay_events.id, replay_events.event_type, replay_events.even
                  "replay_events.scorer, replay_events.by_recorded_player, replay_events.time_status, "
                  "replay_events.seconds_to_end, replay_events.time_reason")
 # The columns `_to_short` reads.
-SHORT_COLUMNS = ("id, video_id, short_key, state, settings, layout, skip_reason, attempts, failed_stage, error, "
+SHORT_COLUMNS = ("id, match_id, short_key, state, settings, layout, skip_reason, attempts, failed_stage, error, "
                  "video_path, width, height, fps, duration_seconds, size_bytes, metadata")
 
 
@@ -72,16 +72,16 @@ class ShortState(StrEnum):
     # Its package is ready to upload by hand.
     READY = "ready"
     FAILED = "failed"
-    # The video gives no short: see SkipReason.
+    # The match gives no short: see SkipReason.
     SKIPPED = "skipped"
 
 
 class SkipReason(StrEnum):
-    # The video's player has no goal with a trustworthy time.
+    # The video's player has no goal with a trustworthy time in the match.
     NO_ELIGIBLE_GOALS = "no_eligible_goals"
     # Their goals don't fill min_seconds, even with longer build-ups.
     UNDER_MIN_LENGTH = "under_min_length"
-    # No match of the video has a complete goal capture.
+    # The match's goal capture isn't complete.
     NO_TRUSTWORTHY_GOALS = "no_trustworthy_goals"
 
 
@@ -166,10 +166,9 @@ class MatchGoals:
 
 @dataclass(frozen=True)
 class ShortPlay:
-    """A play of a short: one goal, cut from its match's render. The seconds are counted from the start of the
-    render."""
+    """A play of a short: one goal of the short's match, cut from that match's render. The seconds are counted from the
+    start of the render."""
 
-    match_id: int
     event_id: int
     start_seconds: float
     goal_seconds: float
@@ -178,7 +177,7 @@ class ShortPlay:
 
 @dataclass(frozen=True)
 class ShortPick:
-    """What was picked for a video's short: its plays, in the order they play, and their layout, or why it gives no
+    """What was picked for a match's short: its plays, in the order they play, and their layout, or why it gives no
     short."""
 
     plays: tuple[ShortPlay, ...] = ()
@@ -205,13 +204,13 @@ class ShortMedia:
 
 @dataclass(frozen=True)
 class Short:
-    """A video's short. `key` names its folders. `settings` are the [shorts] settings it was picked with, as JSON:
+    """A match's short. `key` names its folders. `settings` are the [shorts] settings it was picked with, as JSON:
     settings.toml may have changed since. Once rendered, `video_path` is its file, relative to folders.shorts, and
     `media` what was measured on it. `metadata` is its text for each platform, once written, as the metadata job's
     document."""
 
     id: int
-    video_id: int
+    match_id: int
     key: str
     state: ShortState
     settings: dict[str, Any]
@@ -228,22 +227,23 @@ class Short:
 
 @dataclass(frozen=True)
 class SourcePlay:
-    """A play of a short and where it comes from: its match's ballchasing ID and players, as the game showed them, and
-    its goal's number in the match and replay frame."""
+    """A play of a short and where it comes from: its goal's number in the match and replay frame."""
 
     play: ShortPlay
-    ballchasing_id: UUID
     goal_order: int
     replay_frame: int
-    players: tuple[MatchPlayer, ...]
 
 
 @dataclass(frozen=True)
 class ShortSources:
-    """Where a short's plays come from, in the order they play, and the player its video is about."""
+    """Where a short comes from: its match's ballchasing ID and players, as the game showed them, its plays in the order
+    they play, and the video the match is in now with the player it is about, or None for both if it is in none."""
 
-    player: Player
+    ballchasing_id: UUID
+    players: tuple[MatchPlayer, ...]
     plays: tuple[SourcePlay, ...]
+    video_id: int | None
+    player: Player | None
 
 
 def save_capture(connection: psycopg.Connection, match_id: int, capture: GoalCapture) -> str | None:
@@ -284,51 +284,44 @@ def save_capture(connection: psycopg.Connection, match_id: int, capture: GoalCap
 class HighlightRepository(Database):
     """The goals of the rendered matches, and the shorts made of them."""
 
-    def match_goals(self, match_ids: Sequence[int]) -> list[MatchGoals]:
-        """What each match gives the shorts, in the order of `match_ids`. Raises LookupError if one doesn't exist."""
+    def match_goals(self, match_id: int) -> MatchGoals:
+        """What the match gives the shorts. Raises LookupError if it doesn't exist."""
         rows = self._connection.execute(
             f"""
-            SELECT matches.id, matches.status, matches.render_token, matches.goal_capture_problem, {EVENT_COLUMNS}
+            SELECT matches.status, matches.render_token, matches.goal_capture_problem, {EVENT_COLUMNS}
             FROM matches
             LEFT JOIN replay_events ON replay_events.match_id = matches.id
                                    AND replay_events.render_token = matches.render_token
-            WHERE matches.id = ANY(%s)
-            ORDER BY matches.id, replay_events.event_type, replay_events.event_order
+            WHERE matches.id = %s
+            ORDER BY replay_events.event_type, replay_events.event_order
             """,
-            (list(match_ids),),
+            (match_id,),
         ).fetchall()
-        captures: dict[int, tuple] = {}
-        goals: dict[int, list[ReplayEvent]] = {}
-        for match_id, status, token, problem, event_id, *event in rows:
-            captures[match_id] = (status, token, problem)
-            if event_id is not None:
-                goals.setdefault(match_id, []).append(_to_event(event_id, *event))
-        if missing := [match_id for match_id in match_ids if match_id not in captures]:
-            raise LookupError(f"Matches {missing} do not exist.")
-        return [_to_match_goals(match_id, *captures[match_id], goals.get(match_id, ())) for match_id in match_ids]
+        if not rows:
+            raise LookupError(f"Match {match_id} does not exist.")
+        status, token, problem = rows[0][:3]
+        goals = [_to_event(event_id, *event) for _, _, _, event_id, *event in rows if event_id is not None]
+        return _to_match_goals(match_id, status, token, problem, goals)
 
-    def save_pick(self, video_id: int, pick: ShortPick, settings: "ShortsSettings") -> Short:
-        """Save what was picked for the video's short, picked with `settings`, unless the video has a short already: a
-        pick is saved once, so a retry never chooses another one. Returns the video's short as saved.
+    def save_pick(self, match_id: int, pick: ShortPick, settings: "ShortsSettings") -> Short:
+        """Save what was picked for the match's short, picked with `settings`, unless the match has a short already: a
+        pick is saved once, so a retry never chooses another one. Returns the match's short as saved.
 
-        Raises LookupError if the video doesn't exist, or a play's match isn't one of the video's."""
+        Raises LookupError if the match doesn't exist or is in no video."""
         with self._connection.transaction():
-            if self._connection.execute("SELECT 1 FROM videos WHERE id = %s", (video_id,)).fetchone() is None:
-                raise LookupError(f"Video {video_id} does not exist.")
-            ours = {match_id for (match_id,) in self._connection.execute(
-                "SELECT id FROM matches WHERE video_id = %s", (video_id,)).fetchall()}
-            if others := sorted({play.match_id for play in pick.plays} - ours):
-                raise LookupError(f"Matches {others} are not in video {video_id}.")
+            row = self._connection.execute("SELECT video_id FROM matches WHERE id = %s", (match_id,)).fetchone()
+            if row is None or row[0] is None:
+                raise LookupError(f"Match {match_id} does not exist or is in no video.")
             state = ShortState.SKIPPED if pick.skip_reason else ShortState.PENDING_RENDER
             row = self._connection.execute(
                 """
-                INSERT INTO shorts (video_id, short_key, layout, settings, state, skip_reason)
+                INSERT INTO shorts (match_id, short_key, layout, settings, state, skip_reason)
                 VALUES (%s, %s, %s, %s, %s, %s)
-                ON CONFLICT (video_id) DO NOTHING
+                ON CONFLICT (match_id) DO NOTHING
                 RETURNING id
                 """,
-                (video_id, short_key(video_id), pick.layout, Jsonb(settings.model_dump(mode="json")), state.value,
-                 pick.skip_reason),
+                (match_id, short_key(row[0], match_id), pick.layout, Jsonb(settings.model_dump(mode="json")),
+                 state.value, pick.skip_reason),
             ).fetchone()
             if row and pick.plays:
                 with self._connection.cursor() as cursor:
@@ -338,15 +331,15 @@ class HighlightRepository(Database):
                                                  end_seconds)
                         VALUES (%s, %s, %s, %s, %s, %s, %s)
                         """,
-                        [(row[0], order, play.match_id, play.event_id, play.start_seconds, play.goal_seconds,
+                        [(row[0], order, match_id, play.event_id, play.start_seconds, play.goal_seconds,
                           play.end_seconds) for order, play in enumerate(pick.plays, start=1)],
                     )
-        return self.short_of(video_id)
+        return self.short_of(match_id)
 
-    def short_of(self, video_id: int) -> Short | None:
-        """The video's short, or None if nothing was picked for it yet."""
-        row = self._connection.execute(f"SELECT {SHORT_COLUMNS} FROM shorts WHERE video_id = %s",
-                                       (video_id,)).fetchone()
+    def short_of(self, match_id: int) -> Short | None:
+        """The match's short, or None if nothing was picked for it yet."""
+        row = self._connection.execute(f"SELECT {SHORT_COLUMNS} FROM shorts WHERE match_id = %s",
+                                       (match_id,)).fetchone()
         return self._to_short(row) if row else None
 
     @contextmanager
@@ -366,32 +359,39 @@ class HighlightRepository(Database):
             yield self._to_short(row) if row else None
 
     def short_sources(self, short_id: int) -> ShortSources:
-        """Where the short's plays come from, whatever became of its video and matches since. Raises LookupError if
-        the short doesn't exist."""
+        """Where the short comes from, whatever became of its match's video since. Raises LookupError if the short
+        doesn't exist."""
         row = self._connection.execute(
-            "SELECT videos.player FROM shorts JOIN videos ON videos.id = shorts.video_id WHERE shorts.id = %s",
+            """
+            SELECT matches.ballchasing_id, matches.replay_players, videos.id, videos.player
+            FROM shorts
+            JOIN matches ON matches.id = shorts.match_id
+            LEFT JOIN videos ON videos.id = matches.video_id
+            WHERE shorts.id = %s
+            """,
             (short_id,),
         ).fetchone()
         if row is None:
             raise LookupError(f"Short {short_id} does not exist.")
+        ballchasing_id, players, video_id, player = row
         plays = self._connection.execute(
             """
-            SELECT short_plays.match_id, short_plays.event_id, short_plays.start_seconds, short_plays.goal_seconds,
-                   short_plays.end_seconds, matches.ballchasing_id, replay_events.event_order, replay_events.frame,
-                   matches.replay_players
+            SELECT short_plays.event_id, short_plays.start_seconds, short_plays.goal_seconds, short_plays.end_seconds,
+                   replay_events.event_order, replay_events.frame
             FROM short_plays
-            JOIN matches ON matches.id = short_plays.match_id
             JOIN replay_events ON replay_events.id = short_plays.event_id
             WHERE short_plays.short_id = %s
             ORDER BY short_plays.play_order
             """,
             (short_id,),
         ).fetchall()
-        return ShortSources(Player.from_dict(row[0]), tuple(
-            SourcePlay(ShortPlay(*play), ballchasing_id, goal_order, frame,
-                       tuple(MatchPlayer.from_dict(entry) for entry in players or ()))
-            for *play, ballchasing_id, goal_order, frame, players in plays
-        ))
+        return ShortSources(
+            ballchasing_id,
+            tuple(MatchPlayer.from_dict(entry) for entry in players or ()),
+            tuple(SourcePlay(ShortPlay(*play), goal_order, frame) for *play, goal_order, frame in plays),
+            video_id,
+            Player.from_dict(player) if player else None,
+        )
 
     def short_titles(self) -> set[str]:
         """The YouTube titles given to the shorts so far, which the shorts' titles don't repeat while they can."""
@@ -400,21 +400,21 @@ class HighlightRepository(Database):
         ).fetchall()
         return {title for (title,) in rows}
 
-    def rerendered_matches(self, short_id: int) -> list[int]:
-        """The matches of the short's plays that were rendered again since the plays were picked: the times of their
-        plays are those of an earlier recording."""
-        rows = self._connection.execute(
+    def rendered_again(self, short_id: int) -> bool:
+        """Whether the short's match was rendered again since its plays were picked: their times are then those of an
+        earlier recording."""
+        return self._connection.execute(
             """
-            SELECT DISTINCT short_plays.match_id
-            FROM short_plays
-            JOIN replay_events ON replay_events.id = short_plays.event_id
-            JOIN matches ON matches.id = short_plays.match_id
-            WHERE short_plays.short_id = %s AND matches.render_token IS DISTINCT FROM replay_events.render_token
-            ORDER BY short_plays.match_id
+            SELECT EXISTS (
+                SELECT 1
+                FROM short_plays
+                JOIN replay_events ON replay_events.id = short_plays.event_id
+                JOIN matches ON matches.id = short_plays.match_id
+                WHERE short_plays.short_id = %s AND matches.render_token IS DISTINCT FROM replay_events.render_token
+            )
             """,
             (short_id,),
-        ).fetchall()
-        return [match_id for (match_id,) in rows]
+        ).fetchone()[0]
 
     def mark_short_rendered(self, short_id: int, video_path: str, media: ShortMedia) -> None:
         """Record the short's file, made and checked, at `video_path` relative to folders.shorts, and count the try
@@ -474,11 +474,11 @@ class HighlightRepository(Database):
             raise LookupError(f"Short {short_id} does not exist or {otherwise}.")
 
     def _to_short(self, row: tuple) -> Short:
-        (short_id, video_id, key, state, settings, layout, skip_reason, attempts, failed_stage, error, video_path,
+        (short_id, match_id, key, state, settings, layout, skip_reason, attempts, failed_stage, error, video_path,
          *media, metadata) = row
         plays = self._connection.execute(
             """
-            SELECT match_id, event_id, start_seconds, goal_seconds, end_seconds
+            SELECT event_id, start_seconds, goal_seconds, end_seconds
             FROM short_plays
             WHERE short_id = %s
             ORDER BY play_order
@@ -487,7 +487,7 @@ class HighlightRepository(Database):
         ).fetchall()
         return Short(
             id=short_id,
-            video_id=video_id,
+            match_id=match_id,
             key=key,
             state=ShortState(state),
             settings=settings,
@@ -503,10 +503,11 @@ class HighlightRepository(Database):
         )
 
 
-def short_key(video_id: int) -> str:
-    """A new key for the video's short, which names its folders: the video's ID, so you can tell which it is, and a
-    random part, so it differs from the folders of a DB recreated since, whose video IDs started over."""
-    return f"v{video_id}-{secrets.token_hex(4)}"
+def short_key(video_id: int, match_id: int) -> str:
+    """A new key for the short of a match of a video, which names its folders: the video's and the match's IDs, so you
+    can tell which it is, and a random part, so it differs from the folders of a DB recreated since, whose IDs started
+    over."""
+    return f"v{video_id}-m{match_id}-{secrets.token_hex(4)}"
 
 
 def _to_event(event_id: int, event_type: str, order: int, frame: int, scorer_name: str, scorer_team: str,

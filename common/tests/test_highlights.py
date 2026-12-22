@@ -17,7 +17,7 @@ from autohighlights_common.highlights import (
 )
 
 GOAL = ReplayEvent(1, 300, "tom", "blue", ScorerMatch.NOT_FOUND, None, False, FrameTimeStatus.OK, -40.0)
-PLAY = ShortPlay(1, 1, 10.0, 22.0, 25.0)
+PLAY = ShortPlay(1, 10.0, 22.0, 25.0)
 
 
 def test_a_goal_capture_with_a_problem_has_no_goals():
@@ -37,11 +37,11 @@ def test_a_pick_has_plays_and_a_layout_or_only_the_reason_it_gives_no_short(pick
         ShortPick(**pick)
 
 
-def test_a_short_s_key_names_its_video_and_differs_each_time():
-    keys = {short_key(42) for _ in range(20)}
+def test_a_short_s_key_names_its_video_and_match_and_differs_each_time():
+    keys = {short_key(42, 7) for _ in range(20)}
 
     assert len(keys) == 20
-    assert all(re.fullmatch(r"v42-[0-9a-f]{8}", key) for key in keys)
+    assert all(re.fullmatch(r"v42-m7-[0-9a-f]{8}", key) for key in keys)
 
 
 def test_the_repositories_need_no_pydantic_which_the_cleaner_and_the_downloader_lack():

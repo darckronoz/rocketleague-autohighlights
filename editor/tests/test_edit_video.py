@@ -161,7 +161,7 @@ def job(tmp_path, monkeypatch) -> list:
     monkeypatch.setattr(edit_video, "MatchRepository", MatchRepository)
     monkeypatch.setattr(edit_video, "HighlightRepository", HighlightRepository)
     monkeypatch.setattr(edit_video, "find_renders", lambda video, renders_dir: [])
-    monkeypatch.setattr(edit_video, "make_short", lambda *args: done.append("short"))
+    monkeypatch.setattr(edit_video, "make_shorts", lambda *args: done.append("shorts"))
     monkeypatch.setattr(edit_video, "make_video", make_video)
     for name in ("RENDERS_DIR", "EDITS_DIR", "SHORTS_DIR"):
         (tmp_path / name).mkdir()
@@ -176,10 +176,10 @@ def run_editor(monkeypatch, shorts: bool, *args: str) -> None:
     edit_video.main()
 
 
-def test_with_shorts_on_the_short_is_made_before_the_full_video(job, monkeypatch):
+def test_with_shorts_on_the_shorts_are_made_before_the_full_video(job, monkeypatch):
     run_editor(monkeypatch, True)
 
-    assert job == ["MatchRepository", VideoQueue.EDIT, "HighlightRepository", "short", "video"]
+    assert job == ["MatchRepository", VideoQueue.EDIT, "HighlightRepository", "shorts", "video"]
 
 
 def test_with_shorts_off_the_editor_never_touches_shorts(job, monkeypatch):
@@ -190,10 +190,10 @@ def test_with_shorts_off_the_editor_never_touches_shorts(job, monkeypatch):
     assert job == ["MatchRepository", VideoQueue.EDIT, "video"]
 
 
-def test_shorts_only_makes_the_short_of_a_video_waiting_for_it_and_nothing_else(job, monkeypatch, capsys):
+def test_shorts_only_makes_the_shorts_of_a_video_waiting_for_them_and_nothing_else(job, monkeypatch, capsys):
     run_editor(monkeypatch, True, "--shorts-only")
 
-    assert job == ["MatchRepository", VideoQueue.SHORT, "HighlightRepository", "short"]
+    assert job == ["MatchRepository", VideoQueue.SHORT, "HighlightRepository", "shorts"]
     assert "Saved:" not in capsys.readouterr().out
 
 

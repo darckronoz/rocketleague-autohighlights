@@ -272,13 +272,14 @@ def usable_title(titles: Sequence[str], facts: Sequence[Fact] | None, values: Ma
     problems = []
     copied = {phrase.casefold() for phrase in phrases.phrases}
     for title in (" ".join(title.split()) for title in titles):
-        tier, problem = title_problem(title, facts, settings.words)
+        checked = mode_as_placeholder(title, values["mode"])
+        tier, problem = title_problem(checked, facts, settings.words)
         filled = fill(title, **values)
         if problem is None:
-            problem = problem_in(PLACEHOLDER.sub(" ", title), (), (), banned_words)
+            problem = problem_in(PLACEHOLDER.sub(" ", checked), (), (), banned_words)
         if problem is None and len(filled) > MAX_TITLE_LENGTH:
             problem = f"it is longer than {MAX_TITLE_LENGTH} characters with the names"
-        if problem is None and title.casefold() in copied:
+        if problem is None and checked.casefold() in copied:
             problem = "it copies an example"
         if problem is None:
             usable.append((tier, filled))
@@ -336,6 +337,7 @@ def usable_text(text: str, values: Mapping[str, str], numbers: Collection[str], 
     """`text`, which is `what`, with `values` filled in. With `words`, a sentence with a number says it is of one match.
     Raises Unusable if it can't be used."""
     filled = fill(text.strip(), **values)
+    text = mode_as_placeholder(text, values["mode"])
     problem = problem_in(text, values, numbers, banned_words)
     if problem is None and not filled:
         problem = "it is empty"
@@ -350,6 +352,11 @@ def usable_text(text: str, values: Mapping[str, str], numbers: Collection[str], 
     if problem is not None:
         raise Unusable(f"the {what} can't be used: {problem}")
     return filled
+
+
+def mode_as_placeholder(text: str, mode: str) -> str:
+    """`text` with the kind of match written out, as `mode` says it, as {mode}: it is checked as {mode} is."""
+    return re.sub(re.escape(mode), "{mode}", text, flags=re.IGNORECASE)
 
 
 def problem_in(text: str, placeholders: Collection[str], numbers: Collection[str],

@@ -106,6 +106,8 @@ It writes 5 titles and a learning text each time. A title can't be used if it:
 - has one of `banned_words` in `[metadata.llm]`: words that tell who won, insults, moves no video's data can show, and words such as `nuevo` or `reciente`, as a match may be old. Or one of the kind's `banned_words`, such as `ranked` or `SSL` for a private lobby
 - copies an example
 
+The kind of match written out, as `mode` says it, counts as `{mode}`: the LLM often writes `ranked 2v2` itself.
+
 Of the titles that can be used, those one word or less from a title the player already had, changed, added or left out, are left out. If that leaves none, the job asks again. Of the rest, it takes those of the most preferred facts, then those that fit 70 characters with the ending, and picks one at random.
 
 The learning text follows the same rules, except that it can have the name any number of times or not at all, and `{mode}`. Its only numbers are those of the stats it was told, each in a sentence that says it is of one match. With the list of matches, the description is up to 5,000 bytes.

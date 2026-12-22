@@ -40,6 +40,7 @@ from writer import (
     NothingUsable,
     Unusable,
     ask_until_usable,
+    mode_as_placeholder,
     problem_in,
     usable_text,
 )
@@ -150,12 +151,13 @@ def usable_titles(titles: Sequence[str], values: Mapping[str, str], numbers: Col
     usable, problems = [], []
     copied = {phrase.casefold() for phrase in phrases}
     for title in (" ".join(title.split()) for title in titles):
-        problem = problem_in(title, values, numbers, banned_words)
+        checked = mode_as_placeholder(title, values["mode"])
+        problem = problem_in(checked, values, numbers, banned_words)
         if problem is None and title.count(NAME) != 1:
             problem = f"it doesn't have {NAME} exactly once"
         if problem is None and len(fill(title, **values)) > MAX_TITLE_LENGTH:
             problem = f"it is longer than {MAX_TITLE_LENGTH} characters with the player's name"
-        if problem is None and title.casefold() in copied:
+        if problem is None and checked.casefold() in copied:
             problem = "it copies an example"
         if problem is None:
             usable.append(fill(title, **{key: value for key, value in values.items() if key != "name"}))

@@ -275,6 +275,24 @@ def test_a_private_video_s_title_never_says_what_is_false_of_a_private_lobby(tit
         f"it has banned words: {banned}")
 
 
+def test_the_kind_of_match_written_out_counts_as_mode():
+    draft = Draft(titles=["{name}: {matches} partidas completas de Ranked 2v2"] * TITLES,
+                  learning="Aprende a rotar en ranked 2v2 como {name}. ¡Síguenos!")
+
+    text = FakeLlm(draft).write(chance=FACT_STYLE)
+
+    assert text.title == f"Dark: 2 partidas completas de Ranked 2v2{ENDING}"
+    assert text.description.startswith("Aprende a rotar en ranked 2v2 como Dark. ¡Síguenos!\n\nPartidas:")
+
+
+def test_a_kind_written_out_that_copies_an_example_still_copies_it(capsys):
+    llm = FakeLlm(drafts("{name}: {matches} partidas de ranked 2v2 desde su POV"), FACTS)
+
+    llm.write(chance=FACT_STYLE)
+
+    assert "it copies an example" in capsys.readouterr().out
+
+
 def test_a_ranked_video_s_title_may_say_ssl():
     assert FakeLlm(drafts("{name} intentando jugadas arriesgadas en SSL")).write().title == (
         f"Dark intentando jugadas arriesgadas en SSL{ENDING}")

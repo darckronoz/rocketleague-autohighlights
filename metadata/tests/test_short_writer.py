@@ -196,6 +196,15 @@ def test_a_private_short_never_says_what_is_false_of_a_private_lobby(draft, caps
     assert "it has banned words" in capsys.readouterr().out
 
 
+def test_a_short_s_kind_of_match_written_out_counts_as_mode():
+    draft = ShortDraft(titles=["{name} rompe el lobby privado 3v3"] * TITLES, caption="Define como {name} en lobby privado 3v3.")
+
+    text = FakeLlm(draft).write(PRIVATE)
+
+    assert text.title == "SirRex rompe el lobby privado 3v3"
+    assert text.youtube_description.startswith("Define como SirRex en lobby privado 3v3.")
+
+
 def test_a_ranked_short_may_say_ssl():
     draft = ShortDraft(titles=["Así se juega en SSL, por {name}"] * TITLES, caption=CAPTION)
 

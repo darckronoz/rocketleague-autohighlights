@@ -104,7 +104,7 @@ It writes 5 titles and a learning text each time. A title can't be used if it:
 - is a fact title that says none of the video's facts as `[metadata.words]` says them: a rival without a rival word, or with a teammate word, a stat not said to be of one match, or overtime when there was none. Or it has more than 2 words before the name
 - is longer than 100 characters with the names
 - has one of `banned_words` in `[metadata.llm]`: words that tell who won, insults, moves no video's data can show, and words such as `nuevo` or `reciente`, as a match may be old. Or one of the kind's `banned_words`, such as `ranked` or `SSL` for a private lobby
-- copies an example
+- copies an example, but for one word at most
 
 The kind of match written out, as `mode` says it, counts as `{mode}`: the LLM often writes `ranked 2v2` itself.
 
@@ -145,7 +145,7 @@ The LLM writes 5 titles and a caption in `channel.language`. The titles are hook
   - **YouTube**: the title, and a description of the caption and `youtube_hashtags` of the match's kind.
   - **Instagram** and **TikTok**: one caption of the title, the caption and `instagram_hashtags` or `tiktok_hashtags` of the match's kind.
 
-The titles have `{name}` exactly once, and no other brace but `{mode}`, `<`, `>`, link, score or banned word, of the LLM or of the match's kind, and copy no example. The goals are the only number they may give. The caption is checked as the learning text is. `banned_words` also holds the claims no short can back up, such as `doble toque`, `remontada` or `récord`. On top of that:
+The titles have `{name}` exactly once, and no other brace but `{mode}`, `<`, `>`, link, score or banned word, of the LLM or of the match's kind, and copy no example, but for one word at most. The goals are the only number they may give. The caption is checked as the learning text is. `banned_words` also holds the claims no short can back up, such as `doble toque`, `remontada` or `récord`. On top of that:
 
 - No `#`: hashtags come only from the settings, at most 4 per platform.
 - Each platform's text fits: the title 100 characters, the YouTube description 5,000 bytes, and the Instagram and TikTok captions 2,000 characters, counted as TikTok does, with an emoji as 2.

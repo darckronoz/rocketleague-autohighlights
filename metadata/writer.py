@@ -11,7 +11,7 @@ then the video's matches (see match_list.py). Nothing says what is false of the 
 import random
 import re
 import time
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Annotated
 
@@ -40,7 +40,7 @@ from errors import MetadataFailed
 from facts import Fact, video_facts
 from llm import LlmError
 from match_list import match_list
-from phrases import new_titles, with_ending
+from phrases import new_titles, too_similar, with_ending
 
 # How many titles the LLM writes at once, to choose from those that can be used.
 TITLES = 5
@@ -270,7 +270,6 @@ def usable_title(titles: Sequence[str], facts: Sequence[Fact] | None, values: Ma
     with each, if there is none."""
     usable: list[tuple[int, str]] = []
     problems = []
-    copied = {phrase.casefold() for phrase in phrases.phrases}
     for title in (" ".join(title.split()) for title in titles):
         checked = mode_as_placeholder(title, values["mode"])
         tier, problem = title_problem(checked, facts, settings.words)
@@ -279,8 +278,8 @@ def usable_title(titles: Sequence[str], facts: Sequence[Fact] | None, values: Ma
             problem = problem_in(PLACEHOLDER.sub(" ", checked), (), (), banned_words)
         if problem is None and len(filled) > MAX_TITLE_LENGTH:
             problem = f"it is longer than {MAX_TITLE_LENGTH} characters with the names"
-        if problem is None and checked.casefold() in copied:
-            problem = "it copies an example"
+        if problem is None and copies(checked, phrases.phrases):
+            problem = "it copies an example, but for one word at most"
         if problem is None:
             usable.append((tier, filled))
         else:
@@ -343,8 +342,8 @@ def usable_text(text: str, values: Mapping[str, str], numbers: Collection[str], 
         problem = "it is empty"
     if problem is None and len(filled.encode()) > MAX_DESCRIPTION_BYTES:
         problem = f"it is longer than YouTube's {MAX_DESCRIPTION_BYTES} bytes"
-    if problem is None and text.split() == example.split():
-        problem = "it copies the example"
+    if problem is None and copies(text, [example]):
+        problem = "it copies the example, but for one word at most"
     if problem is None and words is not None and (unsaid := [
             sentence.strip() for sentence in SENTENCE.findall(PLACEHOLDER.sub(" ", text))
             if NUMBER.search(sentence) and not words_in(sentence, words.one_match)]):
@@ -352,6 +351,11 @@ def usable_text(text: str, values: Mapping[str, str], numbers: Collection[str], 
     if problem is not None:
         raise Unusable(f"the {what} can't be used: {problem}")
     return filled
+
+
+def copies(text: str, examples: Iterable[str]) -> bool:
+    """Whether `text` is one of `examples` but for one word at most, as `too_similar` tells."""
+    return any(too_similar(text, example) for example in examples)
 
 
 def mode_as_placeholder(text: str, mode: str) -> str:

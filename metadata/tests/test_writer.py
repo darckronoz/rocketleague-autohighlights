@@ -252,7 +252,9 @@ def test_a_hook_may_have_the_name_anywhere():
     ("{name} en www.example.com", "it has a link"),
     ("¡{name} GANA otra vez!", "it has banned words: gana"),
     ("El nuevo nivel de {name}", "it has banned words: nuevo"),
-    ("{name} sin miedo a nada", "it copies an example"),
+    ("{name} sin miedo a nada", "it copies an example, but for one word at most"),
+    ("¡{name}, sin miedo a nada!", "it copies an example, but for one word at most"),
+    ("{name} sin ningún miedo a nada", "it copies an example, but for one word at most"),
     ("{name} " + "x" * (MAX_TITLE_LENGTH - 3), "it is longer than 100 characters with the names"),
 ])
 def test_refuses_a_hook_that_says_what_it_mustn_t(title, problem, capsys):
@@ -290,7 +292,7 @@ def test_a_kind_written_out_that_copies_an_example_still_copies_it(capsys):
 
     llm.write(chance=FACT_STYLE)
 
-    assert "it copies an example" in capsys.readouterr().out
+    assert "it copies an example, but for one word at most" in capsys.readouterr().out
 
 
 def test_a_ranked_video_s_title_may_say_ssl():
@@ -413,7 +415,10 @@ def test_the_learning_text_may_say_a_stat_it_was_told_of_one_match():
     ("Aprende de {rival}.", "it has a brace that is not part of {name}, {mode}"),
     ("Una victoria más de {name}.", "it has banned words: victoria"),
     ("Un 4-1 de {name} en una partida.", "it has a score: '4-1'"),
-    (METADATA.learning, "it copies the example"),
+    (METADATA.learning, "it copies the example, but for one word at most"),
+    (METADATA.learning.replace("\n\n", " ").replace(" 🔔", ""), "it copies the example, but for one word at most"),
+    (METADATA.learning.replace("{mode}", "ranked 2v2").replace("mira", "observa"),
+     "it copies the example, but for one word at most"),
 ])
 def test_refuses_a_learning_text(text, problem):
     with pytest.raises(Unusable, match="the learning text can't be used") as raised:

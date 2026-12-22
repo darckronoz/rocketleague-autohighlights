@@ -150,6 +150,10 @@ class PlayerStats(JsonbEntry):
     demos_inflicted: int = 0
     demos_taken: int = 0
 
+    @property
+    def account(self) -> Account:
+        return self.platform, self.platform_id
+
 
 @dataclass(frozen=True)
 class MatchStats:
@@ -167,7 +171,7 @@ class MatchStats:
 
     def of(self, player: Player) -> PlayerStats | None:
         """The stats of `player`, found by platform ID, or None if they are not in the replay."""
-        return next((stats for stats in self.players if (stats.platform, stats.platform_id) == player.account), None)
+        return next((stats for stats in self.players if stats.account == player.account), None)
 
 
 @dataclass(frozen=True)

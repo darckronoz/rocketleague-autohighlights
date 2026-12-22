@@ -556,6 +556,24 @@ def words_before_name(title: str) -> int:
     return len(title.split("{name}", 1)[0].split())
 
 
+def check_title(title: str, fact: str) -> str:
+    """`title`, if it can be a title of `fact`, one of TITLE_PLACEHOLDERS: with only the placeholders it may have, those
+    it must, {name} once and near the start unless it is a hook, no number of its own, no < or >, and room for any name.
+    Raises ValueError otherwise."""
+    allowed, required = TITLE_PLACEHOLDERS[fact]
+    check_placeholders(title, allowed, required)
+    if title.count("{name}") > 1:
+        raise ValueError(f"{{name}} appears more than once in {title!r}")
+    without_angle_brackets(title)
+    if DIGIT.search(PLACEHOLDER.sub("", title)):
+        raise ValueError(f"{title!r} has a number: a title's numbers come only from its placeholders")
+    if fact != "hooks" and words_before_name(title) > MAX_WORDS_BEFORE_NAME:
+        raise ValueError(f"{title!r} has more than {MAX_WORDS_BEFORE_NAME} words before {{name}}")
+    if len(PLACEHOLDER.sub("X", title)) > MAX_TITLE_LENGTH:
+        raise ValueError(f"{title!r} is longer than YouTube's {MAX_TITLE_LENGTH} characters with any name")
+    return title
+
+
 class TitlePhrases(Section):
     """The settings' titles of one tone: hooks, which need no fact, and for each fact a title can say, titles that say
     it. Each has {name} exactly once and no number: its numbers come from its placeholders."""
@@ -572,19 +590,7 @@ class TitlePhrases(Section):
     @field_validator(*TITLE_PLACEHOLDERS)
     @classmethod
     def phrases_are_titles(cls, phrases: list[str], info: ValidationInfo) -> list[str]:
-        allowed, required = TITLE_PLACEHOLDERS[info.field_name]
-        for phrase in phrases:
-            check_placeholders(phrase, allowed, required)
-            if phrase.count("{name}") > 1:
-                raise ValueError(f"{{name}} appears more than once in {phrase!r}")
-            without_angle_brackets(phrase)
-            if DIGIT.search(PLACEHOLDER.sub("", phrase)):
-                raise ValueError(f"{phrase!r} has a number: a title's numbers come only from its placeholders")
-            if info.field_name != "hooks" and words_before_name(phrase) > MAX_WORDS_BEFORE_NAME:
-                raise ValueError(f"{phrase!r} has more than {MAX_WORDS_BEFORE_NAME} words before {{name}}")
-            if len(PLACEHOLDER.sub("X", phrase)) > MAX_TITLE_LENGTH:
-                raise ValueError(f"{phrase!r} is longer than YouTube's {MAX_TITLE_LENGTH} characters with any name")
-        return phrases
+        return [check_title(phrase, info.field_name) for phrase in phrases]
 
     @property
     def phrases(self) -> list[str]:
@@ -610,8 +616,10 @@ class FactWords(Section):
 
     def problem(self, fact: str, text: str) -> str | None:
         """What is wrong with how `text` says `fact`, one of TITLE_PLACEHOLDERS, or None if nothing. Its placeholders
-        don't count: {rival} doesn't say that someone is a rival."""
+        don't count: {rival} doesn't say that someone is a rival. Only a title of overtime says it."""
         text = PLACEHOLDER.sub(" ", text)
+        if fact != "overtime" and (said := words_in(text, self.overtime)):
+            return f"it says the match went to overtime ({', '.join(said)}), which only an overtime title can"
         if fact in ("rival", "teammate"):
             other = "teammate" if fact == "rival" else "rival"
             if not words_in(text, getattr(self, fact)):

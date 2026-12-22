@@ -262,6 +262,10 @@ def test_no_list_of_titles_is_empty(field):
                                                          "of words.one_match"),
     ("overtime", "{name} hasta el final", "it doesn't say that the match went to overtime, with a word of "
                                           "words.overtime"),
+    ("hooks", "{name} hasta la prórroga", "it says the match went to overtime (prórroga), which only an overtime "
+                                          "title can"),
+    ("format", "{name}: {matches} partidas de {mode} con prórroga",
+     "it says the match went to overtime (prórroga), which only an overtime title can"),
 ])
 def test_a_fact_title_says_its_fact_the_way_it_is(field, phrase, problem):
     [error] = problems(MetadataSettings, titles(**{field: [phrase]}))

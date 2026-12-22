@@ -36,6 +36,7 @@ from autohighlights_common.highlights import (
     SourcePlay,
 )
 from autohighlights_common.matches import (
+    Match,
     MatchFile,
     MatchFolder,
     MatchPlayer,
@@ -54,6 +55,7 @@ from autohighlights_common.videos import VideoQueue, VideoStatus
 DSN = os.getenv("REPOSITORY_TEST_DSN")
 MIGRATIONS = Path(__file__).resolve().parents[2] / "db" / "migrations"
 SHORTS_MIGRATION = MIGRATIONS / "20261221180000_add_shorts.sql"
+ONE_SHORT_PER_MATCH_MIGRATION = MIGRATIONS / "20261222180000_one_short_per_match.sql"
 NOW = datetime(2026, 12, 16, 12, tzinfo=timezone.utc)
 SEASON, PLAYLIST = 24, "ranked-doubles"
 TOM = ProPlayer("tom", "steam", "1", "blue", on_winning_team=True)
@@ -430,7 +432,7 @@ def test_a_complete_capture_saves_every_goal_with_its_credit_and_its_time(matche
 
     assert render(matches, match_id, goals=capture(*goals)) is None
 
-    [match_goals] = highlights.match_goals([match_id])
+    match_goals = highlights.match_goals(match_id)
     assert (match_goals.match_id, match_goals.state, match_goals.problem) == (match_id, CaptureState.COMPLETE, None)
     assert saved(match_goals.goals) == list(goals)
 
@@ -440,8 +442,8 @@ def test_a_match_without_goals_is_a_complete_capture(matches, highlights):
 
     assert render(matches, match_id) is None
 
-    assert highlights.match_goals([match_id])[0].state == CaptureState.COMPLETE
-    assert highlights.match_goals([match_id])[0].goals == ()
+    assert highlights.match_goals(match_id).state == CaptureState.COMPLETE
+    assert highlights.match_goals(match_id).goals == ()
 
 
 def test_a_capture_problem_is_saved_without_goals(matches, highlights):
@@ -450,7 +452,7 @@ def test_a_capture_problem_is_saved_without_goals(matches, highlights):
 
     assert render(matches, match_id, goals=capture(problem=problem)) == problem
 
-    assert highlights.match_goals([match_id]) == [MatchGoals(match_id, CaptureState.PROBLEM, problem=problem)]
+    assert highlights.match_goals(match_id) == MatchGoals(match_id, CaptureState.PROBLEM, problem=problem)
     assert event_rows(matches, match_id) == []
 
 
@@ -459,13 +461,13 @@ def test_matches_not_rendered_or_rendered_before_goals_were_captured_give_no_goa
     render(matches, old, goals=capture(goal(1)))
     matches._connection.execute("UPDATE matches SET render_token = NULL, events_version = NULL WHERE id = %s", (old,))
 
-    assert [(each.match_id, each.state) for each in highlights.match_goals([waiting, old])] == [
-        (waiting, CaptureState.UNAVAILABLE), (old, CaptureState.UNAVAILABLE)]
+    assert [highlights.match_goals(match_id) for match_id in (waiting, old)] == [
+        MatchGoals(waiting, CaptureState.UNAVAILABLE), MatchGoals(old, CaptureState.UNAVAILABLE)]
 
 
 def test_match_goals_refuses_a_match_that_does_not_exist(highlights):
-    with pytest.raises(LookupError, match=r"Matches \[404\] do not exist"):
-        highlights.match_goals([404])
+    with pytest.raises(LookupError, match="Match 404 does not exist"):
+        highlights.match_goals(404)
 
 
 def test_saving_the_same_capture_twice_adds_nothing(matches, highlights):
@@ -476,7 +478,7 @@ def test_saving_the_same_capture_twice_adds_nothing(matches, highlights):
     matches.mark_rendered(match_id, [MatchPlayer("tom", "blue", pov=True)], goals)
 
     assert event_rows(matches, match_id) == [(goals.token, 1), (goals.token, 2)]
-    assert len(highlights.match_goals([match_id])[0].goals) == 2
+    assert len(highlights.match_goals(match_id).goals) == 2
 
 
 def test_goals_the_db_refuses_leave_the_match_rendered_with_the_reason(matches, highlights):
@@ -487,7 +489,7 @@ def test_goals_the_db_refuses_leave_the_match_rendered_with_the_reason(matches, 
     assert problem.startswith("Saving the goals failed: new row for relation \"replay_events\" violates check "
                               "constraint \"replay_events_seconds_to_end_check\"")
     assert matches.match_progress(match_id).status == MatchStatus.RENDERED
-    assert highlights.match_goals([match_id])[0].state == CaptureState.PROBLEM
+    assert highlights.match_goals(match_id).state == CaptureState.PROBLEM
     assert event_rows(matches, match_id) == []
 
 
@@ -499,74 +501,115 @@ def test_the_goals_stay_once_the_cleaner_deleted_the_match_s_files(matches, high
     matches.forget_match_files(match_id)
     matches.forget_video_files(video_id)
 
-    assert len(highlights.match_goals([match_id])[0].goals) == 1
+    assert len(highlights.match_goals(match_id).goals) == 1
 
 
-def short_pick(matches: MatchRepository, highlights: HighlightRepository, *match_ids: int) -> ShortPick:
-    """A pick of the first goal of each match, rendered with one goal of tom's each."""
-    for match_id in match_ids:
-        render(matches, match_id, goals=capture(goal(1)))
-    plays = []
-    for match_goals in highlights.match_goals(match_ids):
-        event = match_goals.goals[0]
-        plays.append(ShortPlay(match_goals.match_id, event.id, 10.0, 22.0, 25.0))
-    return ShortPick(tuple(plays), ShortLayout.BLURRED_BACKGROUND)
+def short_pick(matches: MatchRepository, highlights: HighlightRepository, match_id: int) -> ShortPick:
+    """A pick of the first goal of the match, rendered with one goal of tom's."""
+    render(matches, match_id, goals=capture(goal(1)))
+    event = highlights.match_goals(match_id).goals[0]
+    return ShortPick((ShortPlay(event.id, 10.0, 22.0, 25.0),), ShortLayout.BLURRED_BACKGROUND)
 
 
-def test_a_pick_is_saved_once_so_a_retry_never_chooses_another_one(matches, highlights):
+def video_of(matches: MatchRepository, match_id: int) -> int | None:
+    return matches._connection.execute("SELECT video_id FROM matches WHERE id = %s", (match_id,)).fetchone()[0]
+
+
+def match_of(matches: MatchRepository, video_id: int, match_id: int) -> Match:
+    [match] = [each for each in matches._matches_of(video_id) if each.id == match_id]
+    return match
+
+
+def test_a_pick_is_saved_once_per_match_so_a_retry_never_chooses_another_one(matches, highlights):
     video_id, ids = video(matches)
-    pick = short_pick(matches, highlights, *reversed(ids))
+    pick = short_pick(matches, highlights, ids[1])
 
-    short = highlights.save_pick(video_id, pick, SHORTS)
-    again = highlights.save_pick(video_id, ShortPick(skip_reason=SkipReason.NO_ELIGIBLE_GOALS),
+    short = highlights.save_pick(ids[1], pick, SHORTS)
+    again = highlights.save_pick(ids[1], ShortPick(skip_reason=SkipReason.NO_ELIGIBLE_GOALS),
                                  SHORTS.model_copy(update={"enabled": True}))
 
-    assert again == short == highlights.short_of(video_id)
-    assert re.fullmatch(rf"v{video_id}-[0-9a-f]{{8}}", short.key)
+    assert again == short == highlights.short_of(ids[1])
+    assert short.match_id == ids[1]
+    assert re.fullmatch(rf"v{video_id}-m{ids[1]}-[0-9a-f]{{8}}", short.key)
     assert (short.state, short.layout, short.skip_reason, short.attempts) == (
         ShortState.PENDING_RENDER, ShortLayout.BLURRED_BACKGROUND, None, 0)
     assert short.plays == pick.plays
     assert short.settings == SHORTS.model_dump(mode="json")
+    assert highlights.short_of(ids[0]) is None
 
 
-def test_the_short_is_saved_on_its_own_connection_while_the_editor_holds_its_video(matches, highlights):
+def test_each_match_of_a_video_gets_a_short_of_its_own(matches, highlights):
+    _, ids = video(matches, count=3)
+
+    shorts = [highlights.save_pick(match_id, short_pick(matches, highlights, match_id), SHORTS) for match_id in ids]
+
+    assert [short.match_id for short in shorts] == ids
+    assert len({short.key for short in shorts}) == 3
+    assert [highlights.short_of(match_id) for match_id in ids] == shorts
+
+
+def test_the_shorts_are_saved_on_their_own_connection_while_the_editor_holds_their_video(matches, highlights):
     video_id, ids = video(matches)
-    pick = short_pick(matches, highlights, *ids)
-    # Fails instead of waiting forever if the claim's lock blocks the short's foreign key to its video.
+    picks = [short_pick(matches, highlights, match_id) for match_id in ids]
+    # Fails instead of waiting forever if the claim's lock blocks a short's foreign key to its match.
     highlights._connection.execute("SET lock_timeout = '2s'")
 
     with matches.claim_next_video(VideoQueue.EDIT) as claimed:
-        short = highlights.save_pick(claimed.id, pick, SHORTS)
+        assert claimed.id == video_id
+        shorts = [highlights.save_pick(match_id, pick, SHORTS) for match_id, pick in zip(ids, picks)]
 
-    assert short.state == ShortState.PENDING_RENDER
+    assert [short.state for short in shorts] == [ShortState.PENDING_RENDER] * 2
 
 
-def test_a_video_without_a_short_keeps_the_reason(matches, highlights):
-    video_id, _ = video(matches)
+def test_a_match_without_a_short_keeps_the_reason(matches, highlights):
+    _, ids = video(matches)
 
-    short = highlights.save_pick(video_id, ShortPick(skip_reason=SkipReason.UNDER_MIN_LENGTH), SHORTS)
+    short = highlights.save_pick(ids[0], ShortPick(skip_reason=SkipReason.UNDER_MIN_LENGTH), SHORTS)
 
     assert (short.state, short.layout, short.skip_reason, short.plays) == (
         ShortState.SKIPPED, None, SkipReason.UNDER_MIN_LENGTH, ())
-    assert highlights.short_of(video_id + 1) is None
+    assert highlights.short_of(ids[1]) is None
 
 
-def test_a_pick_only_takes_the_video_s_own_matches(matches, highlights):
-    video_id, _ = video(matches)
-    other_video, other_ids = video(matches)
-    pick = short_pick(matches, highlights, other_ids[0])
+def test_a_pick_needs_a_match_in_a_video(matches, highlights):
+    video_id, ids = video(matches)
+    matches.mark_match_failed(match_of(matches, video_id, ids[0]), "gone")
+    pick = ShortPick(skip_reason=SkipReason.NO_ELIGIBLE_GOALS)
 
-    with pytest.raises(LookupError, match=rf"Matches \[{other_ids[0]}\] are not in video {video_id}"):
-        highlights.save_pick(video_id, pick, SHORTS)
-    with pytest.raises(LookupError, match=r"Video 404 does not exist"):
-        highlights.save_pick(404, pick, SHORTS)
+    for match_id in (ids[0], 404):
+        with pytest.raises(LookupError, match=rf"Match {match_id} does not exist or is in no video"):
+            highlights.save_pick(match_id, pick, SHORTS)
 
-    assert highlights.short_of(video_id) is None
+    assert highlights.short_of(ids[0]) is None
+
+
+def test_a_pick_of_another_match_s_goal_is_refused_and_saves_nothing(matches, highlights):
+    _, ids = video(matches)
+    render(matches, ids[0], goals=capture(goal(1)))
+
+    with pytest.raises(psycopg.errors.ForeignKeyViolation):
+        highlights.save_pick(ids[0], short_pick(matches, highlights, ids[1]), SHORTS)
+
+    assert highlights.short_of(ids[0]) is None
+
+
+def test_a_video_whose_matches_have_shorts_can_be_let_go_and_each_match_keeps_its_short(matches, highlights):
+    video_id, ids = video(matches)
+    shorts = [highlights.save_pick(match_id, short_pick(matches, highlights, match_id), SHORTS) for match_id in ids]
+    matches.mark_match_failed(match_of(matches, video_id, ids[0]), "gone")
+
+    matches.release_video(video_id)
+
+    with pytest.raises(LookupError):
+        matches.video_progress(video_id)
+    assert [highlights.short_of(match_id) for match_id in ids] == shorts
+    matches.create_video(TOM, [ids[1], *save(matches, replay())])
+    assert highlights.save_pick(ids[1], ShortPick(skip_reason=SkipReason.NO_ELIGIBLE_GOALS), SHORTS) == shorts[1]
 
 
 def test_a_re_render_is_a_new_generation_that_leaves_a_finished_short_alone(matches, highlights):
-    video_id, ids = video(matches)
-    short = highlights.save_pick(video_id, short_pick(matches, highlights, *ids), SHORTS)
+    _, ids = video(matches)
+    short = highlights.save_pick(ids[0], short_pick(matches, highlights, ids[0]), SHORTS)
     matches._connection.execute(
         """
         UPDATE shorts SET state = 'ready', video_path = %s, package_path = %s, width = 1080, height = 1920, fps = 60,
@@ -581,34 +624,35 @@ def test_a_re_render_is_a_new_generation_that_leaves_a_finished_short_alone(matc
     matches.mark_rendered(ids[0], [MatchPlayer("tom", "blue", pov=True)], again)
 
     assert event_rows(matches, ids[0]) == [(old_token, 1), (again.token, 1), (again.token, 2)]
-    assert saved(highlights.match_goals([ids[0]])[0].goals) == list(again.events)
-    assert highlights.short_of(video_id) == replace(
+    assert saved(highlights.match_goals(ids[0]).goals) == list(again.events)
+    assert highlights.short_of(ids[0]) == replace(
         short, state=ShortState.READY, video_path=f"ready/{short.key}/short.mp4",
         media=ShortMedia(1080, 1920, 60.0, 30.5, 1000), metadata={})
 
 
 def test_a_match_rendered_again_since_its_plays_were_picked_is_told_apart(matches, highlights):
-    video_id, ids = video(matches)
-    short = highlights.save_pick(video_id, short_pick(matches, highlights, *ids), SHORTS)
-    assert highlights.rerendered_matches(short.id) == []
+    _, ids = video(matches)
+    first, second = [highlights.save_pick(match_id, short_pick(matches, highlights, match_id), SHORTS)
+                     for match_id in ids]
+    assert (highlights.rendered_again(first.id), highlights.rendered_again(second.id)) == (False, False)
 
     matches.mark_rendered(ids[1], [MatchPlayer("tom", "blue", pov=True)], capture(goal(1)))
 
-    assert highlights.rerendered_matches(short.id) == [ids[1]]
+    assert (highlights.rendered_again(first.id), highlights.rendered_again(second.id)) == (False, True)
 
 
 def test_a_claimed_short_is_skipped_by_another_job_and_rolled_back_if_the_job_fails(matches, highlights, database):
-    first, second = video(matches)[0], video(matches)[0]
-    for video_id in (first, second):
-        highlights.save_pick(video_id, ShortPick(skip_reason=SkipReason.NO_TRUSTWORTHY_GOALS), SHORTS)
+    _, (first, second) = video(matches)
+    for match_id in (first, second):
+        highlights.save_pick(match_id, ShortPick(skip_reason=SkipReason.NO_TRUSTWORTHY_GOALS), SHORTS)
     highlights._connection.execute("UPDATE shorts SET state = 'pending_render', layout = 'blurred_background', "
                                    "skip_reason = NULL")
 
     with pytest.raises(RuntimeError), highlights.claim_next_short(ShortState.PENDING_RENDER) as short:
-        assert short.video_id == first
+        assert short.match_id == first
         highlights._connection.execute("UPDATE shorts SET attempts = 1 WHERE id = %s", (short.id,))
         with HighlightRepository(**database) as other, other.claim_next_short(ShortState.PENDING_RENDER) as next_one:
-            assert next_one.video_id == second
+            assert next_one.match_id == second
         raise RuntimeError
 
     assert highlights.short_of(first).attempts == 0
@@ -620,15 +664,15 @@ MEDIA = ShortMedia(1080, 1920, 60.0, 42.5, 12_345_678)
 
 
 def test_a_rendered_short_keeps_its_file_and_counts_the_try_that_made_it(matches, highlights):
-    video_id, ids = video(matches)
-    short = highlights.save_pick(video_id, short_pick(matches, highlights, *ids), SHORTS)
+    _, ids = video(matches)
+    short = highlights.save_pick(ids[0], short_pick(matches, highlights, ids[0]), SHORTS)
     highlights.record_render_retry(short.id, "ffmpeg exited with code -9.")
-    assert (highlights.short_of(video_id).attempts, highlights.short_of(video_id).error) == (
+    assert (highlights.short_of(ids[0]).attempts, highlights.short_of(ids[0]).error) == (
         1, "ffmpeg exited with code -9.")
 
     highlights.mark_short_rendered(short.id, f"rendered/{short.key}/short.mp4", MEDIA)
 
-    rendered = highlights.short_of(video_id)
+    rendered = highlights.short_of(ids[0])
     assert (rendered.state, rendered.attempts, rendered.error) == (ShortState.RENDERED, 2, None)
     assert matches._connection.execute(
         "SELECT video_path, width, height, fps, duration_seconds, size_bytes FROM shorts WHERE id = %s", (short.id,),
@@ -636,21 +680,21 @@ def test_a_rendered_short_keeps_its_file_and_counts_the_try_that_made_it(matches
 
 
 def test_a_short_that_cannot_be_rendered_keeps_why(matches, highlights):
-    video_id, ids = video(matches)
-    short = highlights.save_pick(video_id, short_pick(matches, highlights, ids[0]), SHORTS)
+    _, ids = video(matches)
+    short = highlights.save_pick(ids[0], short_pick(matches, highlights, ids[0]), SHORTS)
 
     highlights.mark_render_failed(short.id, "The short lasts 61.0 s.")
 
-    failed = highlights.short_of(video_id)
+    failed = highlights.short_of(ids[0])
     assert (failed.state, failed.failed_stage, failed.error, failed.attempts) == (
         ShortState.FAILED, ShortStage.RENDER, "The short lasts 61.0 s.", 1)
 
 
 def test_only_a_short_that_waits_to_be_rendered_changes_its_render(matches, highlights):
-    video_id, ids = video(matches)
-    short = highlights.save_pick(video_id, short_pick(matches, highlights, ids[0]), SHORTS)
+    _, ids = video(matches)
+    short = highlights.save_pick(ids[0], short_pick(matches, highlights, ids[0]), SHORTS)
     highlights.mark_short_rendered(short.id, f"rendered/{short.key}/short.mp4", MEDIA)
-    skipped = highlights.save_pick(video(matches)[0], ShortPick(skip_reason=SkipReason.NO_ELIGIBLE_GOALS), SHORTS)
+    skipped = highlights.save_pick(ids[1], ShortPick(skip_reason=SkipReason.NO_ELIGIBLE_GOALS), SHORTS)
 
     for short_id in (short.id, skipped.id, 404):
         for change in (lambda: highlights.mark_short_rendered(short_id, "rendered/x/short.mp4", MEDIA),
@@ -659,49 +703,49 @@ def test_only_a_short_that_waits_to_be_rendered_changes_its_render(matches, high
             with pytest.raises(LookupError, match=rf"Short {short_id} does not exist or does not wait to be rendered"):
                 change()
 
-    assert highlights.short_of(video_id).state == ShortState.RENDERED
+    assert highlights.short_of(ids[0]).state == ShortState.RENDERED
 
 
 def rendered_short(matches: MatchRepository, highlights: HighlightRepository) -> Short:
-    """A short of a new video, made of the first goal of each of its matches, rendered."""
-    video_id, ids = video(matches)
-    short = highlights.save_pick(video_id, short_pick(matches, highlights, *ids), SHORTS)
+    """The short of the first match of a new video, made of its first goal, rendered."""
+    _, ids = video(matches)
+    short = highlights.save_pick(ids[0], short_pick(matches, highlights, ids[0]), SHORTS)
     highlights.mark_short_rendered(short.id, f"rendered/{short.key}/short.mp4", MEDIA)
-    return highlights.short_of(video_id)
+    return highlights.short_of(ids[0])
 
 
-TEXT = {"version": 1, "youtube": {"title": "Nadie vio venir este gol de tom", "description": "Así juega tom"}}
+TEXT = {"version": 2, "youtube": {"title": "Nadie vio venir este gol de tom", "description": "Así juega tom"}}
 
 
 def test_a_rendered_short_keeps_its_file_and_saves_its_text_once(matches, highlights):
     short = rendered_short(matches, highlights)
     assert (short.video_path, short.media, short.metadata) == (f"rendered/{short.key}/short.mp4", MEDIA, None)
 
-    highlights.save_short_metadata(short.id, TEXT, 1)
+    highlights.save_short_metadata(short.id, TEXT, 2)
 
-    assert highlights.short_of(short.video_id).metadata == TEXT
+    assert highlights.short_of(short.match_id).metadata == TEXT
     assert matches._connection.execute("SELECT metadata_version FROM shorts WHERE id = %s",
-                                       (short.id,)).fetchone() == (1,)
+                                       (short.id,)).fetchone() == (2,)
     with pytest.raises(LookupError, match=rf"Short {short.id} does not exist or does not wait for its text"):
-        highlights.save_short_metadata(short.id, {"version": 1}, 1)
-    assert highlights.short_of(short.video_id).metadata == TEXT
+        highlights.save_short_metadata(short.id, {"version": 2}, 2)
+    assert highlights.short_of(short.match_id).metadata == TEXT
 
 
 def test_a_short_is_ready_once_rendered_with_its_text_and_only_once(matches, highlights):
     short = rendered_short(matches, highlights)
     with pytest.raises(LookupError, match=rf"Short {short.id} does not exist or does not wait for its package"):
         highlights.mark_short_ready(short.id, f"ready/{short.key}", f"ready/{short.key}/short.mp4")
-    highlights.save_short_metadata(short.id, TEXT, 1)
+    highlights.save_short_metadata(short.id, TEXT, 2)
 
     highlights.mark_short_ready(short.id, f"ready/{short.key}", f"ready/{short.key}/short.mp4")
 
-    ready = highlights.short_of(short.video_id)
+    ready = highlights.short_of(short.match_id)
     assert (ready.state, ready.video_path, ready.media, ready.metadata, ready.attempts) == (
         ShortState.READY, f"ready/{short.key}/short.mp4", MEDIA, TEXT, 1)
     assert matches._connection.execute("SELECT package_path FROM shorts WHERE id = %s",
                                        (short.id,)).fetchone() == (f"ready/{short.key}",)
     for change in (lambda: highlights.mark_short_ready(short.id, "ready/x", "ready/x/short.mp4"),
-                   lambda: highlights.save_short_metadata(short.id, TEXT, 1),
+                   lambda: highlights.save_short_metadata(short.id, TEXT, 2),
                    lambda: highlights.mark_metadata_failed(short.id, "No.")):
         with pytest.raises(LookupError, match=rf"Short {short.id} does not exist or"):
             change()
@@ -709,12 +753,12 @@ def test_a_short_is_ready_once_rendered_with_its_text_and_only_once(matches, hig
 
 def test_a_short_that_cannot_get_its_package_keeps_why_and_its_render_tries(matches, highlights):
     short = rendered_short(matches, highlights)
-    other_video, other_ids = video(matches)
-    pending = highlights.save_pick(other_video, short_pick(matches, highlights, *other_ids), SHORTS)
+    _, other_ids = video(matches)
+    pending = highlights.save_pick(other_ids[0], short_pick(matches, highlights, other_ids[0]), SHORTS)
 
     highlights.mark_metadata_failed(short.id, "Its file changed since it was rendered.")
 
-    failed = highlights.short_of(short.video_id)
+    failed = highlights.short_of(short.match_id)
     assert (failed.state, failed.failed_stage, failed.error, failed.attempts) == (
         ShortState.FAILED, ShortStage.METADATA, "Its file changed since it was rendered.", 1)
     with pytest.raises(LookupError, match=rf"Short {pending.id} does not exist or is not rendered"):
@@ -723,7 +767,7 @@ def test_a_short_that_cannot_get_its_package_keeps_why_and_its_render_tries(matc
 
 def test_a_rendered_short_is_claimed_whatever_became_of_its_video(matches, highlights):
     short = rendered_short(matches, highlights)
-    matches.mark_video_failed(short.video_id, "YouTube refused it.")
+    matches.mark_video_failed(video_of(matches, short.match_id), "YouTube refused it.")
 
     with highlights.claim_next_short(ShortState.RENDERED) as claimed:
         assert claimed == short
@@ -743,19 +787,20 @@ def test_a_claim_by_id_takes_only_that_short_and_skips_it_while_another_job_hold
         assert not_ready is None
 
 
-def test_a_short_s_sources_say_where_each_play_comes_from_even_once_its_match_left_the_video(matches, highlights):
+def test_a_short_s_sources_say_where_it_comes_from_and_its_match_s_video_while_it_has_one(matches, highlights):
     short = rendered_short(matches, highlights)
-    match_ids = [play.match_id for play in short.plays]
-    ballchasing_ids = [matches._connection.execute("SELECT ballchasing_id FROM matches WHERE id = %s",
-                                                   (match_id,)).fetchone()[0] for match_id in match_ids]
-    [match] = [each for each in matches._matches_of(short.video_id) if each.id == match_ids[1]]
-    matches.mark_match_failed(match, "Its boost timeline is broken.")
+    video_id = video_of(matches, short.match_id)
+    ballchasing_id = matches._connection.execute("SELECT ballchasing_id FROM matches WHERE id = %s",
+                                                 (short.match_id,)).fetchone()[0]
+    players = (MatchPlayer("tom", "blue", pov=True),)
+    plays = tuple(SourcePlay(play, 1, 300) for play in short.plays)
 
-    assert highlights.short_sources(short.id) == ShortSources(
-        Player(TOM.name, TOM.platform, TOM.platform_id),
-        tuple(SourcePlay(play, ballchasing_id, 1, 300, (MatchPlayer("tom", "blue", pov=True),))
-              for play, ballchasing_id in zip(short.plays, ballchasing_ids)),
-    )
+    assert highlights.short_sources(short.id) == ShortSources(ballchasing_id, players, plays, video_id,
+                                                              Player(TOM.name, TOM.platform, TOM.platform_id))
+
+    matches.mark_match_failed(match_of(matches, video_id, short.match_id), "Its boost timeline is broken.")
+
+    assert highlights.short_sources(short.id) == ShortSources(ballchasing_id, players, plays, None, None)
     with pytest.raises(LookupError, match="Short 404 does not exist"):
         highlights.short_sources(404)
 
@@ -763,31 +808,34 @@ def test_a_short_s_sources_say_where_each_play_comes_from_even_once_its_match_le
 def test_the_short_titles_are_only_those_of_the_shorts_text(matches, highlights):
     short = rendered_short(matches, highlights)
     rendered_short(matches, highlights)
-    matches.set_metadata(short.video_id, "El título del video", "Su descripción")
+    matches.set_metadata(video_of(matches, short.match_id), "El título del video", "Su descripción")
     assert highlights.short_titles() == set()
 
-    highlights.save_short_metadata(short.id, TEXT, 1)
+    highlights.save_short_metadata(short.id, TEXT, 2)
 
     assert highlights.short_titles() == {"Nadie vio venir este gol de tom"}
 
 
-def test_the_shorts_only_editor_takes_a_video_waiting_for_its_edit_until_its_short_is_done(matches, highlights):
+def test_the_shorts_only_editor_takes_a_video_waiting_for_its_edit_until_each_match_s_short_is_done(matches,
+                                                                                                    highlights):
     video_id, ids = video(matches)
     render(matches, ids[0])
     assert matches.next_video(VideoQueue.SHORT) is None
 
-    pick = short_pick(matches, highlights, *ids)
+    picks = [short_pick(matches, highlights, match_id) for match_id in ids]
     assert matches.next_video(VideoQueue.SHORT) == video_id
-    short = highlights.save_pick(video_id, pick, SHORTS)
+    first = highlights.save_pick(ids[0], picks[0], SHORTS)
+    highlights.mark_short_rendered(first.id, f"rendered/{first.key}/short.mp4", MEDIA)
     assert matches.count_videos(VideoQueue.SHORT, [video_id]) == 1
 
-    highlights.mark_short_rendered(short.id, f"rendered/{short.key}/short.mp4", MEDIA)
+    second = highlights.save_pick(ids[1], picks[1], SHORTS)
+    assert matches.next_video(VideoQueue.SHORT) == video_id
+    highlights.mark_render_failed(second.id, "The short lasts 61.0 s.")
     assert matches.next_video(VideoQueue.SHORT) is None
     assert matches.next_video(VideoQueue.EDIT) == video_id
 
-    skipped = edited_video(matches)
+    edited_video(matches)
     assert matches.next_video(VideoQueue.SHORT) is None
-    assert highlights.short_of(skipped) is None
 
 
 def test_two_editors_never_take_the_same_short(matches, highlights, database):
@@ -795,7 +843,7 @@ def test_two_editors_never_take_the_same_short(matches, highlights, database):
     for _, ids in (first, second):
         for match_id in ids:
             render(matches, match_id)
-    highlights.save_pick(first[0], ShortPick(skip_reason=SkipReason.NO_TRUSTWORTHY_GOALS), SHORTS)
+    highlights.save_pick(first[1][0], ShortPick(skip_reason=SkipReason.NO_TRUSTWORTHY_GOALS), SHORTS)
     highlights._connection.execute("UPDATE shorts SET state = 'pending_render', layout = 'blurred_background', "
                                    "skip_reason = NULL")
 
@@ -814,18 +862,19 @@ def test_two_editors_never_take_the_same_short(matches, highlights, database):
     "video_path = '/short.mp4'",
     "package_path = 'ready/../..'",
     "metadata = '{}'",
+    "short_key = 'v1-abcdef12'",
 ])
 def test_the_db_refuses_a_short_in_an_impossible_state(matches, highlights, change):
-    video_id, ids = video(matches)
-    highlights.save_pick(video_id, short_pick(matches, highlights, ids[0]), SHORTS)
+    _, ids = video(matches)
+    highlights.save_pick(ids[0], short_pick(matches, highlights, ids[0]), SHORTS)
 
     with pytest.raises(psycopg.errors.CheckViolation):
         matches._connection.execute(f"UPDATE shorts SET {change}")
 
 
 def test_a_play_s_match_is_always_its_goal_s(matches, highlights):
-    video_id, ids = video(matches)
-    short = highlights.save_pick(video_id, short_pick(matches, highlights, *ids), SHORTS)
+    _, ids = video(matches)
+    short = highlights.save_pick(ids[0], short_pick(matches, highlights, ids[0]), SHORTS)
     matches._connection.execute("DELETE FROM short_plays")
 
     with pytest.raises(psycopg.errors.ForeignKeyViolation):
@@ -835,16 +884,63 @@ def test_a_play_s_match_is_always_its_goal_s(matches, highlights):
         )
 
 
-def test_the_shorts_migration_rolls_back_and_applies_again():
+def test_a_play_s_match_is_always_its_short_s(matches, highlights):
+    _, ids = video(matches)
+    short = highlights.save_pick(ids[0], short_pick(matches, highlights, ids[0]), SHORTS)
+    render(matches, ids[1], goals=capture(goal(1)))
+    other_goal = highlights.match_goals(ids[1]).goals[0]
+
+    with pytest.raises(psycopg.errors.ForeignKeyViolation):
+        matches._connection.execute(
+            "INSERT INTO short_plays VALUES (%s, 2, %s, %s, 1.0, 2.0, 3.0)",
+            (short.id, ids[1], other_goal.id),
+        )
+
+
+def table_columns(dsn: str, table: str) -> set[str]:
+    with psycopg.connect(dsn) as connection:
+        return {name for (name,) in connection.execute(
+            "SELECT column_name FROM information_schema.columns WHERE table_name = %s", (table,)).fetchall()}
+
+
+def test_the_shorts_migrations_roll_back_and_apply_again():
     with new_database() as dsn:
         migrate(dsn, *sorted(MIGRATIONS.glob("*.sql")))
+        migrate(dsn, ONE_SHORT_PER_MATCH_MIGRATION, down=True)
+        assert {"video_id", "match_id"} & table_columns(dsn, "shorts") == {"video_id"}
+
         migrate(dsn, SHORTS_MIGRATION, down=True)
         with psycopg.connect(dsn) as connection:
             tables = {name for (name,) in connection.execute(
                 "SELECT table_name FROM information_schema.tables WHERE table_schema = 'public'").fetchall()}
-            columns = {name for (name,) in connection.execute(
-                "SELECT column_name FROM information_schema.columns WHERE table_name = 'matches'").fetchall()}
         assert tables == {"matches", "videos", "match_files", "video_files"}
-        assert not {"render_token", "events_version", "goal_capture_problem"} & columns
+        assert not {"render_token", "events_version", "goal_capture_problem"} & table_columns(dsn, "matches")
 
-        migrate(dsn, SHORTS_MIGRATION)
+        migrate(dsn, SHORTS_MIGRATION, ONE_SHORT_PER_MATCH_MIGRATION)
+        assert {"video_id", "match_id"} & table_columns(dsn, "shorts") == {"match_id"}
+
+
+def test_shorts_that_cannot_be_converted_stop_the_migration_either_way():
+    with new_database() as dsn:
+        migrate(dsn, *sorted(set(MIGRATIONS.glob("*.sql")) - {ONE_SHORT_PER_MATCH_MIGRATION}))
+        with psycopg.connect(dsn) as connection:
+            video_id = connection.execute("INSERT INTO videos (player) VALUES ('{}') RETURNING id").fetchone()[0]
+            connection.execute("INSERT INTO shorts (video_id, short_key, settings, state, skip_reason) "
+                               "VALUES (%s, %s, '{}', 'skipped', 'no_eligible_goals')",
+                               (video_id, f"v{video_id}-0a1b2c3d"))
+        with pytest.raises(psycopg.errors.RaiseException, match="shorts holds shorts made one per video"):
+            migrate(dsn, ONE_SHORT_PER_MATCH_MIGRATION)
+
+        with psycopg.connect(dsn) as connection:
+            connection.execute("DELETE FROM shorts")
+        migrate(dsn, ONE_SHORT_PER_MATCH_MIGRATION)
+        with psycopg.connect(dsn) as connection:
+            match_id = connection.execute(
+                "INSERT INTO matches (ballchasing_id, download_url, pro_players, status, video_id) "
+                "VALUES (%s, 'https://example/replay', '[]', 'ready', %s) RETURNING id", (uuid4(), video_id),
+            ).fetchone()[0]
+            connection.execute("INSERT INTO shorts (match_id, short_key, settings, state, skip_reason) "
+                               "VALUES (%s, %s, '{}', 'skipped', 'no_eligible_goals')",
+                               (match_id, f"v{video_id}-m{match_id}-0a1b2c3d"))
+        with pytest.raises(psycopg.errors.RaiseException, match="shorts holds shorts made one per match"):
+            migrate(dsn, ONE_SHORT_PER_MATCH_MIGRATION, down=True)

@@ -26,7 +26,8 @@ class VideoQueue(StrEnum):
 
     # The editor: every match is rendered.
     EDIT = "edit"
-    # The editor's shorts-only mode: it waits for the editor, and its short isn't picked yet or waits to be rendered.
+    # The editor's shorts-only mode: it waits for the editor, and the short of one of its matches isn't picked yet or
+    # waits to be rendered.
     SHORT = "short"
     # The metadata job: it is edited, without a title yet.
     METADATA = "metadata"

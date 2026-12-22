@@ -34,7 +34,7 @@ The rules are in `[scraper]` in `settings.toml`, and the code in `grouping.py`:
 - **The playlist.** A video never mixes playlists. A **private** video is one matchup: all its matches have the same 6 players, on either team, and were played within 12 hours of each other. The matches of any other playlist, such as `ranked-doubles`, may be any of the player's.
 - **The replays.** 2 to 4 (`min_matches`, `max_matches`) whose durations add up to 10 to 15 minutes (`min_video_minutes`, `max_video_minutes`). It takes the choice with the newest replays, then the one with the fewest, which leaves more for other videos. It looks at the player's 20 newest, and for a private video at the 20 newest of each 12 hours of a matchup, so an older matchup still makes a video when the newest can't.
 - **The length.** The limit counts the end card: the replays add up to at most 14:45, so no video passes 15:00.
-- **Never twice.** A replay goes in one video only, even with several listed players in it. Two uploads of the same game count as one, by its `rocket_league_id`.
+- **Never twice.** A replay goes in one video only, even with several listed players in it. Two uploads of one game count as one: those that share its `rocket_league_id`, and those with the same players played closer together than the shorter one lasts, as the same players can't be in two games at once. A tournament's referee can upload each game twice, with two IDs, a second apart.
 
 The video's player is stored with the name they had in its newest match. The logs show the name of the list.
 

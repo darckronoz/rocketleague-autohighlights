@@ -7,6 +7,11 @@ from enum import StrEnum
 from typing import Self
 from uuid import UUID
 
+# ballchasing's playlist of private lobbies. A video of private matches is one matchup: always the same players, 3 on
+# each team.
+PRIVATE_PLAYLIST = "private"
+PRIVATE_TEAM_SIZE = 3
+
 
 class MatchStatus(StrEnum):
     """How far a match got. Once it is rendered, its video's status says the rest."""
@@ -63,6 +68,11 @@ class Player(JsonbEntry):
     def account(self) -> tuple[str | None, str | None]:
         """What tells one player from another: names change, and repeat."""
         return self.platform, self.platform_id
+
+    @property
+    def account_id(self) -> str:
+        """The account as `platform:id`, as ballchasing filters replays by it, such as `steam:76561198144145654`."""
+        return f"{self.platform}:{self.platform_id}"
 
 
 @dataclass(frozen=True)
@@ -136,29 +146,47 @@ class MatchStats:
 
 
 @dataclass(frozen=True)
+class Eligibility:
+    """Which saved replays a new video may use: those played since `since` in one of `playlists`, at least
+    `min_seconds` long, with one of the players of `accounts` (as `platform:id`). A private one also needs all its
+    players' accounts."""
+
+    accounts: tuple[str, ...]
+    playlists: tuple[str, ...]
+    since: datetime
+    min_seconds: int
+
+
+@dataclass(frozen=True)
 class Replay:
     """A replay as ballchasing lists it, before any video uses it."""
 
     ballchasing_id: str
     download_url: str
+    # The players the renderer can follow: those tagged as pro, and those of the scraper's list.
     pro_players: tuple[ProPlayer, ...]
     playlist: str
-    season: int
+    season: int | None
     played_at: datetime
     duration_seconds: int
     # The game it is a replay of: two players who upload the same game make two replays of it.
     rocket_league_id: str | None = None
+    # Every player's `account_id`, sorted, or None if ballchasing lists one without a platform ID.
+    player_accounts: tuple[str, ...] | None = None
 
 
 @dataclass(frozen=True)
 class SavedReplay:
-    """A match, as the scraper chooses it for a video."""
+    """A match, as the scraper chooses it for a video. The playlist is None only for a match saved before 2026-12-16,
+    and the accounts for one saved before 2026-12-22 or with a player without a platform ID."""
 
     match_id: int
     ballchasing_id: UUID
     pro_players: tuple[ProPlayer, ...]
     played_at: datetime
     duration_seconds: int
+    playlist: str | None = None
+    player_accounts: tuple[str, ...] | None = None
 
 
 @dataclass(frozen=True)

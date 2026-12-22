@@ -26,10 +26,12 @@ from dotenv import dotenv_values, load_dotenv
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 from autohighlights_common.jobs import use_published_db
+from autohighlights_common.matches import Eligibility
 from autohighlights_common.repository import MatchRepository
+from autohighlights_common.settings import ScraperSettings
 from autohighlights_common.videos import VideoStatus
 
 from popups import NO_WINDOW
@@ -206,8 +208,9 @@ class Counts(BaseModel):
     incomplete: int
     failed_videos: int
     failed_matches: int
-    # The replays saved until their player has enough for a whole video.
-    unused_replays: int
+    # The replays saved until their player has enough for a whole video, as the scraper's settings say which. None
+    # while they have a problem.
+    unused_replays: int | None
 
 
 class StatusAnswer(BaseModel):
@@ -245,8 +248,9 @@ class Saved(BaseModel):
     version: str
 
 
-def read_counts(matches: MatchRepository) -> Counts:
-    """The counts of the orchestrator's own queues, so each match and video counts where a run would take it."""
+def read_counts(matches: MatchRepository, eligibility: Eligibility | None) -> Counts:
+    """The counts of the orchestrator's own queues, so each match and video counts where a run would take it. The
+    replays saved for later count only with `eligibility`, which says which the scraper may use."""
     videos = matches.count_videos_by_status()
     return Counts(
         stages=[StageCount(job=stage.step.name, waiting=stage.queue.count(matches)) for stage in STAGES],
@@ -257,7 +261,7 @@ def read_counts(matches: MatchRepository) -> Counts:
         incomplete=videos[VideoStatus.INCOMPLETE],
         failed_videos=videos[VideoStatus.FAILED],
         failed_matches=matches.count_failed_matches(),
-        unused_replays=matches.count_unused_replays(),
+        unused_replays=None if eligibility is None else matches.count_unused_replays(eligibility),
     )
 
 
@@ -284,6 +288,13 @@ def create_app(open_matches: OpenMatches, launcher: RunLauncher, settings_file: 
         except SettingsError:
             return None
 
+    def scraper_eligibility() -> Eligibility | None:
+        """Which replays the scraper may use, or None while its settings have a problem."""
+        try:
+            return ScraperSettings.model_validate(read_settings_file(settings_file).get("scraper")).eligibility
+        except (SettingsError, ValidationError):
+            return None
+
     def current_status() -> StatusAnswer:
         nonlocal indicator
         with guard:
@@ -294,7 +305,7 @@ def create_app(open_matches: OpenMatches, launcher: RunLauncher, settings_file: 
         try:
             with open_matches() as matches:
                 lock_held: bool | None = matches.lock_held(RUN_LOCK)
-                counts, db_error = read_counts(matches), None
+                counts, db_error = read_counts(matches, scraper_eligibility()), None
         except psycopg.Error as error:
             lock_held, counts, db_error = None, None, f"Could not read the DB: {str(error).strip()}"
         path = run_status_file()

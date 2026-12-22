@@ -8,7 +8,7 @@ Every setting is required: settings.toml lists them all, and settings.example.to
 import os
 import re
 from collections.abc import Collection, Mapping, Sequence
-from datetime import time, timedelta
+from datetime import date, datetime, time, timedelta, timezone
 from types import MappingProxyType
 from typing import Annotated, ClassVar, Literal, Self
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -16,6 +16,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, ValidationInfo, field_validator, model_validator
 
 from autohighlights_common.jobs import ORCHESTRATOR_HINT, JobExit, exit_job
+from autohighlights_common.matches import Eligibility, Player
 
 # YouTube's limits, which the DB checks too.
 MAX_TITLE_LENGTH = 100
@@ -46,6 +47,17 @@ MAX_LABEL_MARGIN_PERCENT = 25
 # libx264's presets, fastest first.
 X264_PRESETS = Literal["ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow", "slower", "veryslow",
                        "placebo"]
+# The playlists ballchasing filters replays by, as its API reference listed them in December 2026.
+BallchasingPlaylist = Literal[
+    "unranked-duels", "unranked-doubles", "unranked-standard", "unranked-chaos", "private", "season", "offline",
+    "ranked-duels", "ranked-doubles", "ranked-solo-standard", "ranked-standard", "snowday", "rocketlabs", "hoops",
+    "rumble", "tournament", "dropshot", "ranked-hoops", "ranked-rumble", "ranked-dropshot", "ranked-snowday",
+    "dropshot-rumble", "heatseeker",
+]
+# The platforms the renderer can find a player of in a replay, as ballchasing names them.
+PLATFORMS = ("steam", "epic", "ps4", "xbox", "switch")
+# A player of the scraper's list: `name | platform:id`, with spaces around the bar allowed.
+LISTED_PLAYER = re.compile(r"\s*(?P<name>[^|\s](?:[^|]*[^|\s])?)\s*\|\s*(?P<platform>[^:|\s]+):(?P<id>[^|\s]+)\s*")
 
 Text = Annotated[str, Field(min_length=1)]
 PositiveInt = Annotated[int, Field(ge=1)]
@@ -161,10 +173,25 @@ class ChannelSettings(Section):
     language: Annotated[str, Field(pattern=r"^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$")]
 
 
+def listed_player(entry: str) -> Player:
+    """A player of the scraper's list, written as `name | platform:id`. Raises ValueError that says what is wrong
+    otherwise."""
+    found = LISTED_PLAYER.fullmatch(entry)
+    if not found:
+        raise ValueError(f"{entry!r} must be \"name | platform:id\", such as \"Zen | steam:76561198144145654\"")
+    if found["platform"] not in PLATFORMS:
+        raise ValueError(f"unknown platform {found['platform']!r} in {entry!r}. Use one of: {', '.join(PLATFORMS)}")
+    return Player(found["name"], found["platform"], found["id"])
+
+
 class ScraperSettings(Section):
-    # The ballchasing playlist to scrape, such as ranked-doubles or ranked-standard.
-    playlist: Annotated[str, Field(pattern=r"^[a-z0-9]+(-[a-z0-9]+)*$")]
-    # The replays of these last days go first. The rest of the season comes after.
+    # Who the videos can be about, as "name | platform:id". The ID is what counts: the name is only for the logs.
+    players: Annotated[list[str], Field(min_length=1)]
+    # ballchasing's playlists, in order of preference.
+    playlists: Annotated[list[BallchasingPlaylist], Field(min_length=1)]
+    # Older games are never used, as YYYY-MM-DD, from midnight UTC.
+    since: str
+    # The replays of these last days go first. The older ones, back to `since`, come after.
     days_back: PositiveInt
     # How long a video lasts and how many matches of its player it joins. More than 6 would take too long to choose.
     min_video_minutes: PositiveInt
@@ -172,6 +199,32 @@ class ScraperSettings(Section):
     min_matches: Annotated[int, Field(ge=2)]
     max_matches: Annotated[int, Field(ge=2, le=6)]
     min_match_seconds: Annotated[int, Field(ge=30)]
+
+    @field_validator("players")
+    @classmethod
+    def players_are_listed_once(cls, players: list[str]) -> list[str]:
+        accounts = [listed_player(entry).account_id for entry in players]
+        if repeated := sorted({account for account in accounts if accounts.count(account) > 1}):
+            raise ValueError(f"players appear more than once: {', '.join(repeated)}")
+        return players
+
+    @field_validator("playlists")
+    @classmethod
+    def playlists_are_listed_once(cls, playlists: list[str]) -> list[str]:
+        if repeated := sorted({playlist for playlist in playlists if playlists.count(playlist) > 1}):
+            raise ValueError(f"playlists appear more than once: {', '.join(repeated)}")
+        return playlists
+
+    @field_validator("since")
+    @classmethod
+    def since_is_a_date(cls, since: str) -> str:
+        try:
+            if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", since):
+                raise ValueError
+            date.fromisoformat(since)
+        except ValueError:
+            raise ValueError(f"invalid date {since!r}. Use YYYY-MM-DD, such as 2026-01-01") from None
+        return since
 
     @model_validator(mode="after")
     def videos_are_possible(self) -> Self:
@@ -185,6 +238,20 @@ class ScraperSettings(Section):
             raise ValueError(f"{self.min_matches} matches of at least {self.min_match_seconds} s don't fit in "
                              f"max_video_minutes ({self.max_video_minutes})")
         return self
+
+    @property
+    def listed_players(self) -> tuple[Player, ...]:
+        """The players of the list, in its order, with the names it gives them."""
+        return tuple(listed_player(entry) for entry in self.players)
+
+    @property
+    def since_time(self) -> datetime:
+        return datetime.combine(date.fromisoformat(self.since), time(), tzinfo=timezone.utc)
+
+    @property
+    def eligibility(self) -> Eligibility:
+        return Eligibility(tuple(player.account_id for player in self.listed_players), tuple(self.playlists),
+                           self.since_time, self.min_match_seconds)
 
 
 class RendererSettings(Section):

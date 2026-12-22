@@ -36,6 +36,8 @@ from autohighlights_common.highlights import (
     SourcePlay,
 )
 from autohighlights_common.matches import (
+    PRIVATE_PLAYLIST,
+    Eligibility,
     Match,
     MatchFile,
     MatchFolder,
@@ -56,10 +58,18 @@ DSN = os.getenv("REPOSITORY_TEST_DSN")
 MIGRATIONS = Path(__file__).resolve().parents[2] / "db" / "migrations"
 SHORTS_MIGRATION = MIGRATIONS / "20261221180000_add_shorts.sql"
 ONE_SHORT_PER_MATCH_MIGRATION = MIGRATIONS / "20261222180000_one_short_per_match.sql"
+PLAYER_ACCOUNTS_MIGRATION = MIGRATIONS / "20261222200000_add_player_accounts.sql"
 NOW = datetime(2026, 12, 16, 12, tzinfo=timezone.utc)
 SEASON, PLAYLIST = 24, "ranked-doubles"
 TOM = ProPlayer("tom", "steam", "1", "blue", on_winning_team=True)
 POTATO = ProPlayer("Potato", "steam", "2", "orange")
+# A pro of no listed player.
+STRANGER = ProPlayer("stranger", "steam", "9", "orange")
+# What the scraper takes, with tom and Potato listed.
+ELIGIBLE = Eligibility((TOM.account_id, POTATO.account_id), (PLAYLIST, PRIVATE_PLAYLIST), NOW - timedelta(days=30),
+                       120)
+# The accounts of a private match, 3 on each team.
+SIX = tuple(sorted(f"steam:{number}" for number in range(1, 7)))
 TOM_IN_REPLAY = ReplayPlayer("Steam|1|0", "tom", "blue", "steam", "1", "")
 SHORTS = example_settings(EditorJobSettings).shorts
 
@@ -111,10 +121,19 @@ def highlights(database, matches) -> Iterator[HighlightRepository]:
 
 
 def replay(*pros: ProPlayer, hours_ago: float = 1, seconds: int = 300, game: str | None = None,
-           season: int = SEASON, playlist: str = PLAYLIST) -> Replay:
+           season: int = SEASON, playlist: str = PLAYLIST, accounts: tuple[str, ...] | None = None) -> Replay:
     replay_id = str(uuid4())
     return Replay(replay_id, f"https://example/{replay_id}", pros or (TOM,), playlist, season,
-                  NOW - timedelta(hours=hours_ago), seconds, game or replay_id)
+                  NOW - timedelta(hours=hours_ago), seconds, game or replay_id, accounts)
+
+
+def upload(game: Replay, seconds_later: int, seconds: int | None = None,
+           accounts: tuple[str, ...] | None = None) -> Replay:
+    """Another replay of the game's players, with IDs of its own, played `seconds_later`."""
+    replay_id = str(uuid4())
+    return replace(game, ballchasing_id=replay_id, download_url=f"https://example/{replay_id}",
+                   rocket_league_id=replay_id, played_at=game.played_at + timedelta(seconds=seconds_later),
+                   duration_seconds=seconds or game.duration_seconds, player_accounts=accounts or game.player_accounts)
 
 
 def save(matches: MatchRepository, *replays: Replay) -> list[int]:
@@ -157,31 +176,107 @@ def edited_video(matches: MatchRepository) -> int:
 
 
 def test_a_replay_is_saved_once_and_waits_for_a_video(matches):
-    new = replay(TOM, POTATO, seconds=345)
+    new = replay(TOM, POTATO, seconds=345, accounts=("steam:1", "steam:2", "steam:3", "steam:4"))
 
     assert matches.save_replay(new)
     assert not matches.save_replay(new)
 
-    [saved] = matches.unused_replays(SEASON, PLAYLIST)
-    assert (str(saved.ballchasing_id), saved.pro_players, saved.played_at, saved.duration_seconds) == (
-        new.ballchasing_id, (TOM, POTATO), new.played_at, 345)
-    assert matches.count_unused_replays() == 1
+    [saved] = matches.unused_replays(ELIGIBLE)
+    assert (str(saved.ballchasing_id), saved.pro_players, saved.played_at, saved.duration_seconds, saved.playlist,
+            saved.player_accounts) == (new.ballchasing_id, (TOM, POTATO), new.played_at, 345, PLAYLIST,
+                                       new.player_accounts)
+    assert matches.count_unused_replays(ELIGIBLE) == 1
 
 
-def test_unused_replays_are_those_of_the_season_and_playlist_newest_first(matches):
-    old, new = save(matches, replay(hours_ago=30), replay(hours_ago=2))
-    save(matches, replay(season=SEASON - 1), replay(playlist="ranked-standard"))
+def test_a_replay_saved_again_keeps_the_players_it_was_saved_with(matches):
+    first = replay(TOM)
+    save(matches, first)
 
-    assert [saved.match_id for saved in matches.unused_replays(SEASON, PLAYLIST)] == [new, old]
+    assert not matches.save_replay(replace(first, pro_players=(TOM, POTATO), player_accounts=SIX))
+
+    [saved] = matches.unused_replays(ELIGIBLE)
+    assert (saved.pro_players, saved.player_accounts) == ((TOM,), None)
+
+
+def test_unused_replays_are_those_a_new_video_may_use_newest_first(matches):
+    old, new, private = save(matches, replay(hours_ago=30), replay(hours_ago=2),
+                             replay(POTATO, hours_ago=3, playlist=PRIVATE_PLAYLIST, accounts=SIX))
+    save(matches,
+         replay(STRANGER, hours_ago=0.5),
+         replay(hours_ago=31 * 24),
+         replay(seconds=119),
+         replay(playlist="ranked-standard"),
+         replay(playlist=PRIVATE_PLAYLIST),
+         replay(playlist=PRIVATE_PLAYLIST, accounts=SIX[:4]))
+
+    assert [saved.match_id for saved in matches.unused_replays(ELIGIBLE)] == [new, private, old]
+    assert matches.count_unused_replays(ELIGIBLE) == 3
+
+
+def test_a_playlist_left_out_of_the_settings_is_never_used_even_once_saved(matches):
+    ranked, _ = save(matches, replay(), replay(playlist=PRIVATE_PLAYLIST, accounts=SIX))
+    ranked_only = replace(ELIGIBLE, playlists=(PLAYLIST,))
+
+    assert [saved.match_id for saved in matches.unused_replays(ranked_only)] == [ranked]
+    assert matches.count_unused_replays(ranked_only) == 1
+
+
+def test_a_replay_counts_from_since_itself_and_from_the_shortest_length(matches):
+    since = NOW - timedelta(hours=10)
+    on_time, long_enough = save(matches, replay(hours_ago=10), replay(seconds=120))
+
+    assert {saved.match_id for saved in matches.unused_replays(replace(ELIGIBLE, since=since))} == {
+        on_time, long_enough}
+
+
+def test_last_videos_says_when_each_player_last_got_a_video_that_did_not_fail(matches):
+    older, _ = video(matches)
+    newer, _ = video(matches)
+    failed, _ = video(matches, player=POTATO)
+    for video_id, hours_ago in ((older, 3), (newer, 2), (failed, 1)):
+        matches._connection.execute("UPDATE videos SET created_at = %s WHERE id = %s",
+                                    (NOW - timedelta(hours=hours_ago), video_id))
+    matches.mark_video_failed(failed, "refused")
+
+    assert matches.last_videos() == {TOM.account: NOW - timedelta(hours=2)}
 
 
 def test_a_game_uploaded_twice_counts_once_and_not_at_all_once_a_video_uses_it(matches):
     first, _, other = save(matches, replay(game="same"), replay(game="same"), replay())
-    assert {saved.match_id for saved in matches.unused_replays(SEASON, PLAYLIST)} == {first, other}
+    assert {saved.match_id for saved in matches.unused_replays(ELIGIBLE)} == {first, other}
 
     matches.create_video(TOM, [first])
 
-    assert [saved.match_id for saved in matches.unused_replays(SEASON, PLAYLIST)] == [other]
+    assert [saved.match_id for saved in matches.unused_replays(ELIGIBLE)] == [other]
+
+
+def test_a_game_uploaded_twice_with_two_ids_counts_once_by_its_players_and_not_at_all_once_a_video_uses_it(matches):
+    game = replay(playlist=PRIVATE_PLAYLIST, accounts=SIX)
+    first, _, rematch = save(matches, game, upload(game, seconds_later=1), upload(game, seconds_later=600))
+    assert {saved.match_id for saved in matches.unused_replays(ELIGIBLE)} == {first, rematch}
+    assert matches.count_unused_replays(ELIGIBLE) == 2
+
+    matches.create_video(TOM, [first])
+
+    assert [saved.match_id for saved in matches.unused_replays(ELIGIBLE)] == [rematch]
+
+
+@pytest.mark.parametrize("seconds_later, seconds, games", [(0, 300, 1), (-1, 300, 1), (199, 200, 1), (-199, 200, 1),
+                                                           (200, 200, 2), (-200, 200, 2)])
+def test_replays_of_the_same_players_are_one_game_while_closer_than_the_shorter_one_lasts(matches, seconds_later,
+                                                                                            seconds, games):
+    game = replay(accounts=SIX, seconds=300)
+    save(matches, game, upload(game, seconds_later, seconds))
+
+    assert len(matches.unused_replays(ELIGIBLE)) == games
+
+
+def test_replays_played_at_once_are_of_other_games_without_the_same_known_players(matches):
+    game = replay(accounts=SIX)
+    unknown = replay()
+    save(matches, game, upload(game, 0, accounts=SIX[:5] + ("steam:7",)), unknown, upload(unknown, 0))
+
+    assert len(matches.unused_replays(ELIGIBLE)) == 4
 
 
 def test_the_other_replay_of_a_game_can_be_used_when_the_first_one_fails(matches):
@@ -190,7 +285,7 @@ def test_the_other_replay_of_a_game_can_be_used_when_the_first_one_fails(matches
     with matches.claim_next(MatchStatus.READY) as match:
         matches.mark_match_failed(match, "gone")
 
-    assert [saved.match_id for saved in matches.unused_replays(SEASON, PLAYLIST)] == [second]
+    assert [saved.match_id for saved in matches.unused_replays(ELIGIBLE)] == [second]
 
 
 def test_a_match_scraped_before_the_details_were_stored_gets_them_and_keeps_its_video(matches):
@@ -199,11 +294,11 @@ def test_a_match_scraped_before_the_details_were_stored_gets_them_and_keeps_its_
     video_id = matches.create_video(TOM, save(matches, tracked))
     matches._connection.execute("UPDATE matches SET duration_seconds = NULL, rocket_league_id = NULL")
     save(matches, copy)
-    assert len(matches.unused_replays(SEASON, PLAYLIST)) == 1
+    assert len(matches.unused_replays(ELIGIBLE)) == 1
 
     assert not matches.save_replay(tracked)
 
-    assert matches.unused_replays(SEASON, PLAYLIST) == []
+    assert matches.unused_replays(ELIGIBLE) == []
     assert matches.videos_in_progress() == [video_id]
 
 
@@ -282,7 +377,7 @@ def test_a_failed_match_leaves_its_video_incomplete_and_out_of_line(matches):
     assert matches.next_video(VideoQueue.EDIT) is None
     [incomplete] = matches.incomplete_videos()
     assert incomplete.id == video_id
-    assert [saved.match_id for saved in incomplete.replays] == [kept]
+    assert [(saved.match_id, saved.playlist) for saved in incomplete.replays] == [(kept, PLAYLIST)]
 
 
 def test_the_other_matches_of_an_incomplete_video_wait_until_it_is_repaired(matches):
@@ -307,7 +402,7 @@ def test_the_matches_of_a_released_video_wait_for_another_one_and_their_files_ca
 
     matches.release_video(video_id)
 
-    assert [saved.match_id for saved in matches.unused_replays(SEASON, PLAYLIST)] == [kept]
+    assert [saved.match_id for saved in matches.unused_replays(ELIGIBLE)] == [kept]
     with pytest.raises(LookupError):
         matches.video_progress(video_id)
     with matches.claim_next_unused_with_files() as (match_id, progress):
@@ -366,7 +461,7 @@ def test_an_upload_keeps_its_slot_until_the_video_fails(matches):
 
     assert matches.taken_slots(NOW) == set()
     assert matches.next_upload() is None
-    assert matches.unused_replays(SEASON, PLAYLIST) == []
+    assert matches.unused_replays(ELIGIBLE) == []
 
 
 def test_the_cleaner_gets_uploaded_videos_and_failed_ones_until_their_files_are_forgotten(matches):
@@ -944,3 +1039,24 @@ def test_shorts_that_cannot_be_converted_stop_the_migration_either_way():
                                (match_id, f"v{video_id}-m{match_id}-0a1b2c3d"))
         with pytest.raises(psycopg.errors.RaiseException, match="shorts holds shorts made one per match"):
             migrate(dsn, ONE_SHORT_PER_MATCH_MIGRATION, down=True)
+
+
+def test_the_player_accounts_migration_keeps_the_matches_either_way():
+    with new_database() as dsn:
+        migrate(dsn, *sorted(set(MIGRATIONS.glob("*.sql")) - {PLAYER_ACCOUNTS_MIGRATION}))
+        with psycopg.connect(dsn) as connection:
+            connection.execute("INSERT INTO matches (ballchasing_id, download_url, pro_players) "
+                               "VALUES (%s, 'https://example/replay', '[]')", (uuid4(),))
+
+        migrate(dsn, PLAYER_ACCOUNTS_MIGRATION)
+        with psycopg.connect(dsn) as connection:
+            assert connection.execute("SELECT count(*), count(player_accounts) FROM matches").fetchone() == (1, 0)
+        with psycopg.connect(dsn, autocommit=True) as connection:
+            for accounts in ([], ["steam:1", None]):
+                with pytest.raises(psycopg.errors.CheckViolation):
+                    connection.execute("UPDATE matches SET player_accounts = %s::text[]", (accounts,))
+
+        migrate(dsn, PLAYER_ACCOUNTS_MIGRATION, down=True)
+        assert "player_accounts" not in table_columns(dsn, "matches")
+        with psycopg.connect(dsn) as connection:
+            assert connection.execute("SELECT count(*) FROM matches").fetchone() == (1,)

@@ -270,6 +270,34 @@ def test_saving_rewrites_only_the_settings_that_changed_and_keeps_every_comment(
         "Si te gustó la jugada, dale like 👍 y suscríbete 🔔 para ver más partidas de pros y SSL todos los días.\"\"\""]
 
 
+def test_saving_writes_the_scraper_s_lists_of_players_and_playlists(settings_file):
+    """As the page sends them: one per line of each list, and since as text."""
+    players = ["Zen | steam:76561198144145654", "Vatira | steam:76561198960239428"]
+    values = changed(scraper={"players": players, "playlists": ["private", "ranked-doubles"], "since": "2026-02-01"})
+
+    save_settings(values, settings_version(settings_file), settings_file)
+
+    after = settings_file.read_text(encoding="utf-8")
+    assert check_settings(read_settings_file(settings_file)).model_dump() == values
+    assert ('players = [\n    "Zen | steam:76561198144145654",\n    "Vatira | steam:76561198960239428",\n]\n'
+            in after)
+    assert 'playlists = ["private", "ranked-doubles"]\n' in after
+    assert 'since = "2026-02-01"\n' in after
+
+
+def test_a_settings_file_with_the_old_playlist_says_what_to_change():
+    raw = copy.deepcopy(EXAMPLE_SETTINGS)
+    raw["scraper"]["playlist"] = raw["scraper"].pop("playlists")[0]
+
+    with pytest.raises(SettingsError) as error:
+        check_settings(raw)
+
+    assert error.value.problems == (
+        "scraper.playlists in settings.toml: missing. Copy it from settings.example.toml.",
+        "scraper.playlist in settings.toml: unknown setting. Remove it, or check its name in settings.example.toml.",
+    )
+
+
 def test_saving_writes_a_float_setting_as_a_float(settings_file):
     save_settings(changed(editor={"min_demolished_seconds": 2}), settings_version(settings_file), settings_file)
 

@@ -45,13 +45,35 @@ shorts = "data/shorts"
 # title phrases, the description and the overlay texts below should be in it. A language tag such as es, en or pt-BR.
 language = "es"
 
-# Which replays the scraper makes videos of: those of the current season with a pro player. Each video joins several
-# matches of one player.
+# Which replays the scraper makes videos of: those of the players listed here. Each video joins several matches of one
+# of them, all of one playlist.
 [scraper]
-# ballchasing's playlist, such as ranked-doubles, ranked-standard or ranked-duels.
-playlist = "ranked-doubles"
-# The replays of the last days, by the game's date, go first. It only looks at the rest of the season when those can't
-# make enough videos.
+# Who the videos can be about, as "name | platform:id", with the platform and ID as ballchasing shows them in the
+# player's page, such as ballchasing.com/player/steam/76561198144145654. The ID is what counts: the name is only for
+# the logs. The platform is one of steam, epic, ps4, xbox or switch.
+players = [
+    "Zen | steam:76561198144145654",
+    "Dark | steam:76561198423103230",
+    "Daniel | steam:76561198799189161",
+    "Nwpo | steam:76561199019981824",
+    "Nass | steam:76561198838703744",
+    "Rw9 | steam:76561199017029799",
+    "Dralii | steam:76561199031413358",
+    "Atow | steam:76561198289610054",
+    "Vatira | steam:76561198960239428",
+    "trk511 | steam:76561198994793330",
+    "Kiileerrz | steam:76561198980777579",
+    "Firstkiller | steam:76561198327846028",
+    "BeastMode | steam:76561198284393407",
+]
+# ballchasing's playlists, in order of preference, such as private or ranked-doubles. A video of private matches has
+# the same 6 players in all of them, 3 on each team, within 12 hours. The titles, the shorts' text and the intro still
+# say ranked: add "private" first only once they are about the match's playlist.
+playlists = ["ranked-doubles"]
+# Games played before this date, YYYY-MM-DD from midnight UTC, are never used.
+since = "2026-01-01"
+# The replays of the last days, by the game's date, go first. It only looks at the older ones, back to since, when
+# those can't make enough videos.
 days_back = 7
 # How long a video lasts, with its end card.
 min_video_minutes = 10

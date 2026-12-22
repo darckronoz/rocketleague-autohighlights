@@ -9,6 +9,7 @@ import psycopg
 import pytest
 from fastapi.testclient import TestClient
 
+from autohighlights_common.settings import ScraperSettings
 from autohighlights_common.videos import VideoStatus
 
 from fakes import DOWNLOADED, EXAMPLE_SETTINGS, READY, RENDERED, FakeMatches, edited, uploaded_to_youtube, video
@@ -111,11 +112,27 @@ def test_status_counts_what_waits_for_each_stage_and_what_waits_for_none(files):
                        {"job": "editor", "waiting": 1}, {"job": "metadata", "waiting": 1},
                        {"job": "uploader", "waiting": 1}],
             "processing": 1, "uploaded": 1, "cleaned": 2, "waiting_for_user": 1, "incomplete": 1,
-            "failed_videos": 1, "failed_matches": 1, "unused_replays": matches.count_unused_replays(),
+            "failed_videos": 1, "failed_matches": 1, "unused_replays": 7,
         },
         "db_error": None,
         "check": UNCHECKED,
     }
+    assert matches.eligibility == ScraperSettings.model_validate(EXAMPLE_SETTINGS["scraper"]).eligibility
+
+
+@pytest.mark.parametrize("change", [
+    lambda text: text.replace('"Zen | steam:76561198144145654"', '"Zen steam:1"'),
+    lambda text: text.replace("[scraper]", "[old_scraper]"),
+], ids=["a wrong player", "no scraper section"])
+def test_status_counts_no_saved_replays_while_the_scraper_s_settings_have_a_problem(files, change):
+    settings = files / "settings.toml"
+    settings.write_text(change(settings.read_text(encoding="utf-8")), encoding="utf-8")
+    matches = FakeMatches(video(READY))
+
+    counts = client(files, matches).get("/api/status").json()["counts"]
+
+    assert (counts["unused_replays"], counts["stages"][0]) == (None, {"job": "downloader", "waiting": 1})
+    assert matches.eligibility is None
 
 
 def test_status_says_what_the_run_holding_the_lock_does(files):

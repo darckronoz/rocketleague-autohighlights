@@ -195,7 +195,8 @@ function showCounts(counts) {
   ];
   page.counts.replaceChildren(...rows.map(([label, count]) => {
     const row = element("tr");
-    row.append(element("td", label), element("td", String(count)));
+    // A count the server can't give, such as the replays saved while the scraper's settings have a problem.
+    row.append(element("td", label), element("td", count === null ? "—" : String(count)));
     return row;
   }));
 }

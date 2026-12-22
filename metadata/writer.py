@@ -13,7 +13,12 @@ from pydantic import BaseModel, Field
 
 from autohighlights_common.jobs import counted
 from autohighlights_common.matches import MatchStats, PlayerStats
-from autohighlights_common.settings import MAX_DESCRIPTION_BYTES, MAX_TITLE_LENGTH, MetadataJobSettings
+from autohighlights_common.settings import (
+    MAX_DESCRIPTION_BYTES,
+    MAX_TITLE_LENGTH,
+    MetadataJobSettings,
+    banned_words_in,
+)
 from autohighlights_common.videos import Video
 
 from llm import LlmError
@@ -200,6 +205,6 @@ def problem_in(text: str, facts: Sequence[str], banned_words: Collection[str]) -
         return f"it has a score: {score.group()!r}"
     if unknown := set(NUMBER.findall(text)) - set(NUMBER.findall(" ".join(facts))):
         return f"it has numbers that are not in the stats: {', '.join(sorted(unknown))}"
-    if banned := [word for word in banned_words if re.search(rf"(?<!\w){re.escape(word)}(?!\w)", text, re.IGNORECASE)]:
+    if banned := banned_words_in(text, banned_words):
         return f"it has banned words: {', '.join(banned)}"
     return None

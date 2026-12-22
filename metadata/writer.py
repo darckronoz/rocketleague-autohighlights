@@ -59,8 +59,9 @@ SENTENCE = re.compile(r"[^.!?\n]+")
 # What the LLM is told of each playlist's matches.
 KINDS = {
     RANKED_PLAYLIST: "The matches are ranked 2v2 matches in SSL, the highest rank.",
-    PRIVATE_PLAYLIST: "The matches are 3v3 matches in a private lobby. Nothing says whether they were of a tournament, "
-                      "a scrim or anything else, so never say what they were.",
+    PRIVATE_PLAYLIST: "The matches are 2v2 matches of SSL players, the highest rank, in a private lobby: they weren't "
+                      "ranked, so never say they were. Nothing says whether they were of a tournament, a scrim or "
+                      "anything else, so never say what they were.",
 }
 # How the LLM names the kind of match, for the texts of videos and of shorts.
 MODE_RULE = """\

@@ -127,7 +127,7 @@ orange_team = "NARANJA"
 # The intro's header for ranked-doubles matches and for private ones. {size} is the number of players per team. A
 # header can't have a word its kind bans (see [metadata.ranked] and [metadata.private]).
 ranked_header = "RANKED {size}V{size}"
-private_header = "LOBBY PRIVADO {size}V{size}"
+private_header = "SSL {size}V{size}"
 # After the header, the POV player's name in capitals as {name}.
 pov_header = "POV {name}"
 # Next to the POV player's name.
@@ -181,8 +181,8 @@ zoom = 1.5
 # Hooks, which grab attention without saying a fact. {name} can go anywhere.
 hooks = [
     "{name} demuestra por qué es el mejor del mundo",
-    "{name} intentando jugadas arriesgadas",
-    "Cómo jugar como un PRO, por {name}",
+    "{name} intentando jugadas arriesgadas en SSL",
+    "Cómo llegar a SSL por {name}",
     "Nadie juega como {name}",
     "Así piensa un PRO: {name} desde su POV",
     "Esto es lo que hace {name} y tú no",
@@ -318,14 +318,15 @@ youtube_hashtags = ["#RocketLeague", "#Shorts", "#SSL", "#RL"]
 instagram_hashtags = ["#RocketLeague", "#Reels", "#SSL", "#Gaming"]
 tiktok_hashtags = ["#RocketLeague", "#SSL", "#fyp", "#gaming"]
 
-# ballchasing doesn't say whether a private match is of a tournament or a scrim, so the texts claim neither.
+# A private match is a 2v2 of SSL players, so its texts are as a ranked one's, but never say it was ranked, as it
+# wasn't. ballchasing doesn't say whether it was of a tournament or a scrim, so the texts claim neither.
 [metadata.private]
-mode = "lobby privado 3v3"
-banned_words = ["ranked", "competitivo", "competitiva", "clasificatoria", "SSL", "RLCS", "torneo", "torneos", "scrim",
+mode = "SSL 2v2"
+banned_words = ["ranked", "competitivo", "competitiva", "clasificatoria", "RLCS", "torneo", "torneos", "scrim",
                 "scrims", "final", "finales"]
-youtube_hashtags = ["#RocketLeague", "#Shorts", "#RL", "#3v3"]
-instagram_hashtags = ["#RocketLeague", "#Reels", "#RL", "#Gaming"]
-tiktok_hashtags = ["#RocketLeague", "#RL", "#fyp", "#gaming"]
+youtube_hashtags = ["#RocketLeague", "#Shorts", "#SSL", "#RL"]
+instagram_hashtags = ["#RocketLeague", "#Reels", "#SSL", "#Gaming"]
+tiktok_hashtags = ["#RocketLeague", "#SSL", "#fyp", "#gaming"]
 
 # The LLM that writes the titles and descriptions from what is true of the video. It runs on this PC, in Docker, with
 # Ollama (see llm/README.md).
@@ -422,7 +423,7 @@ one_goal_phrases = [
     "¿Cómo metió esto {name}?",
     "Mira hasta el último segundo: el gol de {name}",
     "El gol de {name} que reventó el lobby",
-    "{name} hace que parezca fácil",
+    "{name} hace que el SSL parezca fácil",
     "{name} la mete y nadie entiende nada",
     "Lo que hace {name} aquí es otro nivel",
     "Ojo a este gol de {name} en {mode}",

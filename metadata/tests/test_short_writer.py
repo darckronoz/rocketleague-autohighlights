@@ -165,10 +165,10 @@ def test_a_private_short_gets_the_hashtags_of_private_matches_and_its_mode():
 
     text = FakeLlm(draft).write(PRIVATE)
 
-    assert text.title == "SirRex rompe el lobby privado 3v3"
-    assert text.youtube_description == ("Aprende a definir como SirRex en lobby privado 3v3.\n\n"
-                                        "#RocketLeague #Shorts #RL #3v3")
-    assert text.tiktok_caption.endswith("#RocketLeague #RL #fyp #gaming")
+    assert text.title == "SirRex rompe el SSL 2v2"
+    assert text.youtube_description == ("Aprende a definir como SirRex en SSL 2v2.\n\n"
+                                        "#RocketLeague #Shorts #SSL #RL")
+    assert text.tiktok_caption.endswith("#RocketLeague #SSL #fyp #gaming")
 
 
 def test_the_llm_is_told_what_a_private_match_is_and_what_is_false_of_it():
@@ -178,13 +178,13 @@ def test_the_llm_is_told_what_a_private_match_is_and_what_is_false_of_it():
 
     [(instructions, _)] = llm.asked
     assert KINDS[PRIVATE_PLAYLIST] in instructions
-    assert 'it becomes\n  "lobby privado 3v3"' in instructions
+    assert 'it becomes\n  "SSL 2v2"' in instructions
     assert ", ".join(SETTINGS.metadata.private.banned_words) in instructions
 
 
 @pytest.mark.parametrize("draft", [
     ShortDraft(titles=["{name} domina el ranked"] * TITLES, caption=CAPTION),
-    ShortDraft(titles=["Así se juega en SSL, por {name}"] * TITLES, caption=CAPTION),
+    ShortDraft(titles=["{name} domina la clasificatoria"] * TITLES, caption=CAPTION),
     ShortDraft(titles=DRAFT.titles, caption="{name} la mete en la final. ¡Síguenos!"),
 ])
 def test_a_private_short_never_says_what_is_false_of_a_private_lobby(draft, capsys):
@@ -197,24 +197,25 @@ def test_a_private_short_never_says_what_is_false_of_a_private_lobby(draft, caps
 
 
 def test_a_short_s_kind_of_match_written_out_counts_as_mode():
-    draft = ShortDraft(titles=["{name} rompe el lobby privado 3v3"] * TITLES, caption="Define como {name} en lobby privado 3v3.")
+    draft = ShortDraft(titles=["{name} rompe el SSL 2v2"] * TITLES, caption="Define como {name} en SSL 2v2.")
 
     text = FakeLlm(draft).write(PRIVATE)
 
-    assert text.title == "SirRex rompe el lobby privado 3v3"
-    assert text.youtube_description.startswith("Define como SirRex en lobby privado 3v3.")
+    assert text.title == "SirRex rompe el SSL 2v2"
+    assert text.youtube_description.startswith("Define como SirRex en SSL 2v2.")
 
 
-def test_a_ranked_short_may_say_ssl():
+@pytest.mark.parametrize("playlist", [RANKED_PLAYLIST, PRIVATE_PLAYLIST])
+def test_a_short_may_say_ssl_as_its_players_are(playlist):
     draft = ShortDraft(titles=["Así se juega en SSL, por {name}"] * TITLES, caption=CAPTION)
 
-    assert FakeLlm(draft).write().title == "Así se juega en SSL, por SirRex"
+    assert FakeLlm(draft).write(ShortFacts("SirRex", 2, playlist)).title == "Así se juega en SSL, por SirRex"
 
 
 def test_the_settings_text_of_a_private_short_has_its_mode_and_hashtags():
     text = no_answer().write(PRIVATE)
 
-    caption = fill(SHORTS.caption, name="SirRex", mode="lobby privado 3v3")
-    assert text.youtube_description == f"{caption}\n\n#RocketLeague #Shorts #RL #3v3"
-    assert text.title in {fill(phrase, name="SirRex", goals=2, mode="lobby privado 3v3")
+    caption = fill(SHORTS.caption, name="SirRex", mode="SSL 2v2")
+    assert text.youtube_description == f"{caption}\n\n#RocketLeague #Shorts #SSL #RL"
+    assert text.title in {fill(phrase, name="SirRex", goals=2, mode="SSL 2v2")
                           for phrase in SHORTS.several_goals_phrases}

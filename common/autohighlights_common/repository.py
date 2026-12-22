@@ -103,7 +103,9 @@ NEXT_UNUSED_WITH_FILES_QUERY = """
 # The replays no video uses that a new video may use, with the parameters `_eligible` gives: played since a date, in
 # one of the playlists, long enough, and with one of the listed players. A private one needs all its players'
 # accounts, 3 on each team. Of the replays of one game, only the first one saved counts, and none once a video uses
-# one of them.
+# one of them. Two replays are of one game when they share its rocket_league_id, or when they have the same players and
+# were played closer together than the shorter one lasts, as the same players can't be in two games at once: a
+# tournament's referee can upload one game twice, with two IDs.
 ELIGIBLE_REPLAYS = f"""
     FROM matches
     WHERE status = '{MatchStatus.PENDING}' AND duration_seconds >= %(min_seconds)s AND played_at >= %(since)s
@@ -114,7 +116,10 @@ ELIGIBLE_REPLAYS = f"""
           WHERE concat(pro ->> 'platform', ':', pro ->> 'platform_id') = ANY(%(accounts)s))
       AND NOT EXISTS (
           SELECT 1 FROM matches AS same_game
-          WHERE same_game.rocket_league_id = matches.rocket_league_id
+          WHERE (same_game.rocket_league_id = matches.rocket_league_id
+                 OR (same_game.player_accounts = matches.player_accounts
+                     AND abs(extract(epoch FROM same_game.played_at - matches.played_at))
+                         < least(same_game.duration_seconds, matches.duration_seconds)))
             AND same_game.id <> matches.id
             AND (same_game.video_id IS NOT NULL
                  OR (same_game.status = '{MatchStatus.PENDING}' AND same_game.id < matches.id)))

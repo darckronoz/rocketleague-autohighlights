@@ -127,6 +127,15 @@ def replay(*pros: ProPlayer, hours_ago: float = 1, seconds: int = 300, game: str
                   NOW - timedelta(hours=hours_ago), seconds, game or replay_id, accounts)
 
 
+def upload(game: Replay, seconds_later: int, seconds: int | None = None,
+           accounts: tuple[str, ...] | None = None) -> Replay:
+    """Another replay of the game's players, with IDs of its own, played `seconds_later`."""
+    replay_id = str(uuid4())
+    return replace(game, ballchasing_id=replay_id, download_url=f"https://example/{replay_id}",
+                   rocket_league_id=replay_id, played_at=game.played_at + timedelta(seconds=seconds_later),
+                   duration_seconds=seconds or game.duration_seconds, player_accounts=accounts or game.player_accounts)
+
+
 def save(matches: MatchRepository, *replays: Replay) -> list[int]:
     for each in replays:
         assert matches.save_replay(each)
@@ -239,6 +248,35 @@ def test_a_game_uploaded_twice_counts_once_and_not_at_all_once_a_video_uses_it(m
     matches.create_video(TOM, [first])
 
     assert [saved.match_id for saved in matches.unused_replays(ELIGIBLE)] == [other]
+
+
+def test_a_game_uploaded_twice_with_two_ids_counts_once_by_its_players_and_not_at_all_once_a_video_uses_it(matches):
+    game = replay(playlist=PRIVATE_PLAYLIST, accounts=SIX)
+    first, _, rematch = save(matches, game, upload(game, seconds_later=1), upload(game, seconds_later=600))
+    assert {saved.match_id for saved in matches.unused_replays(ELIGIBLE)} == {first, rematch}
+    assert matches.count_unused_replays(ELIGIBLE) == 2
+
+    matches.create_video(TOM, [first])
+
+    assert [saved.match_id for saved in matches.unused_replays(ELIGIBLE)] == [rematch]
+
+
+@pytest.mark.parametrize("seconds_later, seconds, games", [(0, 300, 1), (-1, 300, 1), (199, 200, 1), (-199, 200, 1),
+                                                           (200, 200, 2), (-200, 200, 2)])
+def test_replays_of_the_same_players_are_one_game_while_closer_than_the_shorter_one_lasts(matches, seconds_later,
+                                                                                            seconds, games):
+    game = replay(accounts=SIX, seconds=300)
+    save(matches, game, upload(game, seconds_later, seconds))
+
+    assert len(matches.unused_replays(ELIGIBLE)) == games
+
+
+def test_replays_played_at_once_are_of_other_games_without_the_same_known_players(matches):
+    game = replay(accounts=SIX)
+    unknown = replay()
+    save(matches, game, upload(game, 0, accounts=SIX[:5] + ("steam:7",)), unknown, upload(unknown, 0))
+
+    assert len(matches.unused_replays(ELIGIBLE)) == 4
 
 
 def test_the_other_replay_of_a_game_can_be_used_when_the_first_one_fails(matches):

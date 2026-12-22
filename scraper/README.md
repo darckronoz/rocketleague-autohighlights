@@ -36,9 +36,9 @@ The rules are in `[scraper]` in `settings.toml`, and the code in `grouping.py`:
 - **The length.** The limit counts the end card: the replays add up to at most 14:45, so no video passes 15:00.
 - **Never twice.** A replay goes in one video only, even with several listed players in it. Two uploads of one game count as one: those that share its `rocket_league_id`, and those with the same players played closer together than the shorter one lasts, as the same players can't be in two games at once. A tournament's referee can upload each game twice, with two IDs, a second apart.
 
-The video's player is stored with the name they had in its newest match. The logs show the name of the list.
+The video's player is stored with the name they had in its newest match. The logs show the name of the list, and so do the titles, descriptions, thumbnails and shorts, for every listed player in them, so a pro who plays under an alias still shows under their own name (see the metadata job's [name](../metadata/README.md#the-name)).
 
-The titles, the shorts' text and the intro still say ranked, so the example's `playlists` is `["ranked-doubles"]`. Add `"private"` first once they are about the match's playlist.
+`playlists` takes only `private` and `ranked-doubles`: the texts and the intro say only what is true of these (see the metadata job's [kinds](../metadata/README.md#what-is-true-of-each-kind)).
 
 ## A video that lost a match
 

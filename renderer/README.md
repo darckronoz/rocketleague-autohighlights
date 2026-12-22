@@ -22,7 +22,7 @@ On each run it:
    - The times of both logs are counted back from the moment the renderer asked OBS to stop, where the video ends. The start of the recording is not used: OBS reports it late, by its encoder's delay (about 0.3 s).
    - A demolished car stays in a replay, hidden until it respawns. The plugin logs it as out of play.
    - It also saves the replay's goals as `<ballchasing_id>.events.json`, each with its scorer and its time in the video. Shorts are cut from them. See [goal events](#goal-events).
-8. Records the video, its two logs and its events file in `match_files`, for the [cleaner](../cleaner/README.md). Sets the match to `rendered` and stores every player of the replay in `replay_players`, with the names the game shows and the followed pro marked as the POV. The editor puts them in its intro. In the same transaction it saves the goals in the DB, for the shorts (see [goal events](#goal-events)).
+8. Records the video, its two logs and its events file in `match_files`, for the [cleaner](../cleaner/README.md). Sets the match to `rendered` and stores every player of the replay in `replay_players`, with the names the game shows, the followed pro marked as the POV, and each one's ballchasing account, from the stats the downloader stored, so the texts can give them the name the scraper's list gives them. The editor puts them in its intro. In the same transaction it saves the goals in the DB, for the shorts (see [goal events](#goal-events)).
 
 If there is no `downloaded` match, it prints a message and exits without error.
 

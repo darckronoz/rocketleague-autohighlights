@@ -179,7 +179,8 @@ def listed_player(entry: str) -> Player:
 
 
 class ScraperSettings(Section):
-    # Who the videos can be about, as "name | platform:id". The ID is what counts: the name is only for the logs.
+    # Who the videos can be about, as "name | platform:id". The ID finds them, and the name is the one the texts give
+    # them.
     players: Annotated[list[str], Field(min_length=1)]
     # ballchasing's playlists, in order of preference.
     playlists: Annotated[list[Playlist], Field(min_length=1)]

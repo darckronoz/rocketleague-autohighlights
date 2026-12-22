@@ -2,15 +2,15 @@
 
 One-shot job that gives one `edited` video its YouTube thumbnail, title and description. The uploader only takes videos that have them. With `--shorts-only`, it gives one rendered short its text and its package, ready to upload by hand, instead (see [Shorts](#shorts)).
 
-A video joins several matches of one player, and the best one goes first (see the [editor](../editor/README.md)). The title, the description and the thumbnail come from that first match.
+A video joins several matches of one player, all of one playlist, and the best one goes first (see the [editor](../editor/README.md)). The title and the thumbnail come from that first match, and the description lists every match.
 
 On each run it:
 
 1. Loads the badge, `<folders.assets>/<badge>`, with `badge` from `[metadata]` in `settings.toml`, and trims the transparent margin around it.
 2. Takes the oldest `edited` video that has no title yet, and locks its row until the run ends. Rows locked by another metadata job are skipped.
-3. Reads the POV log the renderer saved next to the first match's render, `<folders.renders>/<ballchasing_id>.pov.csv`, and picks the thumbnail's moment from it (see [the moment](#the-moment)). If that match has none, it tries the next one.
+3. Reads how long each match's render is, `<folders.renders>/<ballchasing_id>.mp4`, for the description. Then reads the POV log the renderer saved next to the first match's render, `<folders.renders>/<ballchasing_id>.pov.csv`, and picks the thumbnail's moment from it (see [the moment](#the-moment)). If that match has none, it tries the next one.
 4. Cuts that frame out of the match's render, `<folders.renders>/<ballchasing_id>.mp4`, which has no boost HUD or intro on it. The frame is zoomed `zoom` times on the car and the ball (1.5 in the example), which leaves out the game's scoreboard and boost meter, and scaled to `thumbnail_width` x `thumbnail_height` (1280x720 in the example).
-5. Draws the thumbnail with headless Chromium, in the channel's language: the frame, with the badge and the POV player's name in a band across the top. The page is the editor's `overlays/thumbnail.html`, so it has the videos' look (see the editor's [overlays](../editor/README.md#overlays)).
+5. Draws the thumbnail with headless Chromium, in the channel's language: the frame, with the badge and the player's name (see [the name](#the-name)) in a band across the top. The page is the editor's `overlays/thumbnail.html`, so it has the videos' look (see the editor's [overlays](../editor/README.md#overlays)).
 6. Saves it as `<folders.thumbnails>/<video id>.png`. It is drawn in the work folder `<folders.thumbnails>/.partial/<video id>/` first, then moved there once complete, and the work folder is deleted.
 7. Records the thumbnail in `video_files`, for the [cleaner](../cleaner/README.md), and stores the title and the description (see [the title and description](#the-title-and-description)), then prints the POV player, the moment, the title, the description and how long it took.
 
@@ -45,38 +45,80 @@ seconds_to_end,car_x,car_y,car_z,car_pitch,car_yaw,car_roll,car_on_ground,car_on
 
 The job projects the car and the ball through the camera to see where they show in the frame.
 
+## The name
+
+The titles, descriptions, thumbnails and shorts give each player the name the scraper's list gives their account, in `players` of `[scraper]` in `settings.toml`: `Dark` for the player whose in-game name is `Mohammed`, say. A player who isn't listed keeps the name the game shows, the one the video's intro shows. The renderer stores each player's ballchasing account in `replay_players` for this. Of a match rendered before it did, only the video's player is known by their account.
+
+`<` and `>` are dropped from a name, because YouTube does not allow them, and runs of spaces are squeezed. The list of matches and the shorts drop `#` too, so that a name never adds a hashtag.
+
 ## The title and description
 
-An LLM writes them, on this PC (see [llm](../llm/README.md)), about the video's first match. It writes them in `channel.language`, in one of two tones:
+An LLM writes them, on this PC (see [llm](../llm/README.md)), in `channel.language`. A video's matches are all of one playlist, `ranked-doubles` or `private`, and its text says only what is true of that kind of match (see [what is true of each kind](#what-is-true-of-each-kind)).
 
-- **A good match**, when the player won it: positive, in the style of `title_phrases` in `[metadata]` of `settings.toml`. `title_tag`, such as ` | Rocket League competitivo de alto nivel`, is added when the title stays within YouTube's 100 characters.
-- **A bad match**, when they lost or drew it, and so every match of the video: light teasing about the match, in the style of `bad_title_phrases`, without the tag.
+### The title
 
-Whether they won is `on_winning_team` of the player in `pro_players`, which the scraper took from ballchasing.
+Each video's title is of one of two styles, drawn at random:
+
+- **A fact title**, 1 time in `fact_title_one_in` of `[metadata]` (3 in the example). It says a fact of the video, with the name at most 2 words in, so that phones don't cut it off. The facts, from the most preferred:
+  1. Another listed player of the first match: a rival, on the other team, or a teammate, on the player's, said with a word of `rival` or `teammate` in `[metadata.words]`, such as `contra` or `junto a`. Of several, one is chosen at random.
+  2. A stat of the player's in the first match that reaches `[metadata.standout]` (5 goals, 5 saves or 10 flip resets in the example), always said to be of one match, with a word of `one_match` such as `una partida`, as it isn't the whole video's. Or that the first match went to overtime, with a word of `overtime`.
+  3. The video's format: its kind of match, `{mode}`, and how many matches it has. Every video has it.
+- **A hook**, the other times. It grabs attention at once without a fact, such as `Zen demuestra por qué es el mejor del mundo`, with the name anywhere.
+
+And of one of two tones:
+
+- **A good match**, when the player won their first match, their best one: positive, in the style of `[metadata.titles]`.
+- **A bad match**, when they lost or drew it, and so every match of the video: light teasing about the match, in the style of `[metadata.bad_titles]`.
+
+Whether they won is `on_winning_team` of the player in `pro_players`, which the scraper took from ballchasing. `title_ending`, ` | Rocket League`, is added when the title stays within YouTube's 100 characters. A title of up to 70 characters with it isn't cut off on phones, so those are preferred.
+
+### The description
+
+A text for the viewer, on what they can learn from the player, that ends with the call to follow the channel, in the style of `learning`:
+
+> Si quieres aprender a jugar como un PRO, mira cómo Dark se posiciona, rota y decide cada jugada en ranked 2v2.
+>
+> Síguenos y no te pierdas ningún video: hoy es Dark, mañana puedes ser tú 🔔
+
+It promises what any professional can teach, such as positioning, rotations and decisions, and what the player's stats in the first match prove: finishing, from the standout goals, defending, from the standout saves, and flip resets, from one. Then the job adds the list of the video's matches, in the order they play:
+
+```text
+Partidas:
+0:00 Partida 1: Dark, Atow vs. Zen, Vatira (noviembre de 2026)
+5:13 Partida 2: Dark, Atow vs. Zen, Vatira (noviembre de 2026)
+```
+
+Each line is a `match_line` under `matches_heading`: when the match starts in the video, its teams, the player's first, and the month, of `months`, and year it was played, in UTC. Never the score. The editor joins the renders whole, so a match starts when the renders before it end, rounded up so that a click lands in it.
 
 ### What the LLM is told
 
-That the video has several matches, and that it writes about the first, the player's best one. The tone, 8 example phrases of that tone chosen at random, the `description` of the settings as an example, and what the player did in that match: goals, assists, saves, shots, flip resets, demolitions, whether they had the most or the fewest points, and whether there was overtime. The [downloader](../downloader/README.md) stores those stats in `replay_stats`. The description says it is about the first match, as the stats are not those of the whole video.
+That the video has several whole matches of its kind, said in English in the code (ranked 2v2 matches in SSL, or 3v3 matches in a private lobby that nothing says were of a tournament or a scrim), what `{mode}` becomes, and the kind's `banned_words`. The style and the tone, with 8 example titles of them chosen at random: hooks, or the titles of the video's facts. For a fact title, the facts, from the best, and the words of `[metadata.words]`. The skills the learning text can promise, with the stats that prove them, and `learning` as an example.
 
-It is never told the score or who won, so it can't give them away. It is never told a name either: it writes `{name}`, and the job puts the POV player's in-game name there, the one the video's intro shows. So it can't misspell a name, and a name can't give it orders. `<` and `>` are dropped from the name, because YouTube does not allow them.
+It is never told the score or who won, so it can't give them away. It is never told a name either: it writes `{name}`, and `{rival}` or `{teammate}` in a fact title, and the job puts the names there. So it can't misspell a name, and a name can't give it orders. A title's numbers are placeholders too, such as `{goals}`.
 
 ### What is checked
 
-It writes 5 titles and a description each time. A title can't be used if it:
+It writes 5 titles and a learning text each time. A title can't be used if it:
 
-- doesn't have `{name}` exactly once, or has another brace, `<`, `>` or a link
-- is longer than 100 characters with the name
-- has a number that is not in the stats, or a score such as `4-3`
-- has one of `banned_words` in `[metadata.llm]`: words that tell who won, and insults
-- copies an example phrase
+- doesn't have `{name}` exactly once, or has a placeholder its style can't have, another brace, `<`, `>`, a number of its own or a link
+- is a fact title that says none of the video's facts as `[metadata.words]` says them: a rival without a rival word, or with a teammate word, a stat not said to be of one match, or overtime when there was none. Or it has more than 2 words before the name
+- is longer than 100 characters with the names
+- has one of `banned_words` in `[metadata.llm]`: words that tell who won, insults, moves no video's data can show, and words such as `nuevo` or `reciente`, as a match may be old. Or one of the kind's `banned_words`, such as `ranked` or `SSL` for a private lobby
+- copies an example
 
-The description follows the same rules, except that it can have the name any number of times or not at all, and up to 5,000 bytes. The job picks one of the titles that can be used, at random, and leaves out those the player already had if it can.
+Of the titles that can be used, those one word or less from a title the player already had, changed, added or left out, are left out. If that leaves none, the job asks again. Of the rest, it takes those of the most preferred facts, then those that fit 70 characters with the ending, and picks one at random.
 
-The checks can't tell a wrong sentence from a right one: a number of one stat given to another, a number in words or a clumsy phrase gets through.
+The learning text follows the same rules, except that it can have the name any number of times or not at all, and `{mode}`. Its only numbers are those of the stats it was told, each in a sentence that says it is of one match. With the list of matches, the description is up to 5,000 bytes.
+
+The checks can't tell a wrong sentence from a right one: a number in words or a clumsy phrase gets through.
 
 ### When it writes nothing usable
 
-If the description or all 5 titles can't be used, the job asks again, up to `retries` times in `[metadata.llm]`. If Ollama gives no answer, it waits 5 s before each retry. After the last one, the title is one of the example phrases of the match's tone, one the player didn't have yet if there is one left, and the description is `description`. The job saves why in the video's `warning`, which the orchestrator shows, and the video goes on as usual. A match without stats goes straight there.
+If the learning text or all 5 titles can't be used, the job asks again, up to `retries` times in `[metadata.llm]`. If Ollama gives no answer, it waits 5 s before each retry. After the last one, the title is one of the settings' titles of the match's tone and the video's style: a hook, or a title of the most preferred facts that has one the player didn't have yet, one word or more apart. Once they all had one, a title is used again. The description is `learning` and the list of matches. The job saves why in the video's `warning`, which the orchestrator shows, and the video goes on as usual. A match without stats goes straight there.
+
+### What is true of each kind
+
+`[metadata.ranked]` and `[metadata.private]` say what the texts can say of the matches of each playlist: `mode`, the kind of match where a text has `{mode}`, such as `ranked 2v2` or `lobby privado 3v3`, the `banned_words` that would be false of them, and the hashtags of their shorts. ballchasing doesn't say whether a private match was of a tournament or a scrim, so the text of a private video never says so, nor `ranked`, `SSL` or `final`. The settings' texts are for both kinds: they can't have the banned words of either, and say what only one can with `{mode}`.
 
 ## Shorts
 
@@ -93,20 +135,20 @@ If there is no rendered short, it prints a message and exits without error. Noth
 
 ### The shorts' text
 
-The LLM writes 5 titles and a caption in `channel.language`. The titles are hooks that stop the scroll: bold and a bit provocative, never mean. It is told that the short shows goals from one ranked match, and only that `{name}` scored them and how many there are, with 8 example titles for that kind of short and the `caption` of `[metadata.shorts]` as examples. The job then:
+The LLM writes 5 titles and a caption in `channel.language`. The titles are hooks that stop the scroll: bold and a bit provocative, never mean. The caption is a short text on what the viewer can learn from the goals, with the call to follow the channel. It is told that the short shows goals from one match of its kind, what `{mode}` becomes and the kind's `banned_words` (see [what is true of each kind](#what-is-true-of-each-kind)), and only that `{name}` scored them and how many there are, with 8 example titles for that kind of short and the `caption` of `[metadata.shorts]` as examples. The job then:
 
 - Picks one of the titles that can be used at random, and leaves out those of earlier shorts if it can. The full videos' titles don't count.
-- Puts the name in: the POV player's in-game name in the short's match, else the player of the video the match is in, without `<`, `>` or `#`. A name longer than `max_name_length` (16 in the example) shows in the title as `name_stand_in`, `un PRO`, with a capital at the start: `Un PRO ...`. The caption keeps the full name.
+- Puts the name in (see [the name](#the-name)): the one the scraper's list gives the player, else the POV player's in-game name in the short's match, else the player of the video the match is in, without `<`, `>` or `#`. A name longer than `max_name_length` (16 in the example) shows in the title as `name_stand_in`, `un PRO`, with a capital at the start: `Un PRO ...`. The caption keeps the full name.
 - Builds each platform's text, with a blank line between its parts:
-  - **YouTube**: the title, and a description of the caption and `youtube_hashtags`.
-  - **Instagram** and **TikTok**: one caption of the title, the caption and `instagram_hashtags` or `tiktok_hashtags`.
+  - **YouTube**: the title, and a description of the caption and `youtube_hashtags` of the match's kind.
+  - **Instagram** and **TikTok**: one caption of the title, the caption and `instagram_hashtags` or `tiktok_hashtags` of the match's kind.
 
-The titles are checked as the full videos' are (see [what is checked](#what-is-checked)), with the goals as the only number they may give. The caption is checked as the description is. `banned_words` also holds the claims no short can back up, such as `doble toque`, `remontada` or `récord`. On top of that:
+The titles have `{name}` exactly once, and no other brace but `{mode}`, `<`, `>`, link, score or banned word, of the LLM or of the match's kind, and copy no example. The goals are the only number they may give. The caption is checked as the learning text is. `banned_words` also holds the claims no short can back up, such as `doble toque`, `remontada` or `récord`. On top of that:
 
 - No `#`: hashtags come only from the settings, at most 4 per platform.
 - Each platform's text fits: the title 100 characters, the YouTube description 5,000 bytes, and the Instagram and TikTok captions 2,000 characters, counted as TikTok does, with an emoji as 2.
 
-As with the videos, the job asks again up to `retries` times. After the last one, the title is one of the settings' phrases for that kind of short, `one_goal_phrases` or `several_goals_phrases`, with `{goals}` filled in. It leaves out those of earlier shorts if it can, and the caption is `caption`. The log shows a `Warning:` line with why. The settings are checked to fit every platform with the longest names a title shows, so this text fits.
+As with the videos, the job asks again up to `retries` times. After the last one, the title is one of the settings' phrases for that kind of short, `one_goal_phrases` or `several_goals_phrases`, with `{goals}` and `{mode}` filled in. It leaves out those of earlier shorts if it can, and the caption is `caption`. The log shows a `Warning:` line with why. The settings are checked to fit every platform with the longest names a title shows and each kind's mode and hashtags, so this text fits.
 
 ### The package
 
@@ -134,15 +176,16 @@ Both text files are made from the text saved in the DB, so every run writes them
 
 ### When a short fails
 
-- **The short's own fault**: its video changed since it was made (another size, in bytes or pixels, or ffprobe can't read it), its folder holds other files, `ready/` has a folder by its key that isn't its package, its player's name has nothing to show, its match has no POV player and is in no video, or the settings' text doesn't fit. It's set to `failed`, with `failed_stage = metadata` and the reason in `error`, and the log shows a `Warning:` line. Its files stay where they are, and the job exits without error. `attempts` stays the editor's count of render tries.
+- **The short's own fault**: its video changed since it was made (another size, in bytes or pixels, or ffprobe can't read it), its folder holds other files, `ready/` has a folder by its key that isn't its package, its player's name has nothing to show, its match has no POV player and is in no video, or no playlist of `[metadata.ranked]` and `[metadata.private]`, or the settings' text doesn't fit. It's set to `failed`, with `failed_stage = metadata` and the reason in `error`, and the log shows a `Warning:` line. Its files stay where they are, and the job exits without error. `attempts` stays the editor's count of render tries.
 - **Its video is missing**, and there is no package: the job exits with code 78 and the short stays `rendered`. A wrong `folders.shorts` looks the same.
 - **ffprobe was stopped by a signal**, such as when memory runs out: code 75. **A disk or DB error**: code 78. The short stays `rendered`.
 - **The job is stopped after the move but before the DB**: the next run finds the package in `ready/`, checks that its video has the bytes the editor measured and that its text files are those the saved text gives, and sets the short `ready`.
 
 ## Failures
 
-- **No match of the video has a moment for the thumbnail**: the player never hits the ball with it in front of their car and in the frame, the POV log is missing or broken (not a UTF-8 CSV file, or a row that is not a POV sample, such as a camera FOV outside 0 to 180), or ffmpeg or ffprobe cannot read the render. The video is set to `failed`, with what was wrong with each match in its `error` column, and the job exits with code 1. Its replays stay used: see [how to use them again](../db/README.md#use-a-replay-again).
-- **The first match has no POV player, or their name is too long for any title**: the video is set to `failed`, as above. The title is written before the thumbnail is saved, so a name too long for any title leaves no thumbnail behind.
+- **No match of the video has a moment for the thumbnail**: the player never hits the ball with it in front of their car and in the frame, or the POV log is missing or broken (not a UTF-8 CSV file, or a row that is not a POV sample, such as a camera FOV outside 0 to 180). The video is set to `failed`, with what was wrong with each match in its `error` column, and the job exits with code 1. Its replays stay used: see [how to use them again](../db/README.md#use-a-replay-again).
+- **ffprobe cannot read a match's render**: the description needs every match's length, so the video is set to `failed`, as above.
+- **A match has no POV player or no date, the matches aren't all of one playlist of `[metadata.ranked]` and `[metadata.private]`, or the player's name is too long for any title**: the video is set to `failed`, as above. The text is written before the thumbnail is saved, so none of these leaves a thumbnail behind.
 - **ffmpeg cannot cut the frame out of the render**: the video is set to `failed`, with the end of ffmpeg's output in its `error` column.
 - **The LLM can't be reached, or writes nothing usable**: the video doesn't fail (see [above](#when-it-writes-nothing-usable)).
 - **Anything else**: nothing is written to the DB, so the video stays as it is. The exit code says what kind of error it was (see [common's exit codes](../common/README.md#exit-codes)):

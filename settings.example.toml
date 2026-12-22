@@ -49,8 +49,9 @@ language = "es"
 # of them, all of one playlist.
 [scraper]
 # Who the videos can be about, as "name | platform:id", with the platform and ID as ballchasing shows them in the
-# player's page, such as ballchasing.com/player/steam/76561198144145654. The ID is what counts: the name is only for
-# the logs. The platform is one of steam, epic, ps4, xbox or switch.
+# player's page, such as ballchasing.com/player/steam/76561198144145654. The ID finds them, and the name is the one the
+# logs, titles, descriptions, thumbnails and shorts give them, even when they play under an alias. The platform is one
+# of steam, epic, ps4, xbox or switch.
 players = [
     "Zen | steam:76561198144145654",
     "Dark | steam:76561198423103230",
@@ -326,7 +327,7 @@ youtube_hashtags = ["#RocketLeague", "#Shorts", "#RL", "#3v3"]
 instagram_hashtags = ["#RocketLeague", "#Reels", "#RL", "#Gaming"]
 tiktok_hashtags = ["#RocketLeague", "#RL", "#fyp", "#gaming"]
 
-# The LLM that writes the titles and descriptions from the POV player's stats. It runs on this PC, in Docker, with
+# The LLM that writes the titles and descriptions from what is true of the video. It runs on this PC, in Docker, with
 # Ollama (see llm/README.md).
 [metadata.llm]
 # A model of https://ollama.com/library. A run downloads it the first time.
@@ -404,8 +405,8 @@ min_air_height = 300.0
 max_car_over_ball = 0.5
 
 # The text of each short, for YouTube Shorts, Instagram Reels and TikTok (see [shorts]). The LLM of [metadata.llm]
-# writes it in the style of these phrases and caption, with more of a hook than the videos' titles, and says only who
-# scored and how many goals, all in one match. When it writes nothing usable, the text comes from here. Its hashtags
+# writes it in the style of these phrases and caption, as hooks for a viral clip, and says only who scored and how many
+# goals, all in one match. When it writes nothing usable, the text comes from here. Its hashtags
 # come from its kind of match (see [metadata.ranked]).
 [metadata.shorts]
 # Titles for a short of one goal, and of several goals, all from one match. {name} is the player's name, exactly once,

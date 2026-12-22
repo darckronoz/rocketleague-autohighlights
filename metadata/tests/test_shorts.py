@@ -233,7 +233,7 @@ def test_a_job_stopped_after_the_move_leaves_a_package_the_next_run_checks_and_k
     assert db.short.state == ShortState.READY
     assert ready_files(shorts_dir) == left
     assert [path.name for path in (shorts_dir / READY_DIR_NAME).iterdir()] == [KEY]
-    assert "Package:   made before the job stopped, checked and kept" in capsys.readouterr().out
+    assert "Found:     the package of a stopped run, checked and kept" in capsys.readouterr().out
 
 
 def test_text_files_a_stopped_job_half_wrote_are_written_again(db, shorts_dir):

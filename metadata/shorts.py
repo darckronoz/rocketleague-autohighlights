@@ -108,7 +108,7 @@ def make_package(short: Short, highlights: HighlightRepository, shorts_dir: Path
             fail(highlights, short, f"{ready} is not the package of this short: {problem}.")
             return None
         highlights.mark_short_ready(short.id, package_path, f"{package_path}/{video.name}")
-        print("Package:   made before the job stopped, checked and kept")
+        print("Found:     the package of a stopped run, checked and kept")
         return ready
 
     if not video.is_file():

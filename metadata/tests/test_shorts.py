@@ -26,7 +26,7 @@ from autohighlights_common.highlights import (
     SourcePlay,
 )
 from autohighlights_common.jobs import JobExit
-from autohighlights_common.matches import RANKED_PLAYLIST, MatchPlayer, Player
+from autohighlights_common.matches import PRIVATE_PLAYLIST, RANKED_PLAYLIST, MatchPlayer, Player
 from autohighlights_common.settings import MetadataJobSettings, fill
 from autohighlights_common.testing import example_settings
 
@@ -149,8 +149,14 @@ def db(made) -> FakeHighlights:
                                 video_path=f"rendered/{KEY}/short.mp4", media=made[1]))
 
 
-def package(db: FakeHighlights, shorts_dir: Path, *answers: ShortDraft | LlmError) -> None:
-    package_next(db, shorts_dir, SETTINGS, FakeLlm(*answers))
+def package(db: FakeHighlights, shorts_dir: Path, *answers: ShortDraft | LlmError,
+            settings: MetadataJobSettings = SETTINGS) -> None:
+    package_next(db, shorts_dir, settings, FakeLlm(*answers))
+
+
+def listing(*players: str) -> MetadataJobSettings:
+    """The settings, with the scraper's list of `players`."""
+    return SETTINGS.model_copy(update={"scraper": SETTINGS.scraper.model_copy(update={"players": list(players)})})
 
 
 def ready_files(shorts_dir: Path) -> dict[str, bytes]:
@@ -331,13 +337,42 @@ def test_the_name_is_the_video_s_player_s_when_no_player_is_marked_as_recorded(d
     assert db.short.metadata["player"] == {"name": "tom"}
 
 
+def test_the_name_is_the_one_the_scraper_s_list_gives_the_video_s_player(db, shorts_dir):
+    package(db, shorts_dir, DRAFT, settings=listing("Dark(?) | steam:76561198000000001"))
+
+    assert db.short.metadata["player"] == {"name": "Dark(?)"}
+    assert db.short.metadata["youtube"]["title"] == "Dark(?) no tiene freno"
+
+
+def test_the_name_of_a_short_whose_match_is_in_no_video_comes_from_its_pov_s_account(db, shorts_dir):
+    pov = MatchPlayer("Sir<Rex>", "blue", pov=True, platform="epic", platform_id="ab12")
+    db.sources = dataclasses.replace(SOURCES, players=(PLAYERS[0], pov), video_id=None, player=None)
+
+    package(db, shorts_dir, DRAFT, settings=listing("Zen | epic:ab12"))
+
+    assert db.short.metadata["player"] == {"name": "Zen"}
+
+
+def test_a_private_short_s_package_has_the_hashtags_of_private_matches(db, shorts_dir):
+    db.sources = dataclasses.replace(SOURCES, playlist=PRIVATE_PLAYLIST)
+
+    package(db, shorts_dir, DRAFT)
+
+    private = SETTINGS.metadata.private
+    assert db.short.metadata["youtube"]["hashtags"] == private.youtube_hashtags
+    assert db.short.metadata["instagram"]["hashtags"] == private.instagram_hashtags
+    assert db.short.metadata["tiktok"]["hashtags"] == private.tiktok_hashtags
+
+
 @pytest.mark.parametrize("sources, error", [
+    (dataclasses.replace(SOURCES, playlist=None),
+     "Its match's playlist, None, is not one of ranked-doubles, private, so what its text can say is unknown."),
     (dataclasses.replace(SOURCES, players=(MatchPlayer("<#>", "blue", pov=True),)),
-     "The POV player's name '< >' has nothing a title can show."),
+     "The player's name '< >' has nothing a title can show."),
     (dataclasses.replace(SOURCES, players=(MatchPlayer("Rival", "orange"),), video_id=None, player=None),
      "Its match has no POV player and is in no video, so its player's name is unknown."),
 ])
-def test_a_short_whose_player_s_name_has_nothing_to_show_fails_without_text(db, shorts_dir, sources, error):
+def test_a_short_whose_name_or_kind_is_unknown_fails_without_text(db, shorts_dir, sources, error):
     db.sources = sources
 
     package(db, shorts_dir, DRAFT)

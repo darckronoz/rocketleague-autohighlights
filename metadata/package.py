@@ -26,7 +26,7 @@ class Part(BaseModel):
 
 
 class PackagePlayer(Part):
-    # As the game showed it, without < > or #.
+    # As the scraper's list names the player, else as the game showed it, without < > or #.
     name: str
 
 
@@ -98,7 +98,7 @@ class ShortPackage(Part):
 def build_package(short: Short, sources: ShortSources, facts: ShortFacts, text: ShortText,
                   settings: MetadataJobSettings) -> ShortPackage:
     """The document of a rendered short, which comes from `sources`, with `text` written from `facts`."""
-    media, hashtags = short.media, settings.metadata.shorts
+    media, hashtags = short.media, settings.metadata.kinds[facts.playlist]
     return ShortPackage(
         version=FORMAT_VERSION,
         short_key=short.key,

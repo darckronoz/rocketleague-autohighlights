@@ -18,7 +18,7 @@ from pathlib import Path
 
 from autohighlights_common.highlights import HighlightRepository, Short, ShortMedia, ShortState
 from autohighlights_common.jobs import JobExit, check_writable, exit_job, exit_on_error, require_env
-from autohighlights_common.matches import pov_player_name
+from autohighlights_common.matches import pov_player, pov_shown_name, shown_name
 from autohighlights_common.media import MediaError, exit_unless_match_fault, probe_details
 from autohighlights_common.settings import MetadataJobSettings
 
@@ -83,10 +83,17 @@ def write_package(short: Short, highlights: HighlightRepository, settings: Metad
     """The short's document, with its text written. Raises MetadataFailed if it can't have one."""
     sources = highlights.short_sources(short.id)
     print(f"Match:     {sources.ballchasing_id}")
-    name = pov_player_name(sources.players)
-    if name is None and sources.player is None:
+    listed_names = settings.scraper.listed_names
+    if sources.player is not None:
+        name = pov_shown_name(sources.player, sources.players, listed_names)
+    elif (pov := pov_player(sources.players)) is not None:
+        name = shown_name(pov.account, pov.name, listed_names)
+    else:
         raise MetadataFailed("Its match has no POV player and is in no video, so its player's name is unknown.")
-    facts = ShortFacts(plain_name(sources.player.name if name is None else name), len(sources.plays))
+    if sources.playlist not in settings.metadata.kinds:
+        raise MetadataFailed(f"Its match's playlist, {sources.playlist}, is not one of "
+                             f"{', '.join(settings.metadata.kinds)}, so what its text can say is unknown.")
+    facts = ShortFacts(plain_name(name), len(sources.plays), sources.playlist)
     print(f"Goals:     {facts.goals} of {facts.name}")
     text = write_short_text(facts, highlights.short_titles(), settings, ask_llm)
     print(f"Title:     {text.title}")

@@ -313,6 +313,14 @@ def test_create_video_makes_its_matches_ready_for_the_player(matches):
         assert (match.id, match.video_id, match.player) == (ids[0], video_id, POTATO)
 
 
+def test_a_match_says_its_playlist_and_when_it_was_played(matches):
+    game = replay(playlist=PRIVATE_PLAYLIST, accounts=SIX, hours_ago=5)
+    video_id = matches.create_video(TOM, save(matches, game))
+
+    with matches.claim_next(MatchStatus.READY) as match:
+        assert (match.video_id, match.playlist, match.played_at) == (video_id, PRIVATE_PLAYLIST, game.played_at)
+
+
 def test_create_video_makes_nothing_if_a_match_is_already_used(matches):
     ids = save(matches, replay(), replay())
     matches.create_video(TOM, ids[:1])
@@ -454,7 +462,8 @@ def test_an_upload_keeps_its_slot_until_the_video_fails(matches):
     upload = matches.next_upload()
     assert (upload.title, upload.publish_at, upload.session_uri) == ("Title", NOW, "https://session")
     assert matches.taken_slots(NOW) == {NOW}
-    assert matches.video_titles() == {"Title"}
+    assert matches.video_titles(TOM) == {"Title"}
+    assert matches.video_titles(POTATO) == set()
     assert matches.video_progress(video_id).warning == "From the settings"
 
     matches.mark_video_failed(video_id, "refused")
@@ -890,12 +899,12 @@ def test_a_short_s_sources_say_where_it_comes_from_and_its_match_s_video_while_i
     players = (MatchPlayer("tom", "blue", pov=True),)
     plays = tuple(SourcePlay(play, 1, 300) for play in short.plays)
 
-    assert highlights.short_sources(short.id) == ShortSources(ballchasing_id, players, plays, video_id,
+    assert highlights.short_sources(short.id) == ShortSources(ballchasing_id, PLAYLIST, players, plays, video_id,
                                                               Player(TOM.name, TOM.platform, TOM.platform_id))
 
     matches.mark_match_failed(match_of(matches, video_id, short.match_id), "Its boost timeline is broken.")
 
-    assert highlights.short_sources(short.id) == ShortSources(ballchasing_id, players, plays, None, None)
+    assert highlights.short_sources(short.id) == ShortSources(ballchasing_id, PLAYLIST, players, plays, None, None)
     with pytest.raises(LookupError, match="Short 404 does not exist"):
         highlights.short_sources(404)
 

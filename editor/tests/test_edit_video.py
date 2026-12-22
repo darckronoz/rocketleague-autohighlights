@@ -10,7 +10,7 @@ from uuid import UUID
 import pytest
 
 from autohighlights_common.jobs import JobExit
-from autohighlights_common.matches import Match, MatchPlayer, Player
+from autohighlights_common.matches import PRIVATE_PLAYLIST, RANKED_PLAYLIST, Match, MatchPlayer, Player
 from autohighlights_common.media import VideoInfo
 from autohighlights_common.settings import EditorJobSettings
 from autohighlights_common.testing import example_settings
@@ -25,8 +25,8 @@ SECONDS = 5
 OUTRO_SECONDS = 5
 
 
-def match(match_id: int, players: tuple[MatchPlayer, ...] = PLAYERS) -> Match:
-    return Match(match_id, 7, UUID(int=match_id), "https://example/replay", None, players)
+def match(match_id: int, players: tuple[MatchPlayer, ...] = PLAYERS, playlist: str | None = RANKED_PLAYLIST) -> Match:
+    return Match(match_id, 7, UUID(int=match_id), "https://example/replay", None, players, playlist=playlist)
 
 
 def video(*matches: Match) -> Video:
@@ -49,7 +49,7 @@ def test_a_video_has_every_match_in_order_and_one_outro(tmp_path, monkeypatch):
     original = edit_video.OverlayRenderer.render
 
     def spy(self, page, query, info, folder):
-        drawn.append((page, dict(query).get("number")))
+        drawn.append((page, dict(query).get("number"), dict(query).get("header")))
         return original(self, page, query, info, folder)
 
     monkeypatch.setattr(edit_video.OverlayRenderer, "render", spy)
@@ -58,11 +58,13 @@ def test_a_video_has_every_match_in_order_and_one_outro(tmp_path, monkeypatch):
     for match_id in (1, 2):
         render(tmp_path, match_id)
 
-    info = edit(find_renders(video(match(2), match(1)), tmp_path), tmp_path / "7.mp4", work_dir, SETTINGS)
+    private = [match(2, playlist=PRIVATE_PLAYLIST), match(1, playlist=PRIVATE_PLAYLIST)]
+    info = edit(find_renders(video(*private), tmp_path), tmp_path / "7.mp4", work_dir, SETTINGS)
 
     assert info.seconds == pytest.approx(2 * SECONDS + OUTRO_SECONDS, abs=1 / 30)
     assert (tmp_path / "7.mp4").is_file()
-    assert drawn == [("intro", "1"), ("intro", "2"), ("outro", None)]
+    header = SETTINGS.editor.texts.private_header
+    assert drawn == [("intro", "1", header), ("intro", "2", header), ("outro", None, None)]
     assert not list(work_dir.glob("overlays_*"))
 
 
@@ -117,6 +119,17 @@ def test_a_match_without_players_or_boost_fails_itself(tmp_path):
         edit(find_renders(video(match(1), match(2)), tmp_path), tmp_path / "7.mp4", tmp_path, SETTINGS)
 
     assert (no_players.value.match.id, no_boost.value.match.id) == (1, 2)
+
+
+@pytest.mark.parametrize("playlist", [None, "ranked-standard"])
+def test_a_match_of_no_playlist_the_intro_has_a_header_for_fails_itself(tmp_path, playlist):
+    for match_id in (1, 2):
+        render(tmp_path, match_id)
+
+    with pytest.raises(MatchFailed, match=f"The match's playlist, {playlist}, has no header for the intro") as error:
+        find_renders(video(match(1), match(2, playlist=playlist)), tmp_path)
+
+    assert error.value.match.id == 2
 
 
 @pytest.fixture

@@ -16,7 +16,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, ValidationInfo, field_validator, model_validator
 
 from autohighlights_common.jobs import ORCHESTRATOR_HINT, JobExit, exit_job
-from autohighlights_common.matches import Eligibility, Player
+from autohighlights_common.matches import PRIVATE_PLAYLIST, RANKED_PLAYLIST, Account, Eligibility, Player
 
 # YouTube's limits, which the DB checks too.
 MAX_TITLE_LENGTH = 100
@@ -47,13 +47,8 @@ MAX_LABEL_MARGIN_PERCENT = 25
 # libx264's presets, fastest first.
 X264_PRESETS = Literal["ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow", "slower", "veryslow",
                        "placebo"]
-# The playlists ballchasing filters replays by, as its API reference listed them in December 2026.
-BallchasingPlaylist = Literal[
-    "unranked-duels", "unranked-doubles", "unranked-standard", "unranked-chaos", "private", "season", "offline",
-    "ranked-duels", "ranked-doubles", "ranked-solo-standard", "ranked-standard", "snowday", "rocketlabs", "hoops",
-    "rumble", "tournament", "dropshot", "ranked-hoops", "ranked-rumble", "ranked-dropshot", "ranked-snowday",
-    "dropshot-rumble", "heatseeker",
-]
+# The playlists the videos are made of, as ballchasing names them: the texts say only what is true of these two.
+Playlist = Literal[PRIVATE_PLAYLIST, RANKED_PLAYLIST]
 # The platforms the renderer can find a player of in a replay, as ballchasing names them.
 PLATFORMS = ("steam", "epic", "ps4", "xbox", "switch")
 # A player of the scraper's list: `name | platform:id`, with spaces around the bar allowed.
@@ -107,15 +102,14 @@ def without_hashtags(text: str) -> str:
 
 
 def fill(text: str, **values: object) -> str:
-    """`text` with each {placeholder} named in `values` replaced by its value."""
-    for name, value in values.items():
-        text = text.replace(f"{{{name}}}", str(value))
-    return text
+    """`text` with each {placeholder} named in `values` replaced by its value, in one pass: a value is never filled in
+    again."""
+    return PLACEHOLDER.sub(lambda found: str(values[found[1]]) if found[1] in values else found[0], text)
 
 
-def banned_words_in(text: str, banned_words: Collection[str]) -> list[str]:
-    """Those of `banned_words` that `text` has, as whole words, in any case."""
-    return [word for word in banned_words if re.search(rf"(?<!\w){re.escape(word)}(?!\w)", text, re.IGNORECASE)]
+def words_in(text: str, words: Collection[str]) -> list[str]:
+    """Those of `words` that `text` has, as whole words, in any case."""
+    return [word for word in words if re.search(rf"(?<!\w){re.escape(word)}(?!\w)", text, re.IGNORECASE)]
 
 
 def paragraphs(*texts: str) -> str:
@@ -185,10 +179,11 @@ def listed_player(entry: str) -> Player:
 
 
 class ScraperSettings(Section):
-    # Who the videos can be about, as "name | platform:id". The ID is what counts: the name is only for the logs.
+    # Who the videos can be about, as "name | platform:id". The ID finds them, and the name is the one the texts give
+    # them.
     players: Annotated[list[str], Field(min_length=1)]
     # ballchasing's playlists, in order of preference.
-    playlists: Annotated[list[BallchasingPlaylist], Field(min_length=1)]
+    playlists: Annotated[list[Playlist], Field(min_length=1)]
     # Older games are never used, as YYYY-MM-DD, from midnight UTC.
     since: str
     # The replays of these last days go first. The older ones, back to `since`, come after.
@@ -245,6 +240,11 @@ class ScraperSettings(Section):
         return tuple(listed_player(entry) for entry in self.players)
 
     @property
+    def listed_names(self) -> dict[Account, str]:
+        """The name the list gives each account."""
+        return {player.account: player.name for player in self.listed_players}
+
+    @property
     def since_time(self) -> datetime:
         return datetime.combine(date.fromisoformat(self.since), time(), tzinfo=timezone.utc)
 
@@ -278,12 +278,13 @@ class RendererSettings(Section):
 
 
 class OverlayTexts(Section):
-    # The intro: which match of the video it is, each team's tag, the header with the team size, the POV player's name in
-    # the header and next to it.
+    # The intro: which match of the video it is, each team's tag, the header with the team size for each playlist, the
+    # POV player's name in the header and next to it.
     match_number: Text
     blue_team: Text
     orange_team: Text
-    header: Text
+    ranked_header: Text
+    private_header: Text
     pov_header: Text
     pov_tag: Text
     versus: Text
@@ -301,10 +302,15 @@ class OverlayTexts(Section):
     def match_number_placeholders(cls, text: str) -> str:
         return check_placeholders(text, {"number", "total"}, {"number"})
 
-    @field_validator("header")
+    @field_validator("ranked_header", "private_header")
     @classmethod
     def header_placeholders(cls, text: str) -> str:
         return check_placeholders(text, {"size"})
+
+    @property
+    def headers(self) -> dict[str, str]:
+        """The intro's header for the matches of each playlist, by the playlist."""
+        return {RANKED_PLAYLIST: self.ranked_header, PRIVATE_PLAYLIST: self.private_header}
 
     @field_validator("pov_header")
     @classmethod
@@ -420,29 +426,38 @@ class LlmSettings(Section):
     banned_words: list[Text]
 
 
-# What each list of a short's titles may say: the player's name as {name}, and how many goals the short has as
-# {goals}.
+# What each list of a short's titles may say: the player's name as {name}, how many goals the short has as {goals},
+# and the kind of match as {mode}.
 SHORT_PHRASE_PLACEHOLDERS = {
-    "one_goal_phrases": {"name"},
-    "several_goals_phrases": {"name", "goals"},
+    "one_goal_phrases": {"name", "mode"},
+    "several_goals_phrases": {"name", "goals", "mode"},
 }
+
+
+def check_hashtags(hashtags: list[str]) -> list[str]:
+    """`hashtags`, if each is # and then letters, digits or underscores, and none repeats in any case. Raises ValueError
+    otherwise."""
+    if wrong := [hashtag for hashtag in hashtags if not HASHTAG.fullmatch(hashtag)]:
+        raise ValueError(f"{', '.join(map(repr, wrong))} must be # and then letters, digits or underscores")
+    folded = [hashtag.casefold() for hashtag in hashtags]
+    if repeated := sorted({hashtag for hashtag in hashtags if folded.count(hashtag.casefold()) > 1}):
+        raise ValueError(f"hashtags appear more than once: {', '.join(repeated)}")
+    return hashtags
 
 
 class ShortsMetadataSettings(Section):
     """The text of each short, for YouTube Shorts, Instagram Reels and TikTok. An LLM writes it, in the style of these
-    phrases and this caption, which are its text when the LLM writes nothing usable."""
+    phrases and this caption, which are its text when the LLM writes nothing usable. Each kind of match adds its own
+    hashtags (see KindSettings)."""
 
     # Titles for a short of one goal, and of several goals, all from one match. Each has {name} exactly once.
     one_goal_phrases: Annotated[list[str], Field(min_length=1)]
     several_goals_phrases: Annotated[list[str], Field(min_length=1)]
-    # After the title, on every platform. {name} is the player's name, however long.
+    # After the title, on every platform. {name} is the player's name, however long, and {mode} the kind of match.
     caption: Text
     # A name longer than this shows as name_stand_in in the titles.
     max_name_length: PositiveInt
     name_stand_in: Text
-    youtube_hashtags: Annotated[list[str], Field(max_length=MAX_SHORT_HASHTAGS)]
-    instagram_hashtags: Annotated[list[str], Field(max_length=MAX_SHORT_HASHTAGS)]
-    tiktok_hashtags: Annotated[list[str], Field(max_length=MAX_SHORT_HASHTAGS)]
 
     @field_validator(*SHORT_PHRASE_PLACEHOLDERS)
     @classmethod
@@ -458,7 +473,7 @@ class ShortsMetadataSettings(Section):
     @field_validator("caption")
     @classmethod
     def caption_fits_every_platform(cls, caption: str) -> str:
-        check_placeholders(caption, {"name"})
+        check_placeholders(caption, {"name", "mode"})
         without_angle_brackets(caption)
         return without_hashtags(caption)
 
@@ -469,87 +484,226 @@ class ShortsMetadataSettings(Section):
         without_angle_brackets(stand_in)
         return without_hashtags(stand_in)
 
-    @field_validator("youtube_hashtags", "instagram_hashtags", "tiktok_hashtags")
-    @classmethod
-    def hashtags_are_hashtags(cls, hashtags: list[str]) -> list[str]:
-        if wrong := [hashtag for hashtag in hashtags if not HASHTAG.fullmatch(hashtag)]:
-            raise ValueError(f"{', '.join(map(repr, wrong))} must be # and then letters, digits or underscores")
-        folded = [hashtag.casefold() for hashtag in hashtags]
-        if repeated := sorted({hashtag for hashtag in hashtags if folded.count(hashtag.casefold()) > 1}):
-            raise ValueError(f"hashtags appear more than once: {', '.join(repeated)}")
-        return hashtags
-
-    @model_validator(mode="after")
-    def texts_fit(self) -> Self:
-        """Every title fits YouTube's limit with the longest name a title shows, and the longest title with the caption
-        and the hashtags fits each platform's."""
-        name = "x" * max(self.max_name_length, len(self.name_stand_in))
-        titles = {phrase: fill(phrase, name=name, goals=LARGEST_SHORT_COUNT) for phrase in self.phrases}
-        if too_long := [phrase for phrase, title in titles.items() if len(title) > MAX_TITLE_LENGTH]:
-            raise ValueError(f"{', '.join(map(repr, too_long))} would be longer than YouTube's {MAX_TITLE_LENGTH} "
-                             f"characters with a name of {len(name)} characters")
-        caption = fill(self.caption, name="x" * LONGEST_PLAYER_NAME)
-        longest = max(titles.values(), key=utf16_length)
-        problems = [
-            f"the {platform} caption would be longer than {MAX_CAPTION_LENGTH} characters with the longest title"
-            for platform, hashtags in (("instagram", self.instagram_hashtags), ("tiktok", self.tiktok_hashtags))
-            if utf16_length(short_caption(longest, caption, hashtags)) > MAX_CAPTION_LENGTH
-        ]
-        if len(short_description(caption, self.youtube_hashtags).encode()) > MAX_DESCRIPTION_BYTES:
-            problems.append(f"the YouTube description would be longer than YouTube's {MAX_DESCRIPTION_BYTES} bytes")
-        if problems:
-            raise ValueError(f"{'; '.join(problems)}, and a name of {LONGEST_PLAYER_NAME} characters")
-        return self
-
     @property
     def phrases(self) -> list[str]:
         """Every title phrase, of both lists."""
         return [*self.one_goal_phrases, *self.several_goals_phrases]
 
 
+class KindSettings(Section):
+    """What the texts say of the matches of one playlist: the kind of match, which the settings' texts give as {mode},
+    the words that would be false of it, and the hashtags of its shorts."""
+
+    mode: Text
+    banned_words: list[Text]
+    youtube_hashtags: Annotated[list[str], Field(max_length=MAX_SHORT_HASHTAGS)]
+    instagram_hashtags: Annotated[list[str], Field(max_length=MAX_SHORT_HASHTAGS)]
+    tiktok_hashtags: Annotated[list[str], Field(max_length=MAX_SHORT_HASHTAGS)]
+
+    @field_validator("mode")
+    @classmethod
+    def mode_is_plain_text(cls, mode: str) -> str:
+        check_placeholders(mode, ())
+        without_angle_brackets(mode)
+        return without_hashtags(mode)
+
+    @field_validator("youtube_hashtags", "instagram_hashtags", "tiktok_hashtags")
+    @classmethod
+    def hashtags_are_hashtags(cls, hashtags: list[str]) -> list[str]:
+        return check_hashtags(hashtags)
+
+    @model_validator(mode="after")
+    def true_of_its_matches(self) -> Self:
+        texts = [self.mode, *self.youtube_hashtags, *self.instagram_hashtags, *self.tiktok_hashtags]
+        if banned := sorted({word for text in texts for word in words_in(text, self.banned_words)}):
+            raise ValueError(f"the mode and the hashtags have words of its banned_words: {', '.join(banned)}")
+        return self
+
+    @property
+    def hashtags(self) -> list[str]:
+        return [*self.youtube_hashtags, *self.instagram_hashtags, *self.tiktok_hashtags]
+
+
+class StandoutStats(Section):
+    """How much of a stat, in one match, is worth a title."""
+
+    goals: PositiveInt
+    saves: PositiveInt
+    flip_resets: PositiveInt
+
+
+# The facts a title can say, as the lists of TitlePhrases, with the placeholders each list may use and those it must:
+# the player's name, and what says its fact.
+TITLE_PLACEHOLDERS = {
+    "hooks": ({"name", "mode"}, {"name"}),
+    "rival": ({"name", "rival", "mode", "matches"}, {"name", "rival"}),
+    "teammate": ({"name", "teammate", "mode", "matches"}, {"name", "teammate"}),
+    "goals": ({"name", "goals", "mode", "matches"}, {"name", "goals"}),
+    "saves": ({"name", "saves", "mode", "matches"}, {"name", "saves"}),
+    "flip_resets": ({"name", "flip_resets", "mode", "matches"}, {"name", "flip_resets"}),
+    "overtime": ({"name", "mode", "matches"}, {"name"}),
+    "format": ({"name", "mode", "matches"}, {"name", "mode"}),
+}
+# The facts of one match's stat, whose title says it was in one match.
+STAT_FACTS = ("goals", "saves", "flip_resets")
+# The most words before the player's name in a title that says a fact, so that phones don't cut the name off.
+MAX_WORDS_BEFORE_NAME = 2
+DIGIT = re.compile(r"\d")
+
+
+def words_before_name(title: str) -> int:
+    """How many words come before {name} in `title`."""
+    return len(title.split("{name}", 1)[0].split())
+
+
+def check_title(title: str, fact: str) -> str:
+    """`title`, if it can be a title of `fact`, one of TITLE_PLACEHOLDERS: with only the placeholders it may have, those
+    it must, {name} once and near the start unless it is a hook, no number of its own, no < or >, and room for any name.
+    Raises ValueError otherwise."""
+    allowed, required = TITLE_PLACEHOLDERS[fact]
+    check_placeholders(title, allowed, required)
+    if title.count("{name}") > 1:
+        raise ValueError(f"{{name}} appears more than once in {title!r}")
+    without_angle_brackets(title)
+    if DIGIT.search(PLACEHOLDER.sub("", title)):
+        raise ValueError(f"{title!r} has a number: a title's numbers come only from its placeholders")
+    if fact != "hooks" and words_before_name(title) > MAX_WORDS_BEFORE_NAME:
+        raise ValueError(f"{title!r} has more than {MAX_WORDS_BEFORE_NAME} words before {{name}}")
+    if len(PLACEHOLDER.sub("X", title)) > MAX_TITLE_LENGTH:
+        raise ValueError(f"{title!r} is longer than YouTube's {MAX_TITLE_LENGTH} characters with any name")
+    return title
+
+
+class TitlePhrases(Section):
+    """The settings' titles of one tone: hooks, which need no fact, and for each fact a title can say, titles that say
+    it. Each has {name} exactly once and no number: its numbers come from its placeholders."""
+
+    hooks: Annotated[list[str], Field(min_length=1)]
+    rival: Annotated[list[str], Field(min_length=1)]
+    teammate: Annotated[list[str], Field(min_length=1)]
+    goals: Annotated[list[str], Field(min_length=1)]
+    saves: Annotated[list[str], Field(min_length=1)]
+    flip_resets: Annotated[list[str], Field(min_length=1)]
+    overtime: Annotated[list[str], Field(min_length=1)]
+    format: Annotated[list[str], Field(min_length=1)]
+
+    @field_validator(*TITLE_PLACEHOLDERS)
+    @classmethod
+    def phrases_are_titles(cls, phrases: list[str], info: ValidationInfo) -> list[str]:
+        return [check_title(phrase, info.field_name) for phrase in phrases]
+
+    @property
+    def phrases(self) -> list[str]:
+        """Every title, of every list."""
+        return [phrase for name in TITLE_PLACEHOLDERS for phrase in getattr(self, name)]
+
+
+class FactWords(Section):
+    """How a text says a fact, as whole words in any case: that a listed player is a rival or a teammate, that a stat is
+    of one match, and that the match went to overtime."""
+
+    rival: Annotated[list[Text], Field(min_length=1)]
+    teammate: Annotated[list[Text], Field(min_length=1)]
+    one_match: Annotated[list[Text], Field(min_length=1)]
+    overtime: Annotated[list[Text], Field(min_length=1)]
+
+    @model_validator(mode="after")
+    def rivals_are_not_teammates(self) -> Self:
+        rival = {word.casefold() for word in self.rival}
+        if both := sorted({word for word in self.teammate if word.casefold() in rival}):
+            raise ValueError(f"words are both rival and teammate: {', '.join(both)}")
+        return self
+
+    def problem(self, fact: str, text: str) -> str | None:
+        """What is wrong with how `text` says `fact`, one of TITLE_PLACEHOLDERS, or None if nothing. Its placeholders
+        don't count: {rival} doesn't say that someone is a rival. Only a title of overtime says it."""
+        text = PLACEHOLDER.sub(" ", text)
+        if fact != "overtime" and (said := words_in(text, self.overtime)):
+            return f"it says the match went to overtime ({', '.join(said)}), which only an overtime title can"
+        if fact in ("rival", "teammate"):
+            other = "teammate" if fact == "rival" else "rival"
+            if not words_in(text, getattr(self, fact)):
+                return f"it doesn't say that {{{fact}}} is a {fact}, with a word of words.{fact}"
+            if wrong := words_in(text, getattr(self, other)):
+                return f"it calls {{{fact}}} a {other}: {', '.join(wrong)}"
+        if fact in STAT_FACTS and not words_in(text, self.one_match):
+            return "it doesn't say that the stat is of one match, with a word of words.one_match"
+        if fact == "overtime" and not words_in(text, self.overtime):
+            return "it doesn't say that the match went to overtime, with a word of words.overtime"
+        return None
+
+
+# What each line of a description's list of matches may say, and what it must.
+MATCH_LINE_PLACEHOLDERS = {"start", "number", "team", "opponents", "month", "year"}
+MATCH_LINE_REQUIRED = {"start", "team", "opponents", "month", "year"}
+
+
 class MetadataSettings(Section):
-    title_phrases: Annotated[list[str], Field(min_length=1)]
-    bad_title_phrases: Annotated[list[str], Field(min_length=1)]
-    title_tag: str
-    description: str
+    # The titles of a video whose player won its first match, their best one, and of one whose matches they all lost
+    # or drew.
+    titles: TitlePhrases
+    bad_titles: TitlePhrases
+    # After every title that still fits in YouTube's 100 characters.
+    title_ending: str
+    # A video gets a title that says a fact of it 1 time in this many, at random. The others get a hook.
+    fact_title_one_in: PositiveInt
+    # The description's text for the viewer, with the call to follow, in whose style the LLM writes its own, and which
+    # is used when it can't. Then come the video's matches.
+    learning: Text
+    matches_heading: Text
+    match_line: Text
+    months: Annotated[list[Text], Field(min_length=12, max_length=12)]
     # The SSL badge's file name, in the assets folder.
     badge: Annotated[str, Field(pattern=r"^[^/\\]+$")]
     thumbnail_width: Annotated[int, Field(ge=640, le=1280)]
     thumbnail_height: Annotated[int, Field(ge=360, le=720)]
     # At 1.43 or more, the thumbnail's frame, centred across, leaves out the boost meter on the right 15% of the frame.
     zoom: Annotated[float, Field(ge=1.43, le=3)]
+    standout: StandoutStats
+    words: FactWords
+    # What is true of the matches of each playlist.
+    ranked: KindSettings
+    private: KindSettings
     llm: LlmSettings
     moment: MomentRules
     shorts: ShortsMetadataSettings
 
-    @field_validator("title_phrases", "bad_title_phrases")
+    @field_validator("title_ending")
     @classmethod
-    def phrases_fit(cls, phrases: list[str]) -> list[str]:
-        for phrase in phrases:
-            check_placeholders(phrase, {"name"}, {"name"})
-            if phrase.count("{name}") > 1:
-                raise ValueError(f"{{name}} appears more than once in {phrase!r}")
-            without_angle_brackets(phrase)
-            if len(phrase.format(name="X")) > MAX_TITLE_LENGTH:
-                raise ValueError(f"{phrase!r} is longer than YouTube's {MAX_TITLE_LENGTH} characters with any name")
-        return phrases
+    def ending_fits(cls, ending: str) -> str:
+        check_placeholders(ending, ())
+        without_angle_brackets(ending)
+        if len(ending) >= MAX_TITLE_LENGTH:
+            raise ValueError(f"the ending leaves no room for a title in YouTube's {MAX_TITLE_LENGTH} characters")
+        return ending
 
-    @field_validator("title_tag")
+    @field_validator("learning")
     @classmethod
-    def tag_fits(cls, tag: str) -> str:
-        check_placeholders(tag, ())
-        without_angle_brackets(tag)
-        if len(tag) >= MAX_TITLE_LENGTH:
-            raise ValueError(f"the tag leaves no room for a title in YouTube's {MAX_TITLE_LENGTH} characters")
-        return tag
+    def learning_fits(cls, learning: str) -> str:
+        check_placeholders(learning, {"name", "mode"})
+        without_angle_brackets(learning)
+        if len(learning.encode()) > MAX_DESCRIPTION_BYTES:
+            raise ValueError(f"the learning text is longer than YouTube's {MAX_DESCRIPTION_BYTES} bytes")
+        return learning
 
-    @field_validator("description")
+    @field_validator("matches_heading")
     @classmethod
-    def description_fits(cls, description: str) -> str:
-        without_angle_brackets(description)
-        if len(description.encode()) > MAX_DESCRIPTION_BYTES:
-            raise ValueError(f"the description is longer than YouTube's {MAX_DESCRIPTION_BYTES} bytes")
-        return description
+    def heading_is_plain_text(cls, heading: str) -> str:
+        check_placeholders(heading, ())
+        return without_angle_brackets(heading)
+
+    @field_validator("match_line")
+    @classmethod
+    def match_line_placeholders(cls, line: str) -> str:
+        check_placeholders(line, MATCH_LINE_PLACEHOLDERS, MATCH_LINE_REQUIRED)
+        if "\n" in line:
+            raise ValueError(f"{line!r} must be one line")
+        return without_angle_brackets(line)
+
+    @field_validator("months")
+    @classmethod
+    def months_are_plain_text(cls, months: list[str]) -> list[str]:
+        return [without_angle_brackets(check_placeholders(month, ())) for month in months]
 
     @field_validator("badge")
     @classmethod
@@ -564,13 +718,64 @@ class MetadataSettings(Section):
         return self
 
     @model_validator(mode="after")
-    def short_texts_without_banned_words(self) -> Self:
-        """The shorts' text claims only what their goals show, even when it comes from these settings."""
-        texts = [*self.shorts.phrases, self.shorts.caption, self.shorts.name_stand_in]
-        if banned := sorted({word for text in texts for word in banned_words_in(text, self.llm.banned_words)}):
-            raise ValueError(f"the phrases and the caption of shorts have words of llm.banned_words: "
-                             f"{', '.join(banned)}")
+    def fact_titles_say_their_fact(self) -> Self:
+        problems = [f"{tone}.{fact}: {phrase!r}: {problem}"
+                    for tone, phrases in (("titles", self.titles), ("bad_titles", self.bad_titles))
+                    for fact in TITLE_PLACEHOLDERS for phrase in getattr(phrases, fact)
+                    if (problem := self.words.problem(fact, phrase))]
+        if problems:
+            raise ValueError("; ".join(problems))
         return self
+
+    @model_validator(mode="after")
+    def texts_are_true_of_every_kind(self) -> Self:
+        """The texts the settings share between playlists say nothing false of either: what only one kind can say comes
+        from {mode}. Nothing says what llm.banned_words bans."""
+        banned = [*self.llm.banned_words, *(word for kind in self.kinds.values() for word in kind.banned_words)]
+        shared = [*self.titles.phrases, *self.bad_titles.phrases, self.title_ending, self.learning,
+                  self.matches_heading, self.match_line, *self.shorts.phrases, self.shorts.caption,
+                  self.shorts.name_stand_in]
+        if found := sorted({word for text in shared for word in words_in(text, banned)}):
+            raise ValueError(f"the titles, the learning text, the match list and the shorts' text are for every "
+                             f"playlist, and have words that are banned for one: {', '.join(found)}. Use {{mode}} for "
+                             f"what is true of only one")
+        kind_texts = [text for kind in self.kinds.values() for text in (kind.mode, *kind.hashtags)]
+        if found := sorted({word for text in kind_texts for word in words_in(text, self.llm.banned_words)}):
+            raise ValueError(f"the modes and hashtags have words of llm.banned_words: {', '.join(found)}")
+        return self
+
+    @model_validator(mode="after")
+    def short_texts_fit(self) -> Self:
+        """Every short title fits YouTube's limit with the longest name a title shows and the longest mode, and the
+        longest title with the caption and each kind's hashtags fits each platform's."""
+        shorts = self.shorts
+        mode = max((kind.mode for kind in self.kinds.values()), key=len)
+        name = "x" * max(shorts.max_name_length, len(shorts.name_stand_in))
+        titles = {phrase: fill(phrase, name=name, goals=LARGEST_SHORT_COUNT, mode=mode) for phrase in shorts.phrases}
+        if too_long := [phrase for phrase, title in titles.items() if len(title) > MAX_TITLE_LENGTH]:
+            raise ValueError(f"the shorts' {', '.join(map(repr, too_long))} would be longer than YouTube's "
+                             f"{MAX_TITLE_LENGTH} characters with a name of {len(name)} characters")
+        caption = fill(shorts.caption, name="x" * LONGEST_PLAYER_NAME, mode=mode)
+        longest = max(titles.values(), key=utf16_length)
+        problems = []
+        for playlist, kind in self.kinds.items():
+            problems += [
+                f"the {platform} caption of a {playlist} short would be longer than {MAX_CAPTION_LENGTH} characters "
+                "with the longest title"
+                for platform, hashtags in (("instagram", kind.instagram_hashtags), ("tiktok", kind.tiktok_hashtags))
+                if utf16_length(short_caption(longest, caption, hashtags)) > MAX_CAPTION_LENGTH
+            ]
+            if len(short_description(caption, kind.youtube_hashtags).encode()) > MAX_DESCRIPTION_BYTES:
+                problems.append(f"the YouTube description of a {playlist} short would be longer than YouTube's "
+                                f"{MAX_DESCRIPTION_BYTES} bytes")
+        if problems:
+            raise ValueError(f"{'; '.join(problems)}, and a name of {LONGEST_PLAYER_NAME} characters")
+        return self
+
+    @property
+    def kinds(self) -> dict[str, KindSettings]:
+        """What is true of the matches of each playlist, by the playlist."""
+        return {RANKED_PLAYLIST: self.ranked, PRIVATE_PLAYLIST: self.private}
 
 
 class UploaderSettings(Section):
@@ -655,6 +860,8 @@ class RendererJobSettings(JobSettings):
 class EditorJobSettings(JobSettings):
     ENV = "EDITOR_SETTINGS"
     channel: ChannelSettings
+    # For the names it lists.
+    scraper: ScraperSettings
     editor: EditorSettings
     shorts: ShortsSettings
 
@@ -662,6 +869,8 @@ class EditorJobSettings(JobSettings):
 class MetadataJobSettings(JobSettings):
     ENV = "METADATA_SETTINGS"
     channel: ChannelSettings
+    # For the names it lists.
+    scraper: ScraperSettings
     metadata: MetadataSettings
     shorts: ShortsSettings
 

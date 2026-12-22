@@ -139,9 +139,28 @@ def test_the_shorts_folder_may_be_anywhere_else(tmp_path):
     assert check_settings(raw).folders.path("shorts") == tmp_path / "shorts"
 
 
+@pytest.mark.parametrize("header, text, problem", [
+    ("private_header", "RANKED {size}V{size}", "header of private matches has words that are banned for them: ranked"),
+    ("private_header", "SSL {size}V{size}", "header of private matches has words that are banned for them: SSL"),
+    ("ranked_header", "GRAN FINAL", "header of ranked-doubles matches has words that are banned for them: final"),
+])
+def test_the_intro_header_of_a_playlist_says_nothing_its_kind_bans(header, text, problem):
+    raw = copy.deepcopy(EXAMPLE_SETTINGS)
+    raw["editor"]["texts"][header] = text
+
+    with pytest.raises(SettingsError) as error:
+        check_settings(raw)
+
+    assert error.value.problems == (f"the file in settings.toml: editor.texts' {problem}.",)
+
+
 def test_check_settings_refuses_settings_too_long_to_pass_to_a_job():
     raw = copy.deepcopy(EXAMPLE_SETTINGS)
-    raw["metadata"]["title_phrases"] = [f"{{name}} {index:04d}" + " jugando" * 9 for index in range(500)]
+    # Told apart by letters: a title has no number of its own.
+    raw["metadata"]["titles"]["hooks"] = [
+        "{name} " + "".join(chr(ord("a") + int(digit)) for digit in f"{index:04d}") + " jugando" * 9
+        for index in range(500)
+    ]
 
     with pytest.raises(SettingsError) as error:
         check_settings(raw)
@@ -251,8 +270,9 @@ def test_saving_the_settings_as_they_are_leaves_the_file_as_it_is(settings_file)
 
 def test_saving_rewrites_only_the_settings_that_changed_and_keeps_every_comment(settings_file):
     before = settings_file.read_text(encoding="utf-8").splitlines()
-    phrases = [*SETTINGS.metadata.title_phrases, "{name} en la final"]
-    values = changed(editor={"crf": 18}, metadata={"title_phrases": phrases, "description": "Uno.\n\nDos."})
+    titles = SETTINGS.metadata.titles.model_dump()
+    titles["hooks"] = [*titles["hooks"], "{name} en otra dimensión"]
+    values = changed(editor={"crf": 18}, metadata={"titles": titles, "learning": "Uno.\n\nDos."})
 
     version = save_settings(values, settings_version(settings_file), settings_file)
 
@@ -262,12 +282,14 @@ def test_saving_rewrites_only_the_settings_that_changed_and_keeps_every_comment(
     assert [line for line in before if line.startswith("#")] == [
         line for line in after.splitlines() if line.startswith("#")]
     assert "crf = 18\n" in after
-    assert '    "Cuando un PRO juega ranked: {name}",\n    "{name} en la final",\n]' in after
-    assert 'description = """Uno.\n\nDos."""' in after
+    assert '    "Copia esto de {name} y sube de nivel",\n    "{name} en otra dimensión",\n]' in after
+    assert 'learning = """Uno.\n\nDos."""' in after
     # Lines that appear more than once, such as [shorts]' crf = 20, count once each.
     assert list((Counter(before) - Counter(after.splitlines())).elements()) == [
-        "crf = 20", 'description = """Rocket League de alto nivel.',
-        "Si te gustó la jugada, dale like 👍 y suscríbete 🔔 para ver más partidas de pros y SSL todos los días.\"\"\""]
+        "crf = 20",
+        'learning = """Si quieres aprender a jugar como un PRO, mira cómo {name} se posiciona, rota y decide cada '
+        'jugada en {mode}.',
+        "Síguenos y no te pierdas ningún video: hoy es {name}, mañana puedes ser tú 🔔\"\"\""]
 
 
 def test_saving_writes_the_scraper_s_lists_of_players_and_playlists(settings_file):

@@ -7,7 +7,7 @@ from datetime import datetime, timedelta
 from itertools import combinations
 from typing import Self
 
-from autohighlights_common.matches import PRIVATE_PLAYLIST, Player, ProPlayer, SavedReplay
+from autohighlights_common.matches import PRIVATE_PLAYLIST, Account, Player, ProPlayer, SavedReplay
 from autohighlights_common.settings import ScraperSettings
 
 # What a video lasts on top of its replays, at most: the editor's end card, and up to about 2 s per render over the
@@ -17,8 +17,6 @@ EXTRA_SECONDS = 15
 CANDIDATES = 20
 # The matches of a private video are all played within this of each other, so they are one meeting of one matchup.
 MATCHUP_SPAN = timedelta(hours=12)
-
-Account = tuple[str | None, str | None]
 
 
 @dataclass(frozen=True)

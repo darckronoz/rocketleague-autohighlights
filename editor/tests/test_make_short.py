@@ -210,7 +210,13 @@ def test_each_match_gets_a_short_of_its_own_goals_picked_made_and_recorded(made,
 
 
 def test_the_label_shows_the_pov_player_name_of_the_short_s_match_with_its_spaces_squeezed():
-    assert [pov_name(match, VIDEO) for match in VIDEO.matches] == ["Tom the Great", "Tommy", "tom"]
+    assert [pov_name(match, VIDEO, {}) for match in VIDEO.matches] == ["Tom the Great", "Tommy", "tom"]
+
+
+def test_the_label_shows_the_name_the_scraper_s_list_gives_the_video_s_player():
+    listed = {("steam", "1"): "  Dark  Lord "}
+
+    assert [pov_name(match, VIDEO, listed) for match in VIDEO.matches] == ["Dark Lord"] * 3
 
 
 def test_each_short_is_labelled_with_its_own_match_s_pov_name(pending, renders, made, tmp_path, monkeypatch):

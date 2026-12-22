@@ -48,7 +48,8 @@ SETTINGS = example_settings(EditorJobSettings)
 LANGUAGE = SETTINGS.channel.language
 TEXTS = SETTINGS.editor.texts
 ENGLISH = OverlayTexts(
-    match_number="MATCH {number} OF {total}", blue_team="BLUE", orange_team="ORANGE", header="{size}S RANKED", pov_header="WATCHING {name}", pov_tag="YOU",
+    match_number="MATCH {number} OF {total}", blue_team="BLUE", orange_team="ORANGE", ranked_header="{size}S RANKED",
+    private_header="{size}S PRIVATE", pov_header="WATCHING {name}", pov_tag="YOU",
     versus="VERSUS", ranks=["DIAMOND", "CHAMP", "GRAND CHAMP", "LEGEND"], subscribe_title="SUBSCRIBE",
     promise="TO REACH {rank} TOO", subscribe_button="JOIN", subscribed_button="JOINED", demolished="GONE!",
 )
@@ -61,7 +62,7 @@ LONG = ENGLISH.model_copy(update={
     "subscribe_title": "SUBSCRIBE TO THE CHANNEL RIGHT NOW", "promise": "AND YOU TOO WILL REACH {rank} IN NO TIME",
     "subscribe_button": "SUBSCRIBE TO THE CHANNEL", "subscribed_button": "SUBSCRIBED TO THE CHANNEL",
 })
-INTRO = intro_query(PLAYERS, 2, 3)
+INTRO = intro_query(PLAYERS, 2, 3, TEXTS.ranked_header)
 # The room the intro keeps between its texts and the sides of the screen.
 EDGE_GAP = 70
 TEXTS_OF = "selector => [...document.querySelectorAll(selector)].map(element => element.textContent)"
@@ -135,8 +136,8 @@ def test_page_query_without_a_pov():
     assert page_query([MatchPlayer("TempoH", "blue")]) == [("blue", "TempoH")]
 
 
-def test_intro_query_says_which_match_of_how_many_it_is():
-    assert INTRO == [*page_query(PLAYERS), ("number", "2"), ("total", "3")]
+def test_intro_query_says_which_match_of_how_many_it_is_and_the_header_of_its_playlist():
+    assert INTRO == [*page_query(PLAYERS), ("number", "2"), ("total", "3"), ("header", "RANKED {size}V{size}")]
 
 
 def test_text_query_gives_the_language_then_each_text_under_its_name_and_one_value_per_rank():
@@ -148,14 +149,16 @@ def test_text_query_gives_the_language_then_each_text_under_its_name_and_one_val
     assert ("promise", "TO REACH {rank} TOO") in query
 
 
-def test_intro_shows_the_texts_and_language_given():
-    with page_with(ENGLISH, "intro", INTRO) as page:
+@pytest.mark.parametrize("header, shown", [(ENGLISH.ranked_header, "2S RANKED"),
+                                           (ENGLISH.private_header, "2S PRIVATE")])
+def test_intro_shows_the_texts_and_language_given_with_the_header_of_its_playlist(header, shown):
+    with page_with(ENGLISH, "intro", intro_query(PLAYERS, 2, 3, header)) as page:
         assert page.evaluate("document.documentElement.lang") == "en"
         assert page.evaluate(TEXTS_OF, ".tag") == ["BLUE", "ORANGE"]
         assert page.evaluate(TEXTS_OF, ".pov") == ["YOU"]
         assert page.evaluate(TEXTS_OF, ".plate span") == ["VERSUS"]
         assert page.evaluate(TEXTS_OF, "#number span") == ["MATCH 2 OF 3"]
-        assert page.evaluate(TEXTS_OF, "#about span") == ["2S RANKED / WATCHING ATOW"]
+        assert page.evaluate(TEXTS_OF, "#about span") == [f"{shown} / WATCHING ATOW"]
 
 
 def test_outro_shows_the_texts_given_with_the_top_rank_in_the_promise():

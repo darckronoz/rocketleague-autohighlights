@@ -1,18 +1,19 @@
 import pytest
 
+from autohighlights_common.matches import PRIVATE_PLAYLIST, RANKED_PLAYLIST
 from autohighlights_common.settings import MetadataJobSettings, fill
 from autohighlights_common.testing import example_settings
 
 from errors import MetadataFailed
 from llm import LlmError
-from short_writer import ShortDraft, ShortFacts, short_name, write_short_text
-from writer import RETRY_WAIT_SECONDS, TITLES
+from short_writer import ShortDraft, ShortFacts, write_short_text
+from writer import KINDS, RETRY_WAIT_SECONDS, TITLES
 
 SETTINGS = example_settings(MetadataJobSettings)
 SHORTS = SETTINGS.metadata.shorts
 CAPTION = "{name} no perdona en esta partida 🔥 ¡Síguenos para ver más!"
 DRAFT = ShortDraft(titles=["{name} no tiene freno"] * TITLES, caption=CAPTION)
-FACTS = ShortFacts("SirRex", goals=2)
+FACTS = ShortFacts("SirRex", 2, RANKED_PLAYLIST)
 LONG_NAME = "TheVeryLongName17"
 
 
@@ -59,8 +60,8 @@ def test_a_name_too_long_for_a_title_shows_as_the_stand_in_there_but_not_in_the_
     draft = ShortDraft(titles=["{name} no tiene freno", "Nadie para a {name}"] + ["x {name}"] * (TITLES - 2),
                        caption=CAPTION)
 
-    titles = {FakeLlm(draft).write(ShortFacts(LONG_NAME, 2), used_titles={"x un PRO"}).title for _ in range(30)}
-    text = FakeLlm(DRAFT).write(ShortFacts(LONG_NAME, 2))
+    titles = {FakeLlm(draft).write(ShortFacts(LONG_NAME, 2, RANKED_PLAYLIST), used_titles={"x un PRO"}).title for _ in range(30)}
+    text = FakeLlm(DRAFT).write(ShortFacts(LONG_NAME, 2, RANKED_PLAYLIST))
 
     assert titles == {"Un PRO no tiene freno", "Nadie para a un PRO"}
     assert text.instagram_caption.startswith(f"Un PRO no tiene freno\n\n{LONG_NAME} no perdona en esta partida")
@@ -68,7 +69,7 @@ def test_a_name_too_long_for_a_title_shows_as_the_stand_in_there_but_not_in_the_
 
 
 def test_a_name_of_16_characters_still_shows_in_the_title():
-    assert FakeLlm(DRAFT).write(ShortFacts("x" * 16, 2)).title == f"{'x' * 16} no tiene freno"
+    assert FakeLlm(DRAFT).write(ShortFacts("x" * 16, 2, RANKED_PLAYLIST)).title == f"{'x' * 16} no tiene freno"
 
 
 def test_the_llm_is_told_only_the_goals_of_one_match_and_the_stand_in_never_the_name():
@@ -78,7 +79,9 @@ def test_the_llm_is_told_only_the_goals_of_one_match_and_the_stand_in_never_the_
     [(instructions, question)] = llm.asked
     assert 'in the language "es"' in instructions
     assert 'it may\n  become "un PRO"' in instructions
-    assert "scored in one ranked\nmatch of SSL" in instructions
+    assert KINDS[RANKED_PLAYLIST] in instructions
+    assert 'it becomes\n  "ranked 2v2"' in instructions
+    assert ", ".join(SETTINGS.metadata.ranked.banned_words) in instructions
     assert "- goals by {name} in the short: 2\n" in question
     assert "matches" not in question
     assert "SirRex" not in instructions + question
@@ -87,7 +90,7 @@ def test_the_llm_is_told_only_the_goals_of_one_match_and_the_stand_in_never_the_
 @pytest.mark.parametrize("goals, phrases", [(1, SHORTS.one_goal_phrases), (3, SHORTS.several_goals_phrases)])
 def test_the_llm_s_examples_are_titles_for_a_short_like_this_one(goals, phrases):
     llm = FakeLlm(DRAFT)
-    llm.write(ShortFacts("SirRex", goals))
+    llm.write(ShortFacts("SirRex", goals, RANKED_PLAYLIST))
 
     examples = llm.asked[0][1].split("Examples of titles, for the style:\n")[1].split("\n\n")[0].splitlines()
     assert len(examples) == 8
@@ -127,10 +130,11 @@ def test_a_caption_too_long_for_one_platform_is_refused_with_why(capsys):
 def test_the_text_comes_from_the_settings_list_that_fits_after_the_last_retry(goals, phrases):
     llm = no_answer()
 
-    text = llm.write(ShortFacts("SirRex", goals))
+    text = llm.write(ShortFacts("SirRex", goals, RANKED_PLAYLIST))
 
-    assert text.title in {fill(phrase, name="SirRex", goals=goals) for phrase in phrases}
-    assert text.youtube_description == f"{fill(SHORTS.caption, name='SirRex')}\n\n#RocketLeague #Shorts #SSL #RL"
+    assert text.title in {fill(phrase, name="SirRex", goals=goals, mode="ranked 2v2") for phrase in phrases}
+    caption = fill(SHORTS.caption, name="SirRex", mode="ranked 2v2")
+    assert text.youtube_description == f"{caption}\n\n#RocketLeague #Shorts #SSL #RL"
     assert text.warning.startswith("The title and caption come from settings.toml: the LLM gave nothing usable in "
                                    "4 tries. The last one: Ollama gave no answer")
     assert llm.waits == [RETRY_WAIT_SECONDS] * 3
@@ -145,15 +149,72 @@ def test_the_settings_titles_repeat_none_the_shorts_had_while_one_is_left():
 def test_the_settings_titles_start_with_the_stand_in_with_a_capital():
     settings = settings_with(several_goals_phrases=["{name} imparable con {goals} goles"])
 
-    assert no_answer().write(ShortFacts(LONG_NAME, 3), settings=settings).title == "Un PRO imparable con 3 goles"
+    assert no_answer().write(ShortFacts(LONG_NAME, 3, RANKED_PLAYLIST), settings=settings).title == "Un PRO imparable con 3 goles"
 
 
 def test_a_short_whose_settings_text_does_not_fit_either_fails():
     with pytest.raises(MetadataFailed, match="the text of settings.toml doesn't fit: the Instagram caption is longer"):
-        no_answer().write(ShortFacts("x" * 1990, 1))
+        no_answer().write(ShortFacts("x" * 1990, 1, RANKED_PLAYLIST))
 
 
-def test_the_name_in_a_short_s_text_never_adds_a_hashtag_or_an_angle_bracket():
-    assert short_name("<#Zen#>  RL") == "Zen RL"
-    with pytest.raises(MetadataFailed):
-        short_name("<#>")
+PRIVATE = ShortFacts("SirRex", 2, PRIVATE_PLAYLIST)
+
+
+def test_a_private_short_gets_the_hashtags_of_private_matches_and_its_mode():
+    draft = ShortDraft(titles=["{name} rompe el {mode}"] * TITLES, caption="Aprende a definir como {name} en {mode}.")
+
+    text = FakeLlm(draft).write(PRIVATE)
+
+    assert text.title == "SirRex rompe el lobby privado 3v3"
+    assert text.youtube_description == ("Aprende a definir como SirRex en lobby privado 3v3.\n\n"
+                                        "#RocketLeague #Shorts #RL #3v3")
+    assert text.tiktok_caption.endswith("#RocketLeague #RL #fyp #gaming")
+
+
+def test_the_llm_is_told_what_a_private_match_is_and_what_is_false_of_it():
+    llm = FakeLlm(DRAFT)
+
+    llm.write(PRIVATE)
+
+    [(instructions, _)] = llm.asked
+    assert KINDS[PRIVATE_PLAYLIST] in instructions
+    assert 'it becomes\n  "lobby privado 3v3"' in instructions
+    assert ", ".join(SETTINGS.metadata.private.banned_words) in instructions
+
+
+@pytest.mark.parametrize("draft", [
+    ShortDraft(titles=["{name} domina el ranked"] * TITLES, caption=CAPTION),
+    ShortDraft(titles=["Así se juega en SSL, por {name}"] * TITLES, caption=CAPTION),
+    ShortDraft(titles=DRAFT.titles, caption="{name} la mete en la final. ¡Síguenos!"),
+])
+def test_a_private_short_never_says_what_is_false_of_a_private_lobby(draft, capsys):
+    llm = FakeLlm(draft, DRAFT)
+
+    llm.write(PRIVATE)
+
+    assert len(llm.asked) == 2
+    assert "it has banned words" in capsys.readouterr().out
+
+
+def test_a_short_s_kind_of_match_written_out_counts_as_mode():
+    draft = ShortDraft(titles=["{name} rompe el lobby privado 3v3"] * TITLES, caption="Define como {name} en lobby privado 3v3.")
+
+    text = FakeLlm(draft).write(PRIVATE)
+
+    assert text.title == "SirRex rompe el lobby privado 3v3"
+    assert text.youtube_description.startswith("Define como SirRex en lobby privado 3v3.")
+
+
+def test_a_ranked_short_may_say_ssl():
+    draft = ShortDraft(titles=["Así se juega en SSL, por {name}"] * TITLES, caption=CAPTION)
+
+    assert FakeLlm(draft).write().title == "Así se juega en SSL, por SirRex"
+
+
+def test_the_settings_text_of_a_private_short_has_its_mode_and_hashtags():
+    text = no_answer().write(PRIVATE)
+
+    caption = fill(SHORTS.caption, name="SirRex", mode="lobby privado 3v3")
+    assert text.youtube_description == f"{caption}\n\n#RocketLeague #Shorts #RL #3v3"
+    assert text.title in {fill(phrase, name="SirRex", goals=2, mode="lobby privado 3v3")
+                          for phrase in SHORTS.several_goals_phrases}

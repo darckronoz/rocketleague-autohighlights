@@ -38,7 +38,7 @@ from autohighlights_common.videos import (
 
 # The columns `_to_match` reads, with the match's video joined.
 MATCH_COLUMNS = ("matches.id, matches.video_id, matches.ballchasing_id, matches.download_url, matches.pro_players, "
-                 "matches.replay_players, matches.replay_stats, videos.player")
+                 "matches.replay_players, matches.replay_stats, matches.playlist, matches.played_at, videos.player")
 # The columns `_to_saved_replay` reads.
 SAVED_REPLAY_COLUMNS = "id, ballchasing_id, pro_players, played_at, duration_seconds, playlist, player_accounts"
 # The matches waiting in a status for the downloader or the renderer. A video that lost a match, or waits for the user,
@@ -365,9 +365,15 @@ class MatchRepository(Database):
         self._update_video(video_id, "status = %s, error = %s, publish_at = NULL, upload_session_uri = NULL",
                            VideoStatus.FAILED.value, error)
 
-    def video_titles(self) -> set[str]:
-        """The titles given to the videos so far."""
-        rows = self._connection.execute("SELECT title FROM videos WHERE title IS NOT NULL").fetchall()
+    def video_titles(self, player: Player) -> set[str]:
+        """The titles given so far to the videos of `player`, found by their account."""
+        rows = self._connection.execute(
+            """
+            SELECT title FROM videos
+            WHERE title IS NOT NULL AND player ->> 'platform' = %s AND player ->> 'platform_id' = %s
+            """,
+            player.account,
+        ).fetchall()
         return {title for (title,) in rows}
 
     def set_metadata(self, video_id: int, title: str, description: str, warning: str | None = None) -> None:
@@ -549,7 +555,8 @@ def _pros(stored: list[dict]) -> tuple[ProPlayer, ...]:
 
 
 def _to_match(row: tuple) -> Match:
-    match_id, video_id, ballchasing_id, download_url, pro_players, replay_players, replay_stats, player = row
+    (match_id, video_id, ballchasing_id, download_url, pro_players, replay_players, replay_stats, playlist, played_at,
+     player) = row
     account = Player.from_dict(player).account
     return Match(
         id=match_id,
@@ -559,6 +566,8 @@ def _to_match(row: tuple) -> Match:
         player=next((pro for pro in _pros(pro_players) if pro.account == account), None),
         players=tuple(MatchPlayer.from_dict(entry) for entry in replay_players or ()),
         stats=MatchStats.from_dict(replay_stats) if replay_stats else None,
+        playlist=playlist,
+        played_at=played_at,
     )
 
 

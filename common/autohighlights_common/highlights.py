@@ -236,10 +236,12 @@ class SourcePlay:
 
 @dataclass(frozen=True)
 class ShortSources:
-    """Where a short comes from: its match's ballchasing ID and players, as the game showed them, its plays in the order
-    they play, and the video the match is in now with the player it is about, or None for both if it is in none."""
+    """Where a short comes from: its match's ballchasing ID, playlist (None only for a match saved before 2026-12-16)
+    and players, as the game showed them, its plays in the order they play, and the video the match is in now with the
+    player it is about, or None for both if it is in none."""
 
     ballchasing_id: UUID
+    playlist: str | None
     players: tuple[MatchPlayer, ...]
     plays: tuple[SourcePlay, ...]
     video_id: int | None
@@ -363,7 +365,7 @@ class HighlightRepository(Database):
         doesn't exist."""
         row = self._connection.execute(
             """
-            SELECT matches.ballchasing_id, matches.replay_players, videos.id, videos.player
+            SELECT matches.ballchasing_id, matches.playlist, matches.replay_players, videos.id, videos.player
             FROM shorts
             JOIN matches ON matches.id = shorts.match_id
             LEFT JOIN videos ON videos.id = matches.video_id
@@ -373,7 +375,7 @@ class HighlightRepository(Database):
         ).fetchone()
         if row is None:
             raise LookupError(f"Short {short_id} does not exist.")
-        ballchasing_id, players, video_id, player = row
+        ballchasing_id, playlist, players, video_id, player = row
         plays = self._connection.execute(
             """
             SELECT short_plays.event_id, short_plays.start_seconds, short_plays.goal_seconds, short_plays.end_seconds,
@@ -387,6 +389,7 @@ class HighlightRepository(Database):
         ).fetchall()
         return ShortSources(
             ballchasing_id,
+            playlist,
             tuple(MatchPlayer.from_dict(entry) for entry in players or ()),
             tuple(SourcePlay(ShortPlay(*play), goal_order, frame) for *play, goal_order, frame in plays),
             video_id,

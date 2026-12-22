@@ -3,7 +3,7 @@
 // How often the page asks the server where the run is.
 const POLL_MS = 3000;
 // The text settings written over several lines.
-const MULTILINE = new Set(["metadata.description", "metadata.shorts.caption"]);
+const MULTILINE = new Set(["metadata.learning", "metadata.shorts.caption"]);
 const STAGE_LABELS = {
   downloader: "Matches waiting for download",
   renderer: "Matches waiting for render",

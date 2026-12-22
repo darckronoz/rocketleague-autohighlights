@@ -10,6 +10,7 @@ from autohighlights_common.ballchasing import API_BASE_URL
 from autohighlights_common.jobs import TOKEN_HINT, JobExit
 from autohighlights_common.matches import (
     PRIVATE_TEAM_SIZE,
+    Account,
     Eligibility,
     Player,
     ProPlayer,
@@ -23,7 +24,7 @@ from autohighlights_common.videos import IncompleteVideo
 
 from ballchasing import parse_replay
 from builders import NOW, OTHER_MATCHUP, POTATO, PRIVATE, RANKED, TOM, ZEN, ids, saved
-from grouping import Account, Rotation
+from grouping import Rotation
 from scrape_replays import ListedReplays, check_ready, find_videos, scrape_count, summary
 
 SETTINGS = ScraperSettings.model_validate(example_settings(ScraperJobSettings).scraper.model_dump() | {

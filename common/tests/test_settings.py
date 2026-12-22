@@ -204,20 +204,27 @@ def short_texts(**changes) -> dict:
     ("one_goal_phrases", "Sin nombre", "{name} is missing from 'Sin nombre'"),
     ("one_goal_phrases", "{name} y {name}", "{name} appears more than once in '{name} y {name}'"),
     ("one_goal_phrases", "{goals} de {name}", "unknown placeholder {goals} in '{goals} de {name}'. It can use: {name}"),
-    ("one_match_phrases", "{name} en {matches}",
+    ("one_goal_phrases", "{name} en {matches}",
+     "unknown placeholder {matches} in '{name} en {matches}'. It can use: {name}"),
+    ("several_goals_phrases", "{name} en {matches}",
      "unknown placeholder {matches} in '{name} en {matches}'. It can use: {goals}, {name}"),
-    ("several_matches_phrases", "{name} <3", "YouTube refuses < and > in titles and descriptions: '{name} <3'"),
-    ("several_matches_phrases", "{name} #gol", "hashtags go in the hashtag lists, not in '{name} #gol'"),
+    ("several_goals_phrases", "{name} <3", "YouTube refuses < and > in titles and descriptions: '{name} <3'"),
+    ("several_goals_phrases", "{name} #gol", "hashtags go in the hashtag lists, not in '{name} #gol'"),
 ])
 def test_each_list_of_short_titles_has_the_name_once_and_only_what_its_shorts_show(field, phrase, error):
     assert problems(ShortsMetadataSettings, short_texts(**{field: [phrase]})) == [f"{field}: {error}"]
 
 
-def test_the_short_titles_may_say_how_many_goals_and_matches():
-    settings = ShortsMetadataSettings.model_validate(short_texts(
-        one_match_phrases=["{goals} de {name}"], several_matches_phrases=["{goals} de {name} en {matches}"]))
+def test_the_short_titles_of_several_goals_may_say_how_many():
+    settings = ShortsMetadataSettings.model_validate(short_texts(several_goals_phrases=["{goals} de {name}"]))
 
-    assert settings.phrases[-1] == "{goals} de {name} en {matches}"
+    assert settings.phrases[-1] == "{goals} de {name}"
+
+
+@pytest.mark.parametrize("key", ["one_match_phrases", "several_matches_phrases"])
+def test_the_lists_of_shorts_from_several_matches_are_gone(key):
+    assert problems(ShortsMetadataSettings, short_texts(**{key: ["{name}"]})) == [
+        f"{key}: Extra inputs are not permitted"]
 
 
 def test_every_short_title_fits_with_the_longest_name_it_shows():
@@ -234,7 +241,7 @@ def test_every_short_title_fits_with_the_longest_name_it_shows():
 
 def test_the_short_caption_fits_every_platform_with_the_longest_title_and_name():
     # A 16-character title, a blank line, a 32-character name and the é, a blank line and #RL: 55 units and the é.
-    phrases = {field: ["{name}"] for field in ("one_goal_phrases", "one_match_phrases", "several_matches_phrases")}
+    phrases = {field: ["{name}"] for field in ("one_goal_phrases", "several_goals_phrases")}
     data = short_texts(**phrases, instagram_hashtags=["#RL"], tiktok_hashtags=["#RL"])
 
     ShortsMetadataSettings.model_validate(data | {"caption": "{name}" + "é" * 1945})

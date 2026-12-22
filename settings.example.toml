@@ -274,12 +274,11 @@ max_car_over_ball = 0.5
 
 # The text of each short, for YouTube Shorts, Instagram Reels and TikTok (see [shorts]). The LLM of [metadata.llm]
 # writes it in the style of these phrases and caption, with more of a hook than the videos' titles, and says only who
-# scored, how many goals and from how many matches. When it writes nothing usable, the text comes from here.
+# scored and how many goals, all in one match. When it writes nothing usable, the text comes from here.
 [metadata.shorts]
-# Titles for a short of one goal, of several goals in one match, and of goals from several matches. {name} is the
-# player's name, exactly once, {goals} how many goals the short has, and {matches} from how many matches: {goals} only
-# in the last two lists, and {matches} only in the last one. Each must read well with name_stand_in in place of
-# {name}. Up to YouTube's 100 characters, and no < or > or hashtags.
+# Titles for a short of one goal, and of several goals, all from one match. {name} is the player's name, exactly once,
+# and {goals} how many goals the short has, only in the second list. Each must read well with name_stand_in in place
+# of {name}. Up to YouTube's 100 characters, and no < or > or hashtags.
 one_goal_phrases = [
     "{name} la clava y el lobby se queda callado",
     "Nadie vio venir este gol de {name}",
@@ -296,7 +295,7 @@ one_goal_phrases = [
     "{name} contra todo el lobby, y adentro",
     "Este gol de {name} rompe el ranked",
 ]
-one_match_phrases = [
+several_goals_phrases = [
     "{goals} goles de {name} en una sola partida",
     "{name} se puso imparable: {goals} goles en una partida",
     "Una partida, {goals} goles: {name} sin piedad",
@@ -307,18 +306,6 @@ one_match_phrases = [
     "Modo bestia: {name} mete {goals} en una partida",
     "¿Quién para a {name}? {goals} goles en una partida",
     "{name} convirtió esta partida en su show",
-]
-several_matches_phrases = [
-    "{goals} goles de {name} en {matches} partidas",
-    "{name} la mete partida tras partida",
-    "{matches} partidas, {goals} goles: así juega {name}",
-    "{name} no tiene freno: {goals} goles en {matches} partidas",
-    "Partida tras partida, {name} sigue metiéndola",
-    "El resumen de {name}: {goals} goles en {matches} partidas",
-    "{name} contra el SSL entero: {goals} goles",
-    "{name} repartiendo goles en {matches} partidas",
-    "{goals} goles de {name} que nadie pudo parar",
-    "¿Se puede parar a {name}? {matches} partidas dicen que no",
 ]
 # After the title, on every platform: the YouTube description, and the Instagram and TikTok captions. {name} is the
 # player's full name. No < or > or hashtags.
@@ -356,8 +343,8 @@ upload_retries = 10
 thumbnail_tries = 3
 thumbnail_retry_seconds = 5
 
-# The vertical shorts for YouTube Shorts, Instagram Reels and TikTok: one per video, made of the goals its player
-# scored in its matches, in the video's order, or of a single goal. A video whose player scored none gets no short.
+# The vertical shorts for YouTube Shorts, Instagram Reels and TikTok: one per match of a video, made of the goals its
+# player scored in that match, or of a single goal. A match where they scored none gets no short.
 [shorts]
 # Off: no short is made.
 enabled = false

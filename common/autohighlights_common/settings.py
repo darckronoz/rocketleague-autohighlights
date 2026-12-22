@@ -32,7 +32,7 @@ MAX_SHORT_HASHTAGS = 4
 HASHTAG = re.compile(r"#\w+")
 # The longest player name a short's fallback caption is checked for: the longest name Steam allows.
 LONGEST_PLAYER_NAME = 32
-# The most goals or matches a short's titles are checked for: two digits.
+# The most goals a short's titles are checked for: two digits.
 LARGEST_SHORT_COUNT = 99
 # The longest short the platforms take: YouTube Shorts, Instagram Reels and TikTok.
 MAX_SHORT_SECONDS = 60
@@ -272,7 +272,8 @@ class EditorSettings(Section):
 
 
 class ShortsSettings(Section):
-    """The vertical shorts: one per video, made of the goals its player scored. Lengths are in seconds."""
+    """The vertical shorts: one per match of a video, made of the goals its player scored in it. Lengths are in
+    seconds."""
 
     enabled: bool
     min_seconds: PositiveInt
@@ -352,12 +353,11 @@ class LlmSettings(Section):
     banned_words: list[Text]
 
 
-# What each list of a short's titles may say: the player's name as {name}, how many goals the short has as {goals},
-# and from how many matches as {matches}.
+# What each list of a short's titles may say: the player's name as {name}, and how many goals the short has as
+# {goals}.
 SHORT_PHRASE_PLACEHOLDERS = {
     "one_goal_phrases": {"name"},
-    "one_match_phrases": {"name", "goals"},
-    "several_matches_phrases": {"name", "goals", "matches"},
+    "several_goals_phrases": {"name", "goals"},
 }
 
 
@@ -365,11 +365,9 @@ class ShortsMetadataSettings(Section):
     """The text of each short, for YouTube Shorts, Instagram Reels and TikTok. An LLM writes it, in the style of these
     phrases and this caption, which are its text when the LLM writes nothing usable."""
 
-    # Titles for a short of one goal, of several goals in one match, and of goals from several matches. Each has {name}
-    # exactly once.
+    # Titles for a short of one goal, and of several goals, all from one match. Each has {name} exactly once.
     one_goal_phrases: Annotated[list[str], Field(min_length=1)]
-    one_match_phrases: Annotated[list[str], Field(min_length=1)]
-    several_matches_phrases: Annotated[list[str], Field(min_length=1)]
+    several_goals_phrases: Annotated[list[str], Field(min_length=1)]
     # After the title, on every platform. {name} is the player's name, however long.
     caption: Text
     # A name longer than this shows as name_stand_in in the titles.
@@ -419,8 +417,7 @@ class ShortsMetadataSettings(Section):
         """Every title fits YouTube's limit with the longest name a title shows, and the longest title with the caption
         and the hashtags fits each platform's."""
         name = "x" * max(self.max_name_length, len(self.name_stand_in))
-        titles = {phrase: fill(phrase, name=name, goals=LARGEST_SHORT_COUNT, matches=LARGEST_SHORT_COUNT)
-                  for phrase in self.phrases}
+        titles = {phrase: fill(phrase, name=name, goals=LARGEST_SHORT_COUNT) for phrase in self.phrases}
         if too_long := [phrase for phrase, title in titles.items() if len(title) > MAX_TITLE_LENGTH]:
             raise ValueError(f"{', '.join(map(repr, too_long))} would be longer than YouTube's {MAX_TITLE_LENGTH} "
                              f"characters with a name of {len(name)} characters")
@@ -439,8 +436,8 @@ class ShortsMetadataSettings(Section):
 
     @property
     def phrases(self) -> list[str]:
-        """Every title phrase, of the three lists."""
-        return [*self.one_goal_phrases, *self.one_match_phrases, *self.several_matches_phrases]
+        """Every title phrase, of both lists."""
+        return [*self.one_goal_phrases, *self.several_goals_phrases]
 
 
 class MetadataSettings(Section):

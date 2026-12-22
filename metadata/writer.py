@@ -13,7 +13,12 @@ from pydantic import BaseModel, Field
 
 from autohighlights_common.jobs import counted
 from autohighlights_common.matches import MatchStats, PlayerStats
-from autohighlights_common.settings import MAX_DESCRIPTION_BYTES, MAX_TITLE_LENGTH, MetadataJobSettings
+from autohighlights_common.settings import (
+    MAX_DESCRIPTION_BYTES,
+    MAX_TITLE_LENGTH,
+    MetadataJobSettings,
+    banned_words_in,
+)
 from autohighlights_common.videos import Video
 
 from llm import LlmError
@@ -82,6 +87,26 @@ class Unusable(Exception):
     """What the LLM wrote can't be used. The message says why."""
 
 
+class NothingUsable(Exception):
+    """The LLM gave nothing usable in any of its tries. The message says why, with the last try's problem."""
+
+
+def ask_until_usable[Text](attempt: Callable[[], Text], retries: int,
+                           sleep: Callable[[float], None] = time.sleep) -> Text:
+    """What `attempt`, which asks the LLM and checks its answer, gives. It is tried again, up to `retries` times, while
+    it raises LlmError or Unusable, after a wait when the LLM gave no answer. Raises NothingUsable after the last
+    try."""
+    for number in range(1, retries + 2):
+        try:
+            return attempt()
+        except (LlmError, Unusable) as error:
+            print(f"Try {number}: {error}")
+            problem = f"the LLM gave nothing usable in {counted(number, 'try', 'tries')}. The last one: {error}"
+            if isinstance(error, LlmError) and number <= retries:
+                sleep(RETRY_WAIT_SECONDS)
+    raise NothingUsable(problem)
+
+
 def write_text(video: Video, name: str, used_titles: Collection[str], settings: MetadataJobSettings, ask: AskLlm,
                sleep: Callable[[float], None] = time.sleep) -> VideoText:
     """The title and description of the video, from its first match, whose POV player shows as `name`. The LLM is asked
@@ -97,19 +122,18 @@ def write_text(video: Video, name: str, used_titles: Collection[str], settings: 
     else:
         facts = describe_stats(match.player_stats, match.stats, good)
         instructions = INSTRUCTIONS.replace("{language}", settings.channel.language).replace("{titles}", str(TITLES))
-        for attempt in range(metadata.llm.retries + 1):
-            try:
-                draft = ask(instructions, question(facts, good, phrases, metadata.description))
-                titles = usable_titles(draft.titles, name, facts, phrases, metadata.llm.banned_words)
-                description = usable_description(draft.description, name, facts, metadata.description,
-                                                 metadata.llm.banned_words)
-                return VideoText(choose_title(name, used_titles, titles, tag), description)
-            except (LlmError, Unusable) as error:
-                print(f"Try {attempt + 1}: {error}")
-                tries = counted(attempt + 1, "try", "tries")
-                problem = f"the LLM gave nothing usable in {tries}. The last one: {error}"
-                if isinstance(error, LlmError) and attempt < metadata.llm.retries:
-                    sleep(RETRY_WAIT_SECONDS)
+
+        def attempt() -> VideoText:
+            draft = ask(instructions, question(facts, good, phrases, metadata.description))
+            titles = usable_titles(draft.titles, name, facts, phrases, metadata.llm.banned_words)
+            description = usable_description(draft.description, name, facts, metadata.description,
+                                             metadata.llm.banned_words)
+            return VideoText(choose_title(name, used_titles, titles, tag), description)
+
+        try:
+            return ask_until_usable(attempt, metadata.llm.retries, sleep)
+        except NothingUsable as error:
+            problem = str(error)
     return VideoText(choose_title(name, used_titles, phrases, tag), metadata.description,
                      f"The title and description come from settings.toml: {problem}")
 
@@ -173,8 +197,8 @@ def usable_titles(titles: Sequence[str], name: str, facts: Sequence[str], phrase
 
 
 def usable_description(description: str, name: str, facts: Sequence[str], example: str,
-                       banned_words: Collection[str]) -> str:
-    """The description with the player's name. Raises Unusable if it can't be used."""
+                       banned_words: Collection[str], what: str = "description") -> str:
+    """The description, or the text that is `what`, with the player's name. Raises Unusable if it can't be used."""
     filled = description.strip().replace(NAME, name)
     problem = problem_in(description, facts, banned_words)
     if problem is None and not filled:
@@ -184,7 +208,7 @@ def usable_description(description: str, name: str, facts: Sequence[str], exampl
     if problem is None and description.split() == example.split():
         problem = "it copies the example"
     if problem is not None:
-        raise Unusable(f"the description can't be used: {problem}")
+        raise Unusable(f"the {what} can't be used: {problem}")
     return filled
 
 
@@ -200,6 +224,6 @@ def problem_in(text: str, facts: Sequence[str], banned_words: Collection[str]) -
         return f"it has a score: {score.group()!r}"
     if unknown := set(NUMBER.findall(text)) - set(NUMBER.findall(" ".join(facts))):
         return f"it has numbers that are not in the stats: {', '.join(sorted(unknown))}"
-    if banned := [word for word in banned_words if re.search(rf"(?<!\w){re.escape(word)}(?!\w)", text, re.IGNORECASE)]:
+    if banned := banned_words_in(text, banned_words):
         return f"it has banned words: {', '.join(banned)}"
     return None

@@ -210,7 +210,8 @@ model = "gemma4:e4b"
 # How many times it is asked again when it can't be reached or what it wrote can't be used. After the last, the title is
 # one of the phrases above, with a warning.
 retries = 3
-# What it can't write, as whole words, in any case: what tells who won, and insults.
+# What it can't write, as whole words, in any case: what tells who won, insults, and moves or feats no video's data can
+# show. The shorts' phrases and caption below can't have them either.
 banned_words = [
     "victoria",
     "derrota",
@@ -239,6 +240,17 @@ banned_words = [
     "ridículo",
     "tonto",
     "vergüenza",
+    "doble toque",
+    "double tap",
+    "gol de oro",
+    "golden goal",
+    "ceiling shot",
+    "air dribble",
+    "musty",
+    "remontada",
+    "hat-trick",
+    "hat trick",
+    "récord",
 ]
 
 # The moment the thumbnail shows: the POV player in the air, with the ball in front of their car, just before they hit
@@ -259,6 +271,67 @@ min_air_height = 300.0
 # The car covers at most a sliver of the ball: their centres are at least the ball's radius and this share of the
 # car's apart.
 max_car_over_ball = 0.5
+
+# The text of each short, for YouTube Shorts, Instagram Reels and TikTok (see [shorts]). The LLM of [metadata.llm]
+# writes it in the style of these phrases and caption, with more of a hook than the videos' titles, and says only who
+# scored, how many goals and from how many matches. When it writes nothing usable, the text comes from here.
+[metadata.shorts]
+# Titles for a short of one goal, of several goals in one match, and of goals from several matches. {name} is the
+# player's name, exactly once, {goals} how many goals the short has, and {matches} from how many matches: {goals} only
+# in the last two lists, and {matches} only in the last one. Each must read well with name_stand_in in place of
+# {name}. Up to YouTube's 100 characters, and no < or > or hashtags.
+one_goal_phrases = [
+    "{name} la clava y el lobby se queda callado",
+    "Nadie vio venir este gol de {name}",
+    "Mira lo que hace {name} con la pelota",
+    "Este gol de {name} no es normal",
+    "{name} no perdona, mira este gol",
+    "¿Cómo metió esto {name}?",
+    "Espera al final: el gol de {name}",
+    "El gol de {name} que reventó el lobby",
+    "{name} hace que el SSL parezca fácil",
+    "{name} la mete y nadie entiende nada",
+    "Lo que hace {name} aquí es otro nivel",
+    "Ojo a este gol de {name} en SSL",
+    "{name} contra todo el lobby, y adentro",
+    "Este gol de {name} rompe el ranked",
+]
+one_match_phrases = [
+    "{goals} goles de {name} en una sola partida",
+    "{name} se puso imparable: {goals} goles en una partida",
+    "Una partida, {goals} goles: {name} sin piedad",
+    "{name} no paró de meterla en esta partida",
+    "{name} encendido: gol tras gol en la misma partida",
+    "{goals} veces lo hizo {name} en una partida",
+    "El lobby sufrió: {goals} goles de {name}",
+    "Modo bestia: {name} mete {goals} en una partida",
+    "¿Quién para a {name}? {goals} goles en una partida",
+    "{name} convirtió esta partida en su show",
+]
+several_matches_phrases = [
+    "{goals} goles de {name} en {matches} partidas",
+    "{name} la mete partida tras partida",
+    "{matches} partidas, {goals} goles: así juega {name}",
+    "{name} no tiene freno: {goals} goles en {matches} partidas",
+    "Partida tras partida, {name} sigue metiéndola",
+    "El resumen de {name}: {goals} goles en {matches} partidas",
+    "{name} contra el SSL entero: {goals} goles",
+    "{name} repartiendo goles en {matches} partidas",
+    "{goals} goles de {name} que nadie pudo parar",
+    "¿Se puede parar a {name}? {matches} partidas dicen que no",
+]
+# After the title, on every platform: the YouTube description, and the Instagram and TikTok captions. {name} is the
+# player's full name. No < or > or hashtags.
+caption = """Así juega {name} en ranked SSL, desde su POV ⚽
+
+Síguenos para ver más jugadas de pros todos los días 🔥"""
+# In the titles, a name longer than max_name_length characters shows as name_stand_in.
+max_name_length = 16
+name_stand_in = "un PRO"
+# The hashtags at the end of each platform's text: up to 4, as # and then letters, digits or underscores.
+youtube_hashtags = ["#RocketLeague", "#Shorts", "#SSL", "#RL"]
+instagram_hashtags = ["#RocketLeague", "#Reels", "#SSL", "#Gaming"]
+tiktok_hashtags = ["#RocketLeague", "#SSL", "#fyp", "#gaming"]
 
 # The upload to YouTube. Each video stays private until its slot, then goes public.
 [uploader]

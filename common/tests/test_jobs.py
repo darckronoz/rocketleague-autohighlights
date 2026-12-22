@@ -6,6 +6,7 @@ from autohighlights_common.jobs import (
     ORCHESTRATOR_HINT,
     TOKEN_HINT,
     JobExit,
+    check_writable,
     counted,
     exit_job,
     exit_on_error,
@@ -133,3 +134,15 @@ def test_exit_on_error_lets_other_errors_through():
 ])
 def test_counted_gives_the_noun_plural_unless_the_count_is_1(count, noun, plural, text):
     assert counted(count, noun, plural) == text
+
+
+def test_a_writable_folder_passes_the_check(tmp_path):
+    check_writable(tmp_path, "folders.shorts")
+
+
+def test_a_missing_folder_stops_the_job_with_the_setting_to_check(tmp_path, capsys):
+    with pytest.raises(SystemExit) as exited:
+        check_writable(tmp_path / "missing", "folders.shorts")
+
+    assert exited.value.code == JobExit.SETUP
+    assert "is not a folder this job can write to. Check folders.shorts in settings.toml." in capsys.readouterr().err

@@ -212,4 +212,4 @@ def test_check_with_shorts_on_needs_a_folder_for_them(job, tmp_path, monkeypatch
         run_editor(monkeypatch, True, "--check")
 
     assert stopped.value.code == JobExit.SETUP and job == ["check"]
-    assert "is not a folder the editor can write to" in capsys.readouterr().err
+    assert "is not a folder this job can write to. Check folders.shorts" in capsys.readouterr().err

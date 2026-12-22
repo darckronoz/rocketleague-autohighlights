@@ -27,6 +27,7 @@ from autohighlights_common.settings import (
     ShortsSettings,
     UploaderSettings,
     error_details,
+    utf16_length,
 )
 
 from steps import REPO_DIR
@@ -324,10 +325,6 @@ def job_variables(settings: Settings) -> dict[str, str]:
         model.ENV: model.model_validate({name: sections[name] for name in model.model_fields}).model_dump_json()
         for model in JOB_SETTINGS
     }
-
-
-def utf16_length(value: str) -> int:
-    return len(value.encode("utf-16-le")) // 2
 
 
 def variable_too_long(name: str, value: str) -> str:

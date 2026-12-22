@@ -343,6 +343,7 @@ Every value a job can change lives in `settings.toml` at the repo root, which gi
 | `[renderer]` | The video's size and frame rate, how many attempts a match gets, the free space it needs, the sound check, and the longest replay |
 | `[editor]`, `[editor.texts]` | The encoding, the fades, how long a demolition shows, and every text on the overlays |
 | `[metadata]`, `[metadata.llm]`, `[metadata.moment]` | The title phrases for good and bad matches, the tag and the description, the LLM's model, retries and banned words, the badge, the thumbnail's size and zoom, and the rules for its moment |
+| `[metadata.shorts]` | The shorts' text when the LLM writes nothing usable: the titles for one goal, several goals in one match and goals from several matches, and the caption. Also the longest name a title shows and what shows instead, and each platform's hashtags, at most 4 (see [metadata](../metadata/README.md#shorts)) |
 | `[uploader]` | The publishing schedule, the YouTube fields, and the upload and thumbnail retries |
 | `[shorts]` | The vertical shorts, off to start: how long a short lasts, each play's window around its goal, the shortest build-up, the gap after the previous goal, the size and the highest frame rate, the label and its safe margins, the encoding, the sound's fades, and how many times a short is tried (see the [editor](../editor/README.md#shorts)) |
 

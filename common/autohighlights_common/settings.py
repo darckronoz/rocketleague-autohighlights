@@ -7,13 +7,13 @@ Every setting is required: settings.toml lists them all, and settings.example.to
 
 import os
 import re
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Mapping, Sequence
 from datetime import time, timedelta
 from types import MappingProxyType
 from typing import Annotated, ClassVar, Literal, Self
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, ValidationInfo, field_validator, model_validator
 
 from autohighlights_common.jobs import ORCHESTRATOR_HINT, JobExit, exit_job
 
@@ -22,6 +22,18 @@ MAX_TITLE_LENGTH = 100
 MAX_DESCRIPTION_BYTES = 5000
 # A {placeholder} in a text, which the job fills in.
 PLACEHOLDER = re.compile(r"\{(\w*)\}")
+# The longest caption of a short on Instagram Reels and TikTok, in UTF-16 code units. Instagram's API takes 2,200
+# characters, and TikTok's 2,200 UTF-16 code units (its app 4,000), as their references said in December 2026.
+MAX_CAPTION_LENGTH = 2000
+# The most hashtags a short has on each platform. YouTube ignores every hashtag of a video that has more than 60, and
+# Instagram's app has taken at most 5 since December 2025, though its API reference still says 30.
+MAX_SHORT_HASHTAGS = 4
+# A hashtag: # and then letters, digits or underscores.
+HASHTAG = re.compile(r"#\w+")
+# The longest player name a short's fallback caption is checked for: the longest name Steam allows.
+LONGEST_PLAYER_NAME = 32
+# The most goals or matches a short's titles are checked for: two digits.
+LARGEST_SHORT_COUNT = 99
 # The longest short the platforms take: YouTube Shorts, Instagram Reels and TikTok.
 MAX_SHORT_SECONDS = 60
 # The highest frame rate of a short.
@@ -45,6 +57,12 @@ AudioBitrateKbps = Annotated[int, Field(ge=32, le=512)]
 LabelMarginPercent = Annotated[int, Field(ge=0, le=MAX_LABEL_MARGIN_PERCENT)]
 
 
+def utf16_length(text: str) -> int:
+    """How long `text` is in UTF-16 code units, as Windows and TikTok count it: a character outside the Basic
+    Multilingual Plane, such as most emojis, counts as 2."""
+    return len(text.encode("utf-16-le")) // 2
+
+
 def check_placeholders(text: str, allowed: Collection[str], required: Collection[str] = ()) -> str:
     """`text` if each {placeholder} in it is one of `allowed`, those in `required` are all there, and it has no other
     braces. Raises ValueError that says what is wrong otherwise."""
@@ -66,6 +84,41 @@ def without_angle_brackets(text: str) -> str:
     if "<" in text or ">" in text:
         raise ValueError(f"YouTube refuses < and > in titles and descriptions: {text!r}")
     return text
+
+
+def without_hashtags(text: str) -> str:
+    """`text`, if it has no #: a short's hashtags come only from the hashtag lists of the settings, so each platform
+    gets no more than it takes. Raises ValueError otherwise."""
+    if "#" in text:
+        raise ValueError(f"hashtags go in the hashtag lists, not in {text!r}")
+    return text
+
+
+def fill(text: str, **values: object) -> str:
+    """`text` with each {placeholder} named in `values` replaced by its value."""
+    for name, value in values.items():
+        text = text.replace(f"{{{name}}}", str(value))
+    return text
+
+
+def banned_words_in(text: str, banned_words: Collection[str]) -> list[str]:
+    """Those of `banned_words` that `text` has, as whole words, in any case."""
+    return [word for word in banned_words if re.search(rf"(?<!\w){re.escape(word)}(?!\w)", text, re.IGNORECASE)]
+
+
+def paragraphs(*texts: str) -> str:
+    """The texts that aren't empty, with a blank line between each two."""
+    return "\n\n".join(text for text in texts if text)
+
+
+def short_description(caption: str, hashtags: Sequence[str]) -> str:
+    """A short's YouTube description: its caption, then its YouTube hashtags."""
+    return paragraphs(caption, " ".join(hashtags))
+
+
+def short_caption(title: str, caption: str, hashtags: Sequence[str]) -> str:
+    """A short's caption on Instagram Reels or TikTok: its title, its caption, then that platform's hashtags."""
+    return paragraphs(title, caption, " ".join(hashtags))
 
 
 def check_aspect_ratio(width: int, height: int, across: int, down: int, what: str, examples: str) -> None:
@@ -299,6 +352,97 @@ class LlmSettings(Section):
     banned_words: list[Text]
 
 
+# What each list of a short's titles may say: the player's name as {name}, how many goals the short has as {goals},
+# and from how many matches as {matches}.
+SHORT_PHRASE_PLACEHOLDERS = {
+    "one_goal_phrases": {"name"},
+    "one_match_phrases": {"name", "goals"},
+    "several_matches_phrases": {"name", "goals", "matches"},
+}
+
+
+class ShortsMetadataSettings(Section):
+    """The text of each short, for YouTube Shorts, Instagram Reels and TikTok. An LLM writes it, in the style of these
+    phrases and this caption, which are its text when the LLM writes nothing usable."""
+
+    # Titles for a short of one goal, of several goals in one match, and of goals from several matches. Each has {name}
+    # exactly once.
+    one_goal_phrases: Annotated[list[str], Field(min_length=1)]
+    one_match_phrases: Annotated[list[str], Field(min_length=1)]
+    several_matches_phrases: Annotated[list[str], Field(min_length=1)]
+    # After the title, on every platform. {name} is the player's name, however long.
+    caption: Text
+    # A name longer than this shows as name_stand_in in the titles.
+    max_name_length: PositiveInt
+    name_stand_in: Text
+    youtube_hashtags: Annotated[list[str], Field(max_length=MAX_SHORT_HASHTAGS)]
+    instagram_hashtags: Annotated[list[str], Field(max_length=MAX_SHORT_HASHTAGS)]
+    tiktok_hashtags: Annotated[list[str], Field(max_length=MAX_SHORT_HASHTAGS)]
+
+    @field_validator(*SHORT_PHRASE_PLACEHOLDERS)
+    @classmethod
+    def phrases_are_titles(cls, phrases: list[str], info: ValidationInfo) -> list[str]:
+        for phrase in phrases:
+            check_placeholders(phrase, SHORT_PHRASE_PLACEHOLDERS[info.field_name], {"name"})
+            if phrase.count("{name}") > 1:
+                raise ValueError(f"{{name}} appears more than once in {phrase!r}")
+            without_angle_brackets(phrase)
+            without_hashtags(phrase)
+        return phrases
+
+    @field_validator("caption")
+    @classmethod
+    def caption_fits_every_platform(cls, caption: str) -> str:
+        check_placeholders(caption, {"name"})
+        without_angle_brackets(caption)
+        return without_hashtags(caption)
+
+    @field_validator("name_stand_in")
+    @classmethod
+    def stand_in_is_plain_text(cls, stand_in: str) -> str:
+        check_placeholders(stand_in, ())
+        without_angle_brackets(stand_in)
+        return without_hashtags(stand_in)
+
+    @field_validator("youtube_hashtags", "instagram_hashtags", "tiktok_hashtags")
+    @classmethod
+    def hashtags_are_hashtags(cls, hashtags: list[str]) -> list[str]:
+        if wrong := [hashtag for hashtag in hashtags if not HASHTAG.fullmatch(hashtag)]:
+            raise ValueError(f"{', '.join(map(repr, wrong))} must be # and then letters, digits or underscores")
+        folded = [hashtag.casefold() for hashtag in hashtags]
+        if repeated := sorted({hashtag for hashtag in hashtags if folded.count(hashtag.casefold()) > 1}):
+            raise ValueError(f"hashtags appear more than once: {', '.join(repeated)}")
+        return hashtags
+
+    @model_validator(mode="after")
+    def texts_fit(self) -> Self:
+        """Every title fits YouTube's limit with the longest name a title shows, and the longest title with the caption
+        and the hashtags fits each platform's."""
+        name = "x" * max(self.max_name_length, len(self.name_stand_in))
+        titles = {phrase: fill(phrase, name=name, goals=LARGEST_SHORT_COUNT, matches=LARGEST_SHORT_COUNT)
+                  for phrase in self.phrases}
+        if too_long := [phrase for phrase, title in titles.items() if len(title) > MAX_TITLE_LENGTH]:
+            raise ValueError(f"{', '.join(map(repr, too_long))} would be longer than YouTube's {MAX_TITLE_LENGTH} "
+                             f"characters with a name of {len(name)} characters")
+        caption = fill(self.caption, name="x" * LONGEST_PLAYER_NAME)
+        longest = max(titles.values(), key=utf16_length)
+        problems = [
+            f"the {platform} caption would be longer than {MAX_CAPTION_LENGTH} characters with the longest title"
+            for platform, hashtags in (("instagram", self.instagram_hashtags), ("tiktok", self.tiktok_hashtags))
+            if utf16_length(short_caption(longest, caption, hashtags)) > MAX_CAPTION_LENGTH
+        ]
+        if len(short_description(caption, self.youtube_hashtags).encode()) > MAX_DESCRIPTION_BYTES:
+            problems.append(f"the YouTube description would be longer than YouTube's {MAX_DESCRIPTION_BYTES} bytes")
+        if problems:
+            raise ValueError(f"{'; '.join(problems)}, and a name of {LONGEST_PLAYER_NAME} characters")
+        return self
+
+    @property
+    def phrases(self) -> list[str]:
+        """Every title phrase, of the three lists."""
+        return [*self.one_goal_phrases, *self.one_match_phrases, *self.several_matches_phrases]
+
+
 class MetadataSettings(Section):
     title_phrases: Annotated[list[str], Field(min_length=1)]
     bad_title_phrases: Annotated[list[str], Field(min_length=1)]
@@ -312,6 +456,7 @@ class MetadataSettings(Section):
     zoom: Annotated[float, Field(ge=1.43, le=3)]
     llm: LlmSettings
     moment: MomentRules
+    shorts: ShortsMetadataSettings
 
     @field_validator("title_phrases", "bad_title_phrases")
     @classmethod
@@ -352,6 +497,15 @@ class MetadataSettings(Section):
     @model_validator(mode="after")
     def thumbnail_is_16_by_9(self) -> Self:
         check_16_by_9(self.thumbnail_width, self.thumbnail_height, "The thumbnail size")
+        return self
+
+    @model_validator(mode="after")
+    def short_texts_without_banned_words(self) -> Self:
+        """The shorts' text claims only what their goals show, even when it comes from these settings."""
+        texts = [*self.shorts.phrases, self.shorts.caption, self.shorts.name_stand_in]
+        if banned := sorted({word for text in texts for word in banned_words_in(text, self.llm.banned_words)}):
+            raise ValueError(f"the phrases and the caption of shorts have words of llm.banned_words: "
+                             f"{', '.join(banned)}")
         return self
 
 
@@ -445,6 +599,7 @@ class MetadataJobSettings(JobSettings):
     ENV = "METADATA_SETTINGS"
     channel: ChannelSettings
     metadata: MetadataSettings
+    shorts: ShortsSettings
 
 
 class UploaderJobSettings(JobSettings):

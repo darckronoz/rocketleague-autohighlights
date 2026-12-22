@@ -1,0 +1,166 @@
+import pytest
+
+from autohighlights_common.settings import MetadataJobSettings, fill
+from autohighlights_common.testing import example_settings
+
+from errors import MetadataFailed
+from llm import LlmError
+from short_writer import ShortDraft, ShortFacts, short_name, write_short_text
+from writer import RETRY_WAIT_SECONDS, TITLES
+
+SETTINGS = example_settings(MetadataJobSettings)
+SHORTS = SETTINGS.metadata.shorts
+CAPTION = "{name} la mete partida tras partida 🔥 ¡Síguenos para ver más!"
+DRAFT = ShortDraft(titles=["{name} no tiene freno"] * TITLES, caption=CAPTION)
+FACTS = ShortFacts("SirRex", goals=2, matches=2)
+LONG_NAME = "TheVeryLongName17"
+
+
+def settings_with(**changes) -> MetadataJobSettings:
+    metadata = SETTINGS.metadata.model_copy(update={"shorts": SHORTS.model_copy(update=changes)})
+    return SETTINGS.model_copy(update={"metadata": metadata})
+
+
+class FakeLlm:
+    """Answers each question with the next of `answers`, and raises it if it is an error."""
+
+    def __init__(self, *answers: ShortDraft | LlmError):
+        self.answers = list(answers)
+        self.asked: list[tuple[str, str]] = []
+        self.waits: list[float] = []
+
+    def __call__(self, instructions: str, question: str) -> ShortDraft:
+        self.asked.append((instructions, question))
+        answer = self.answers.pop(0)
+        if isinstance(answer, LlmError):
+            raise answer
+        return answer
+
+    def write(self, facts: ShortFacts = FACTS, used_titles=(), settings: MetadataJobSettings = SETTINGS):
+        return write_short_text(facts, used_titles, settings, self, self.waits.append)
+
+
+def no_answer(settings: MetadataJobSettings = SETTINGS) -> FakeLlm:
+    return FakeLlm(*[LlmError("Ollama gave no answer")] * (settings.metadata.llm.retries + 1))
+
+
+def test_the_llm_s_title_and_caption_go_on_every_platform_with_its_own_hashtags():
+    text = FakeLlm(DRAFT).write()
+
+    caption = "SirRex la mete partida tras partida 🔥 ¡Síguenos para ver más!"
+    assert text.title == "SirRex no tiene freno"
+    assert text.youtube_description == f"{caption}\n\n#RocketLeague #Shorts #SSL #RL"
+    assert text.instagram_caption == f"SirRex no tiene freno\n\n{caption}\n\n#RocketLeague #Reels #SSL #Gaming"
+    assert text.tiktok_caption == f"SirRex no tiene freno\n\n{caption}\n\n#RocketLeague #SSL #fyp #gaming"
+    assert text.warning is None
+
+
+def test_a_name_too_long_for_a_title_shows_as_the_stand_in_there_but_not_in_the_caption():
+    draft = ShortDraft(titles=["{name} no tiene freno", "Nadie para a {name}"] + ["x {name}"] * (TITLES - 2),
+                       caption=CAPTION)
+
+    titles = {FakeLlm(draft).write(ShortFacts(LONG_NAME, 2, 2), used_titles={"x un PRO"}).title for _ in range(30)}
+    text = FakeLlm(DRAFT).write(ShortFacts(LONG_NAME, 2, 2))
+
+    assert titles == {"Un PRO no tiene freno", "Nadie para a un PRO"}
+    assert text.instagram_caption.startswith(f"Un PRO no tiene freno\n\n{LONG_NAME} la mete partida tras partida")
+    assert text.youtube_description.startswith(f"{LONG_NAME} la mete")
+
+
+def test_a_name_of_16_characters_still_shows_in_the_title():
+    assert FakeLlm(DRAFT).write(ShortFacts("x" * 16, 2, 2)).title == f"{'x' * 16} no tiene freno"
+
+
+def test_the_llm_is_told_only_the_goals_the_matches_and_the_stand_in_never_the_name():
+    llm = FakeLlm(DRAFT)
+    llm.write()
+
+    [(instructions, question)] = llm.asked
+    assert 'in the language "es"' in instructions
+    assert 'it may\n  become "un PRO"' in instructions
+    assert "goals by {name} in the short: 2" in question
+    assert "matches the goals come from: 2" in question
+    assert "SirRex" not in instructions + question
+
+
+@pytest.mark.parametrize("goals, matches, phrases", [
+    (1, 1, SHORTS.one_goal_phrases),
+    (3, 1, SHORTS.one_match_phrases),
+    (3, 2, SHORTS.several_matches_phrases),
+])
+def test_the_llm_s_examples_are_titles_for_a_short_like_this_one(goals, matches, phrases):
+    llm = FakeLlm(DRAFT)
+    llm.write(ShortFacts("SirRex", goals, matches))
+
+    examples = llm.asked[0][1].split("Examples of titles, for the style:\n")[1].split("\n\n")[0].splitlines()
+    assert len(examples) == 8
+    assert {example.removeprefix("- ") for example in examples} <= set(phrases)
+    assert SHORTS.caption in llm.asked[0][1]
+
+
+@pytest.mark.parametrize("draft", [
+    ShortDraft(titles=["{name} #golazo"] + ["{name} no tiene freno"] * (TITLES - 1), caption=CAPTION),
+    ShortDraft(titles=DRAFT.titles, caption="{name} la mete #RL"),
+    ShortDraft(titles=["El doble toque de {name}"] * TITLES, caption=CAPTION),
+    ShortDraft(titles=DRAFT.titles, caption="El récord de {name}. ¡Síguenos!"),
+    ShortDraft(titles=["{name} y sus 5 goles"] * TITLES, caption=CAPTION),
+    ShortDraft(titles=["{name} lo dejó 2-1"] * TITLES, caption=CAPTION),
+    ShortDraft(titles=DRAFT.titles, caption="{name} 🔥 " + "é" * 2000),
+    ShortDraft(titles=DRAFT.titles, caption=SHORTS.caption),
+])
+def test_asks_again_at_once_when_the_text_claims_or_holds_what_it_can_t(draft, capsys):
+    llm = FakeLlm(draft, DRAFT)
+
+    assert llm.write().title == "SirRex no tiene freno"
+    assert len(llm.asked) == 2
+    assert llm.waits == []
+    assert "Try 1: " in capsys.readouterr().out
+
+
+def test_a_caption_too_long_for_one_platform_is_refused_with_why(capsys):
+    draft = ShortDraft(titles=DRAFT.titles, caption="{name} " + "🔥" * 980)
+
+    FakeLlm(draft, DRAFT).write()
+
+    assert ("Try 1: the Instagram caption is longer than 2000 characters; the TikTok caption is longer than 2000 "
+            "characters") in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("goals, matches, phrases", [
+    (1, 1, SHORTS.one_goal_phrases),
+    (3, 1, SHORTS.one_match_phrases),
+    (3, 2, SHORTS.several_matches_phrases),
+])
+def test_the_text_comes_from_the_settings_list_that_fits_after_the_last_retry(goals, matches, phrases):
+    llm = no_answer()
+
+    text = llm.write(ShortFacts("SirRex", goals, matches))
+
+    assert text.title in {fill(phrase, name="SirRex", goals=goals, matches=matches) for phrase in phrases}
+    assert text.youtube_description == f"{fill(SHORTS.caption, name='SirRex')}\n\n#RocketLeague #Shorts #SSL #RL"
+    assert text.warning.startswith("The title and caption come from settings.toml: the LLM gave nothing usable in "
+                                   "4 tries. The last one: Ollama gave no answer")
+    assert llm.waits == [RETRY_WAIT_SECONDS] * 3
+
+
+def test_the_settings_titles_repeat_none_the_shorts_had_while_one_is_left():
+    settings = settings_with(several_matches_phrases=["{goals} goles de {name}", "{name} en {matches} partidas"])
+
+    assert no_answer().write(used_titles={"2 goles de SirRex"}, settings=settings).title == "SirRex en 2 partidas"
+
+
+def test_the_settings_titles_start_with_the_stand_in_with_a_capital():
+    settings = settings_with(several_matches_phrases=["{name} imparable en {matches} partidas"])
+
+    assert no_answer().write(ShortFacts(LONG_NAME, 3, 2), settings=settings).title == "Un PRO imparable en 2 partidas"
+
+
+def test_a_short_whose_settings_text_does_not_fit_either_fails():
+    with pytest.raises(MetadataFailed, match="the text of settings.toml doesn't fit: the Instagram caption is longer"):
+        no_answer().write(ShortFacts("x" * 1990, 1, 1))
+
+
+def test_the_name_in_a_short_s_text_never_adds_a_hashtag_or_an_angle_bracket():
+    assert short_name("<#Zen#>  RL") == "Zen RL"
+    with pytest.raises(MetadataFailed):
+        short_name("<#>")

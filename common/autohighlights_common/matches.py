@@ -1,5 +1,6 @@
 """The matches the pipeline tracks, each one a replay of ballchasing.com, as the `matches` table stores them."""
 
+from collections.abc import Iterable
 from dataclasses import asdict, dataclass, fields
 from datetime import datetime
 from enum import StrEnum
@@ -89,6 +90,11 @@ class MatchPlayer(JsonbEntry):
     name: str
     team: str
     pov: bool = False
+
+
+def pov_player_name(players: Iterable[MatchPlayer]) -> str | None:
+    """The name the game shows for the player whose view was recorded, or None if none of `players` is marked."""
+    return next((player.name for player in players if player.pov), None)
 
 
 @dataclass(frozen=True)

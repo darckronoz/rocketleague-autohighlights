@@ -1,5 +1,6 @@
 """Give the next edited video without a title its YouTube title, description and thumbnail, from its first match, the
-best one, which lets the uploader take it."""
+best one, which lets the uploader take it. With --shorts-only, give the oldest rendered short instead its text for
+YouTube Shorts, Instagram Reels and TikTok, and its package ready to upload by hand."""
 
 import functools
 import shutil
@@ -14,7 +15,7 @@ from PIL import Image
 from playwright.sync_api import Error as BrowserError
 
 from autohighlights_common.jobs import JobExit, exit_job, exit_on_error, parse_job_arguments, require_env
-from autohighlights_common.matches import Match, MatchFolder, MatchPlayer
+from autohighlights_common.matches import Match, MatchFolder, MatchPlayer, pov_player_name
 from autohighlights_common.media import MediaError, VideoInfo, exit_unless_match_fault, probe
 from autohighlights_common.repository import MatchRepository
 from autohighlights_common.settings import MetadataJobSettings, MetadataSettings
@@ -25,6 +26,7 @@ from framing import Crop
 from llm import ask
 from moment import POV_SUFFIX, Moment, pick_moment, read_pov_timeline
 from phrases import clean_name
+from shorts import run_shorts_only
 from thumbnail import draw_thumbnail, extract_frame, trimmed_badge
 from writer import AskLlm, Draft, VideoText, write_text
 
@@ -73,7 +75,7 @@ def load_badge(path: Path) -> Image.Image:
 
 
 def pov_name(players: Sequence[MatchPlayer]) -> str:
-    name = next((player.name for player in players if player.pov), None)
+    name = pov_player_name(players)
     if name is None:
         raise MetadataFailed("The first match has no POV player in replay_players.")
     return clean_name(name)
@@ -128,8 +130,12 @@ def describe(moment: Moment) -> str:
 
 
 def main() -> None:
-    check = parse_job_arguments(__doc__).check
+    arguments = parse_job_arguments(__doc__, shorts_only=True)
+    check = arguments.check
     settings = MetadataJobSettings.from_env()
+    if arguments.shorts_only:
+        run_shorts_only(settings, check)
+        return
     renders_dir = Path(require_env("RENDERS_DIR"))
     thumbnails_dir = Path(require_env("THUMBNAILS_DIR"))
     assets_dir = Path(require_env("ASSETS_DIR"))

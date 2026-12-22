@@ -3,7 +3,6 @@ then the video itself: draw the boost HUD and an intro with the match's number o
 one, join them, the best match first, and mark the video as edited. With --shorts-only, make only the short of the next
 video waiting to be edited whose short isn't made yet."""
 
-import os
 import shutil
 import sys
 import time
@@ -14,7 +13,14 @@ from pathlib import Path
 from playwright.sync_api import Error as BrowserError
 
 from autohighlights_common.highlights import HighlightRepository
-from autohighlights_common.jobs import JobExit, exit_job, exit_on_error, parse_job_arguments, require_env
+from autohighlights_common.jobs import (
+    JobExit,
+    check_writable,
+    exit_job,
+    exit_on_error,
+    parse_job_arguments,
+    require_env,
+)
 from autohighlights_common.matches import Match, MatchFolder
 from autohighlights_common.media import MediaError, VideoInfo, exit_unless_match_fault, probe
 from autohighlights_common.repository import MatchRepository
@@ -125,12 +131,6 @@ def edit(renders: Sequence[Render], dest: Path, work_dir: Path, settings: Editor
     return info
 
 
-def check_writable(folder: Path) -> None:
-    if not folder.is_dir() or not os.access(folder, os.W_OK):
-        exit_job(JobExit.SETUP, f"{folder} is not a folder the editor can write to. Check folders.shorts in "
-                                "settings.toml.")
-
-
 def main() -> None:
     arguments = parse_job_arguments(__doc__, shorts_only=True)
     settings = EditorJobSettings.from_env()
@@ -145,7 +145,7 @@ def main() -> None:
         if arguments.check:
             MatchRepository.check_connection()
             if shorts_dir:
-                check_writable(shorts_dir)
+                check_writable(shorts_dir, "folders.shorts")
             print("Ready:    the DB accepts the settings.")
             return
         queue = VideoQueue.SHORT if arguments.shorts_only else VideoQueue.EDIT

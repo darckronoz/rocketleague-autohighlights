@@ -1,6 +1,6 @@
 # Metadata
 
-One-shot job that gives one `edited` video its YouTube thumbnail, title and description. The uploader only takes videos that have them.
+One-shot job that gives one `edited` video its YouTube thumbnail, title and description. The uploader only takes videos that have them. With `--shorts-only`, it gives one rendered short its text and its package, ready to upload by hand, instead (see [Shorts](#shorts)).
 
 A video joins several matches of one player, and the best one goes first (see the [editor](../editor/README.md)). The title, the description and the thumbnail come from that first match.
 
@@ -78,6 +78,65 @@ The checks can't tell a wrong sentence from a right one: a number of one stat gi
 
 If the description or all 5 titles can't be used, the job asks again, up to `retries` times in `[metadata.llm]`. If Ollama gives no answer, it waits 5 s before each retry. After the last one, the title is one of the example phrases of the match's tone, one the player didn't have yet if there is one left, and the description is `description`. The job saves why in the video's `warning`, which the orchestrator shows, and the video goes on as usual. A match without stats goes straight there.
 
+## Shorts
+
+`--shorts-only` gives the oldest `rendered` short (see the [editor](../editor/README.md#shorts)) its text for YouTube Shorts, Instagram Reels and TikTok, and its package, ready to upload by hand, then marks it `ready`. It takes a rendered short whatever became of its video since, even failed, uploaded or cleaned. It never touches the videos, and a normal run never touches the shorts. With shorts off, it exits with code 78. The orchestrator doesn't pass it yet: its shorts-only run comes with [#26](https://github.com/darckronoz/rocketleague-autohighlights/issues/26).
+
+On each run it:
+
+1. Takes the oldest `rendered` short, and locks its row as a run does a video.
+2. Writes its text (see [the shorts' text](#the-shorts-text)) and saves it in the short's `metadata`, as `metadata.json` holds it (see [the package](#the-package)), unless an earlier run saved it. That is committed at once, so whatever happens next, every run makes the same package.
+3. Takes the short again, and checks its video, `<folders.shorts>/rendered/<short key>/short.mp4`: it has the bytes the editor measured, and ffprobe reads it at the size it was made. It writes `metadata.json` and `metadata.txt` next to it, and moves that folder to `<folders.shorts>/ready/<short key>/` in one step. The video is never copied or encoded again.
+4. Sets the short `ready`, with its package's folder and its video's new place, then prints the short, its goals, the title, the package's folder and how long it took.
+
+If there is no rendered short, it prints a message and exits without error. Nothing deletes or uploads the packages, and as many as you leave wait in `ready/`.
+
+### The shorts' text
+
+The LLM writes 5 titles and a caption in `channel.language`. The titles are hooks that stop the scroll: bold and a bit provocative, never mean. It is told only that `{name}` scored, how many goals the short has and from how many matches, with 8 example titles for that kind of short and the `caption` of `[metadata.shorts]` as examples. The job then:
+
+- Picks one of the titles that can be used at random, and leaves out those of earlier shorts if it can. The full videos' titles don't count.
+- Puts the name in: the POV player's in-game name in the match of the short's first play, else the video's player's, without `<`, `>` or `#`. A name longer than `max_name_length` (16 in the example) shows in the title as `name_stand_in`, `un PRO`, with a capital at the start: `Un PRO ...`. The caption keeps the full name.
+- Builds each platform's text, with a blank line between its parts:
+  - **YouTube**: the title, and a description of the caption and `youtube_hashtags`.
+  - **Instagram** and **TikTok**: one caption of the title, the caption and `instagram_hashtags` or `tiktok_hashtags`.
+
+The titles are checked as the full videos' are (see [what is checked](#what-is-checked)), with the goals and the matches as the only numbers they may give. The caption is checked as the description is. `banned_words` also holds the claims no short can back up, such as `doble toque`, `remontada` or `récord`. On top of that:
+
+- No `#`: hashtags come only from the settings, at most 4 per platform.
+- Each platform's text fits: the title 100 characters, the YouTube description 5,000 bytes, and the Instagram and TikTok captions 2,000 characters, counted as TikTok does, with an emoji as 2.
+
+As with the videos, the job asks again up to `retries` times. After the last one, the title is one of the settings' phrases for that kind of short, `one_goal_phrases`, `one_match_phrases` (several goals in one match) or `several_matches_phrases`, with `{goals}` and `{matches}` filled in. It leaves out those of earlier shorts if it can, and the caption is `caption`. The log shows a `Warning:` line with why. The settings are checked to fit every platform with the longest names a title shows, so this text fits.
+
+### The package
+
+`<folders.shorts>/ready/<short key>/` holds:
+
+- `short.mp4`: the editor's video.
+- `metadata.json`: where the short comes from, and its text for each platform.
+- `metadata.txt`: the text to copy and paste. Under `YouTube Shorts`, the title and the description, then the caption under `Instagram Reels`, and under `TikTok`.
+
+Both text files are made from the text saved in the DB, so every run writes them the same, byte for byte. They hold no account IDs and no paths. `metadata.json`, in version 1:
+
+| Field | What it holds |
+|---|---|
+| `version` | `1`: the format's version |
+| `short_key`, `video_id` | The short, and the video it was made for |
+| `player.name` | The name its text uses |
+| `language` | `channel.language` |
+| `video` | `file` (`short.mp4`), and its `width`, `height`, `fps`, `duration_seconds` and `size_bytes`, as the editor measured them |
+| `goals`, `matches` | How many goals it has, and from how many matches |
+| `plays` | Each play in the order it plays: its `order` from 1, its match's `ballchasing_id`, its `goal` (its `order` among the match's goals, and its `replay_frame`), and its `start_seconds`, `goal_seconds` and `end_seconds` in that match's render |
+| `youtube` | `title`, `description` (with the hashtags at its end) and `hashtags` |
+| `instagram`, `tiktok` | `caption` (the title, the caption and the hashtags) and `hashtags` |
+
+### When a short fails
+
+- **The short's own fault**: its video changed since it was made (another size, in bytes or pixels, or ffprobe can't read it), its folder holds other files, `ready/` has a folder by its key that isn't its package, its player's name has nothing to show, or the settings' text doesn't fit. It's set to `failed`, with `failed_stage = metadata` and the reason in `error`, and the log shows a `Warning:` line. Its files stay where they are, and the job exits without error. `attempts` stays the editor's count of render tries.
+- **Its video is missing**, and there is no package: the job exits with code 78 and the short stays `rendered`. A wrong `folders.shorts` looks the same.
+- **ffprobe was stopped by a signal**, such as when memory runs out: code 75. **A disk or DB error**: code 78. The short stays `rendered`.
+- **The job is stopped after the move but before the DB**: the next run finds the package in `ready/`, checks that its video has the bytes the editor measured and that its text files are those the saved text gives, and sets the short `ready`.
+
 ## Failures
 
 - **No match of the video has a moment for the thumbnail**: the player never hits the ball with it in front of their car and in the frame, the POV log is missing or broken (not a UTF-8 CSV file, or a row that is not a POV sample, such as a camera FOV outside 0 to 180), or ffmpeg or ffprobe cannot read the render. The video is set to `failed`, with what was wrong with each match in its `error` column, and the job exits with code 1. Its replays stay used: see [how to use them again](../db/README.md#use-a-replay-again).
@@ -91,7 +150,7 @@ If the description or all 5 titles can't be used, the job asks again, up to `ret
 
 ## Setup
 
-1. Fill in the `POSTGRES_*` variables in the `.env` file at the repo root (see `.env.example`). Set `[metadata]`, `[metadata.llm]` and `[metadata.moment]` in `settings.toml` (see the [orchestrator's settings](../orchestrator/README.md#settings)). `folders.renders` is where the renderer saves its videos and logs, and `folders.thumbnails` sets where the thumbnails go: `data/thumbnails` at the repo root in the example, which is ignored by git.
+1. Fill in the `POSTGRES_*` variables in the `.env` file at the repo root (see `.env.example`). Set `[metadata]`, `[metadata.llm]`, `[metadata.moment]` and, for the shorts, `[metadata.shorts]` in `settings.toml` (see the [orchestrator's settings](../orchestrator/README.md#settings)). `folders.renders` is where the renderer saves its videos and logs, and `folders.thumbnails` sets where the thumbnails go: `data/thumbnails` at the repo root in the example, which is ignored by git.
 2. Put the SSL badge as `ssl.png`, or the name in `metadata.badge`, in `folders.assets`: `data/assets` at the repo root in the example. It is a PNG with a transparent background. It is not in git: add a picture you are allowed to use.
 3. The orchestrator starts the DB (see `db/README.md`) and the LLM (see `llm/README.md`) before it runs the job, which joins their `autohighlights` network.
 
@@ -103,7 +162,7 @@ From the `orchestrator` folder on Windows (see [One job](../orchestrator/README.
 .venv-win\Scripts\python run_pipeline.py --job metadata
 ```
 
-The image installs ffmpeg, Playwright's headless Chromium (with the fonts it needs for names in other scripts) and the shared [`common`](../common/README.md) package. It takes the editor's `overlays` folder as an extra build context, at the same place relative to the job as in the repo. It mounts `folders.renders` and `folders.assets` read-only.
+The image installs ffmpeg, Playwright's headless Chromium (with the fonts it needs for names in other scripts) and the shared [`common`](../common/README.md) package. It takes the editor's `overlays` folder as an extra build context, at the same place relative to the job as in the repo. It mounts `folders.renders` and `folders.assets` read-only, and `folders.shorts`, which `--shorts-only` writes to.
 
 The [orchestrator](../orchestrator/README.md) runs it once per video of its batch, and passes it its settings and folders. It refuses to run without them.
 
@@ -117,9 +176,11 @@ To check the setup without making any thumbnail, from the `orchestrator` folder:
 
 It reads its settings, makes sure the badge in `folders.assets` is a valid SSL badge, as a run does first, and connects to the DB, then prints `Ready:`. It doesn't ask the LLM anything: the orchestrator starts it first, and with `--check` stops if it can't. A problem ends it with the message and the [exit code](../common/README.md#exit-codes) a run would give. The orchestrator runs this check before each run.
 
+With `--shorts-only` too, it checks instead that shorts are on, that it can connect to the DB, and that it can write to `folders.shorts`. It doesn't need the badge.
+
 ## Tests
 
-The tests check the phrases and what the LLM writes, with a fake in its place, pick moments from made-up flights at the ball, cut frames out of short generated videos and draw the page with Playwright's Chromium. They need `ffmpeg` and `ffprobe` on the PATH. From the `metadata` folder:
+The tests check the phrases and what the LLM writes, with a fake in its place, pick moments from made-up flights at the ball, cut frames out of short generated videos, draw the page with Playwright's Chromium, and package a short generated video on a fake DB. They need `ffmpeg` and `ffprobe` on the PATH. From the `metadata` folder:
 
 ```bash
 python -m venv .venv

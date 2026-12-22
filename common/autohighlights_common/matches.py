@@ -163,24 +163,30 @@ class Replay:
 
     ballchasing_id: str
     download_url: str
+    # The players the renderer can follow: those tagged as pro, and those of the scraper's list.
     pro_players: tuple[ProPlayer, ...]
     playlist: str
-    season: int
+    season: int | None
     played_at: datetime
     duration_seconds: int
     # The game it is a replay of: two players who upload the same game make two replays of it.
     rocket_league_id: str | None = None
+    # Every player's `account_id`, sorted, or None if ballchasing lists one without a platform ID.
+    player_accounts: tuple[str, ...] | None = None
 
 
 @dataclass(frozen=True)
 class SavedReplay:
-    """A match, as the scraper chooses it for a video."""
+    """A match, as the scraper chooses it for a video. The playlist is None only for a match saved before 2026-12-16,
+    and the accounts for one saved before 2026-12-22 or with a player without a platform ID."""
 
     match_id: int
     ballchasing_id: UUID
     pro_players: tuple[ProPlayer, ...]
     played_at: datetime
     duration_seconds: int
+    playlist: str | None = None
+    player_accounts: tuple[str, ...] | None = None
 
 
 @dataclass(frozen=True)

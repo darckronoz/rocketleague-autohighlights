@@ -9,6 +9,9 @@ from psycopg.types.json import Jsonb
 from autohighlights_common.database import Database
 from autohighlights_common.highlights import GoalCapture, ShortState, save_capture
 from autohighlights_common.matches import (
+    PRIVATE_PLAYLIST,
+    PRIVATE_TEAM_SIZE,
+    Eligibility,
     Match,
     MatchFile,
     MatchFolder,
@@ -37,7 +40,7 @@ from autohighlights_common.videos import (
 MATCH_COLUMNS = ("matches.id, matches.video_id, matches.ballchasing_id, matches.download_url, matches.pro_players, "
                  "matches.replay_players, matches.replay_stats, videos.player")
 # The columns `_to_saved_replay` reads.
-SAVED_REPLAY_COLUMNS = "id, ballchasing_id, pro_players, played_at, duration_seconds"
+SAVED_REPLAY_COLUMNS = "id, ballchasing_id, pro_players, played_at, duration_seconds, playlist, player_accounts"
 # The matches waiting in a status for the downloader or the renderer. A video that lost a match, or waits for the user,
 # has none waiting.
 MATCHES_WAITING = f"""
@@ -97,19 +100,24 @@ NEXT_UNUSED_WITH_FILES_QUERY = """
     ORDER BY id
     LIMIT 1
 """
-# The replays no video uses. Of the replays of one game, only the first one saved counts, and none once a video uses
+# The replays no video uses that a new video may use, with the parameters `_eligible` gives: played since a date, in
+# one of the playlists, long enough, and with one of the listed players. A private one needs all its players'
+# accounts, 3 on each team. Of the replays of one game, only the first one saved counts, and none once a video uses
 # one of them.
-UNUSED_REPLAYS_QUERY = f"""
-    SELECT {SAVED_REPLAY_COLUMNS}
+ELIGIBLE_REPLAYS = f"""
     FROM matches
-    WHERE status = '{MatchStatus.PENDING}' AND season = %s AND playlist = %s AND duration_seconds IS NOT NULL
+    WHERE status = '{MatchStatus.PENDING}' AND duration_seconds >= %(min_seconds)s AND played_at >= %(since)s
+      AND playlist = ANY(%(playlists)s)
+      AND (playlist <> '{PRIVATE_PLAYLIST}' OR cardinality(player_accounts) = {2 * PRIVATE_TEAM_SIZE})
+      AND EXISTS (
+          SELECT 1 FROM jsonb_array_elements(pro_players) AS pro
+          WHERE concat(pro ->> 'platform', ':', pro ->> 'platform_id') = ANY(%(accounts)s))
       AND NOT EXISTS (
           SELECT 1 FROM matches AS same_game
           WHERE same_game.rocket_league_id = matches.rocket_league_id
             AND same_game.id <> matches.id
             AND (same_game.video_id IS NOT NULL
                  OR (same_game.status = '{MatchStatus.PENDING}' AND same_game.id < matches.id)))
-    ORDER BY played_at DESC, id
 """
 # Whether a connection holds the advisory lock that pg_try_advisory_lock(hashtext(name)) takes. pg_locks shows a lock
 # on a bigint key as its high half in classid and its low half in objid, both unsigned, with objsubid 1.
@@ -135,18 +143,19 @@ class MatchRepository(Database):
 
     def save_replay(self, replay: Replay) -> bool:
         """Save the replay as a pending match. Returns False if it is already tracked: then it only gets the details
-        the scraper did not store when it was scraped, if it lacks them."""
+        the scraper did not store when it was scraped, if it lacks them, and keeps its players as they are."""
         details = (replay.duration_seconds, replay.played_at, replay.season, replay.playlist, replay.rocket_league_id)
+        accounts = None if replay.player_accounts is None else list(replay.player_accounts)
         row = self._connection.execute(
             """
             INSERT INTO matches (ballchasing_id, download_url, pro_players, status, duration_seconds, played_at, season,
-                                 playlist, rocket_league_id)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                                 playlist, rocket_league_id, player_accounts)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
             ON CONFLICT (ballchasing_id) DO NOTHING
             RETURNING id
             """,
             (replay.ballchasing_id, replay.download_url, Jsonb([player.to_dict() for player in replay.pro_players]),
-             MatchStatus.PENDING.value, *details),
+             MatchStatus.PENDING.value, *details, accounts),
         ).fetchone()
         if row is None:
             self._connection.execute(
@@ -159,17 +168,29 @@ class MatchRepository(Database):
             )
         return row is not None
 
-    def unused_replays(self, season: int, playlist: str) -> list[SavedReplay]:
-        """The saved replays of the season and playlist that no video uses, newest first, with each game only once."""
-        rows = self._connection.execute(UNUSED_REPLAYS_QUERY, (season, playlist)).fetchall()
+    def unused_replays(self, eligibility: Eligibility) -> list[SavedReplay]:
+        """The saved replays that no video uses and a new video may use, newest first, with each game only once."""
+        rows = self._connection.execute(f"SELECT {SAVED_REPLAY_COLUMNS} {ELIGIBLE_REPLAYS} ORDER BY played_at DESC, id",
+                                        _eligible(eligibility)).fetchall()
         return [_to_saved_replay(row) for row in rows]
 
-    def count_unused_replays(self) -> int:
-        """How many replays of the newest season wait for a video."""
-        return self._connection.execute(
-            "SELECT count(*) FROM matches WHERE status = %s AND season = (SELECT max(season) FROM matches)",
-            (MatchStatus.PENDING.value,),
-        ).fetchone()[0]
+    def count_unused_replays(self, eligibility: Eligibility) -> int:
+        """How many of `unused_replays` wait for a video."""
+        return self._connection.execute(f"SELECT count(*) {ELIGIBLE_REPLAYS}", _eligible(eligibility)).fetchone()[0]
+
+    def last_videos(self) -> dict[tuple[str | None, str | None], datetime]:
+        """When each player last got a video, by their account: when the scraper made the newest of theirs that didn't
+        fail."""
+        rows = self._connection.execute(
+            """
+            SELECT player ->> 'platform', player ->> 'platform_id', max(created_at)
+            FROM videos
+            WHERE status <> %s
+            GROUP BY 1, 2
+            """,
+            (VideoStatus.FAILED.value,),
+        ).fetchall()
+        return {(platform, platform_id): last for platform, platform_id, last in rows}
 
     def create_video(self, player: Player, match_ids: Sequence[int]) -> int:
         """Make a video of the player's pending matches, which can then be downloaded. Returns its ID."""
@@ -536,9 +557,16 @@ def _to_match(row: tuple) -> Match:
     )
 
 
+def _eligible(eligibility: Eligibility) -> dict:
+    """The parameters of ELIGIBLE_REPLAYS."""
+    return {"min_seconds": eligibility.min_seconds, "since": eligibility.since,
+            "playlists": list(eligibility.playlists), "accounts": list(eligibility.accounts)}
+
+
 def _to_saved_replay(row: tuple) -> SavedReplay:
-    match_id, ballchasing_id, pro_players, played_at, duration_seconds = row
-    return SavedReplay(match_id, ballchasing_id, _pros(pro_players), played_at, duration_seconds)
+    match_id, ballchasing_id, pro_players, played_at, duration_seconds, playlist, player_accounts = row
+    return SavedReplay(match_id, ballchasing_id, _pros(pro_players), played_at, duration_seconds, playlist,
+                       None if player_accounts is None else tuple(player_accounts))
 
 
 def _to_match_progress(row: tuple) -> MatchProgress:

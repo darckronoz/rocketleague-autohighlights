@@ -73,7 +73,7 @@ A render's goals are saved once: `(match_id, render_token, event_type, event_ord
 | `pending_render` | Its plays are picked, and it waits to be rendered |
 | `rendered` | Its file is made and checked, and it waits for its text |
 | `ready` | Its package is ready to upload by hand |
-| `failed` | `failed_stage` (`render` or `metadata`) and `error` say where and why. `attempts` counts the tries |
+| `failed` | `failed_stage` (`render` or `metadata`) and `error` say where and why. `attempts` counts the tries. A failed short isn't tried again |
 | `skipped` | The video gives no short. `skip_reason` says why: `no_eligible_goals` (its player has no goal with a trustworthy time), `under_min_length` (their goals don't fill `shorts.min_seconds`, even with longer build-ups) or `no_trustworthy_goals` (no match with a complete capture) |
 
 - `short_key`: names its folders in `folders.shorts`, as `v<video ID>-<8 hex digits>`. The random part keeps it apart from the folders of a DB recreated since, whose video IDs started over. It never holds the player's name.
@@ -82,10 +82,11 @@ A render's goals are saved once: `(match_id, render_token, event_type, event_ord
 - `video_path` and `package_path`: its file, and its package's folder, relative to `folders.shorts`, never with `..`.
 - `width`, `height`, `fps`, `duration_seconds` (at most 60) and `size_bytes`: measured on its file, and required once it is `rendered`.
 - `metadata` and `metadata_version`: its text for each platform, required once it is `ready`.
+- `attempts` and `error`: the [editor](../editor/README.md#shorts) counts each try at rendering it. A try that hits a temporary error keeps its error while the short still waits, and the last try allowed by the short's `max_attempts` fails it. The editor sets `rendered` or `failed` only on a short that waits to be rendered.
 
 `short_plays` lists each short's plays in `play_order`: the goal (`event_id`) and its `match_id`, which must be the goal's, and where the play starts, scores and ends in that match's render, in seconds from its start.
 
-A finished short is never changed by a render: a match rendered again gets new goals, under its new token, and the short's plays keep pointing at the old ones. A video with a short can't be deleted until its short is (see [Use a replay again](#use-a-replay-again)).
+A finished short is never changed by a render: a match rendered again gets new goals, under its new token, and the short's plays keep pointing at the old ones. A short that still waits to be rendered fails instead, as its plays' times are those of the earlier render. A video with a short can't be deleted until its short is (see [Use a replay again](#use-a-replay-again)).
 
 ## Files
 

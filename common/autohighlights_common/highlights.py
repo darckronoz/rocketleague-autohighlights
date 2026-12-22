@@ -191,6 +191,17 @@ class ShortPick:
 
 
 @dataclass(frozen=True)
+class ShortMedia:
+    """A short's file, as measured once it is made: its size in pixels, frame rate, length and size in bytes."""
+
+    width: int
+    height: int
+    fps: float
+    duration_seconds: float
+    size_bytes: int
+
+
+@dataclass(frozen=True)
 class Short:
     """A video's short. `key` names its folders. `settings` are the [shorts] settings it was picked with, as JSON:
     settings.toml may have changed since."""
@@ -322,6 +333,52 @@ class HighlightRepository(Database):
                 (state.value,),
             ).fetchone()
             yield self._to_short(row) if row else None
+
+    def rerendered_matches(self, short_id: int) -> list[int]:
+        """The matches of the short's plays that were rendered again since the plays were picked: the times of their
+        plays are those of an earlier recording."""
+        rows = self._connection.execute(
+            """
+            SELECT DISTINCT short_plays.match_id
+            FROM short_plays
+            JOIN replay_events ON replay_events.id = short_plays.event_id
+            JOIN matches ON matches.id = short_plays.match_id
+            WHERE short_plays.short_id = %s AND matches.render_token IS DISTINCT FROM replay_events.render_token
+            ORDER BY short_plays.match_id
+            """,
+            (short_id,),
+        ).fetchall()
+        return [match_id for (match_id,) in rows]
+
+    def mark_short_rendered(self, short_id: int, video_path: str, media: ShortMedia) -> None:
+        """Record the short's file, made and checked, at `video_path` relative to folders.shorts, and count the try
+        that made it. Raises LookupError unless the short waits to be rendered."""
+        self._update_unrendered(
+            short_id,
+            "state = %s, video_path = %s, width = %s, height = %s, fps = %s, duration_seconds = %s, size_bytes = %s, "
+            "attempts = attempts + 1, error = NULL",
+            ShortState.RENDERED.value, video_path, media.width, media.height, media.fps, media.duration_seconds,
+            media.size_bytes,
+        )
+
+    def mark_render_failed(self, short_id: int, error: str) -> None:
+        """Record that the short's try failed and it can't be rendered, and why. Raises LookupError unless it waits to
+        be rendered."""
+        self._update_unrendered(short_id, "state = %s, failed_stage = %s, error = %s, attempts = attempts + 1",
+                                ShortState.FAILED.value, ShortStage.RENDER.value, error)
+
+    def record_render_retry(self, short_id: int, error: str) -> None:
+        """Count a try that hit a temporary error, and keep the error: the short still waits to be rendered. Raises
+        LookupError unless it does."""
+        self._update_unrendered(short_id, "attempts = attempts + 1, error = %s", error)
+
+    def _update_unrendered(self, short_id: int, changes: str, *params) -> None:
+        updated = self._connection.execute(
+            f"UPDATE shorts SET {changes} WHERE id = %s AND state = %s",
+            (*params, short_id, ShortState.PENDING_RENDER.value),
+        ).rowcount
+        if updated != 1:
+            raise LookupError(f"Short {short_id} does not exist or does not wait to be rendered.")
 
     def _to_short(self, row: tuple) -> Short:
         short_id, video_id, key, state, settings, layout, skip_reason, attempts, failed_stage, error = row

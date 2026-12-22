@@ -1,6 +1,7 @@
 import copy
 import json
 import shutil
+from collections import Counter
 
 import pytest
 
@@ -263,7 +264,8 @@ def test_saving_rewrites_only_the_settings_that_changed_and_keeps_every_comment(
     assert "crf = 18\n" in after
     assert '    "Cuando un PRO juega ranked: {name}",\n    "{name} en la final",\n]' in after
     assert 'description = """Uno.\n\nDos."""' in after
-    assert [line for line in before if line not in after.splitlines()] == [
+    # Lines that appear more than once, such as [shorts]' crf = 20, count once each.
+    assert list((Counter(before) - Counter(after.splitlines())).elements()) == [
         "crf = 20", 'description = """Rocket League de alto nivel.',
         "Si te gustó la jugada, dale like 👍 y suscríbete 🔔 para ver más partidas de pros y SSL todos los días.\"\"\""]
 

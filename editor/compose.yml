@@ -15,9 +15,11 @@ services:
       EDITOR_SETTINGS: ${EDITOR_SETTINGS:?EDITOR_SETTINGS is not set. Run the editor through the orchestrator}
       RENDERS_DIR: /data/renders
       EDITS_DIR: /data/edits
+      SHORTS_DIR: /data/shorts
     volumes:
       - ${RENDERS_HOST_DIR:?RENDERS_HOST_DIR is not set. The orchestrator sets it from settings.toml}:/data/renders:ro
       - ${EDITS_HOST_DIR:?EDITS_HOST_DIR is not set. The orchestrator sets it from settings.toml}:/data/edits
+      - ${SHORTS_HOST_DIR:?SHORTS_HOST_DIR is not set. The orchestrator sets it from settings.toml}:/data/shorts
 
 networks:
   default:

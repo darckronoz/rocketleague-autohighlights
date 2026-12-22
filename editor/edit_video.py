@@ -1,16 +1,19 @@
-"""Make the next video whose matches are all rendered: draw the boost HUD and an intro with the match's number on each
-match, and the outro on the last one, join them, the best match first, and mark the video as edited."""
+"""Make the next video whose matches are all rendered: with shorts on, first its vertical short from its player's goals,
+then the video itself: draw the boost HUD and an intro with the match's number on each match, and the outro on the last
+one, join them, the best match first, and mark the video as edited. With --shorts-only, make only the short of the next
+video waiting to be edited whose short isn't made yet."""
 
+import os
 import shutil
 import sys
 import time
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass
 from pathlib import Path
 
 from playwright.sync_api import Error as BrowserError
 
+from autohighlights_common.highlights import HighlightRepository
 from autohighlights_common.jobs import JobExit, exit_job, exit_on_error, parse_job_arguments, require_env
 from autohighlights_common.matches import Match, MatchFolder
 from autohighlights_common.media import MediaError, VideoInfo, exit_unless_match_fault, probe
@@ -19,8 +22,9 @@ from autohighlights_common.settings import EditorJobSettings, EditorSettings
 from autohighlights_common.videos import Video, VideoQueue, VideoStatus
 
 from hud import BOOST_SUFFIX, hud_stream, read_boost_timeline
-from media import EditFailed, add_overlays, join
+from media import EditFailed, Render, add_overlays, join
 from overlays import OverlayRenderer, intro_query, page_query
+from shorts import make_short
 
 VIDEO_SUFFIX = ".mp4"
 # Work files of a video being edited go in <EDITS_DIR>/.partial/<video id>/.
@@ -33,16 +37,6 @@ class MatchFailed(Exception):
     def __init__(self, match: Match, reason: Exception):
         super().__init__(f"Edit failed: {reason}")
         self.match = match
-
-
-@dataclass(frozen=True)
-class Render:
-    """A match's files from the renderer."""
-
-    match: Match
-    video: Path
-    boost: Path
-    info: VideoInfo
 
 
 @contextmanager
@@ -131,33 +125,46 @@ def edit(renders: Sequence[Render], dest: Path, work_dir: Path, settings: Editor
     return info
 
 
+def check_writable(folder: Path) -> None:
+    if not folder.is_dir() or not os.access(folder, os.W_OK):
+        exit_job(JobExit.SETUP, f"{folder} is not a folder the editor can write to. Check folders.shorts in "
+                                "settings.toml.")
+
+
 def main() -> None:
-    check = parse_job_arguments(__doc__).check
+    arguments = parse_job_arguments(__doc__, shorts_only=True)
     settings = EditorJobSettings.from_env()
     renders_dir = Path(require_env("RENDERS_DIR"))
     edits_dir = Path(require_env("EDITS_DIR"))
+    shorts_dir = Path(require_env("SHORTS_DIR")) if settings.shorts.enabled else None
+    if arguments.shorts_only and shorts_dir is None:
+        exit_job(JobExit.SETUP, "--shorts-only makes only shorts, and they are off. Set shorts.enabled = true in "
+                                "settings.toml.")
 
     with exit_on_error(), exit_on_browser_error():
-        if check:
+        if arguments.check:
             MatchRepository.check_connection()
+            if shorts_dir:
+                check_writable(shorts_dir)
             print("Ready:    the DB accepts the settings.")
             return
-        with MatchRepository.from_env() as matches, matches.claim_next_video(VideoQueue.EDIT) as video:
+        queue = VideoQueue.SHORT if arguments.shorts_only else VideoQueue.EDIT
+        with MatchRepository.from_env() as matches, matches.claim_next_video(queue) as video:
             if video is None:
-                print("No videos with every match rendered to edit.")
+                print("No videos waiting for their short." if arguments.shorts_only
+                      else "No videos with every match rendered to edit.")
                 return
 
-            # Cleared first: a killed run leaves its work files, and the video is claimed again on the next run.
-            work_dir = edits_dir / PARTIAL_DIR_NAME / str(video.id)
-            shutil.rmtree(work_dir, ignore_errors=True)
-            work_dir.mkdir(parents=True)
-            dest = edits_dir / f"{video.id}{VIDEO_SUFFIX}"
-
+            print(f"Video:    {video.label}")
             started = time.monotonic()
             failure = None
             try:
                 renders = find_renders(video, renders_dir)
-                edited = edit(renders, dest, work_dir, settings)
+                if shorts_dir:
+                    with HighlightRepository.from_env() as highlights:
+                        make_short(video, renders, highlights, shorts_dir, settings)
+                if not arguments.shorts_only:
+                    edited, dest = make_video(video, renders, edits_dir, settings, matches)
             except MatchFailed as error:
                 matches.mark_match_failed(error.match, str(error))
                 failure = f"Match {error.match.ballchasing_id} marked as failed. {error}"
@@ -165,20 +172,32 @@ def main() -> None:
                 exit_unless_match_fault(error)
                 matches.mark_video_failed(video.id, f"Joining its matches failed: {error}")
                 failure = f"Video {video.label} marked as failed. Joining its matches failed: {error}"
-            else:
-                matches.add_video_files(video.id, MatchFolder.EDITS, [dest.name])
-                matches.update_video_status(video.id, VideoStatus.EDITED)
-            finally:
-                shutil.rmtree(work_dir, ignore_errors=True)
 
         if failure:
             sys.exit(failure)
-        print(f"Video:    {video.label}")
-        for number, render in enumerate(renders, start=1):
-            print(f"Match {number}:  {render.match.ballchasing_id}, {render.info.seconds:.0f} s")
-        print(f"Saved:    {dest} ({dest.stat().st_size:,} bytes)")
-        print(f"Length:   {edited.seconds:.0f} s")
+        if not arguments.shorts_only:
+            for number, render in enumerate(renders, start=1):
+                print(f"Match {number}:  {render.match.ballchasing_id}, {render.info.seconds:.0f} s")
+            print(f"Saved:    {dest} ({dest.stat().st_size:,} bytes)")
+            print(f"Length:   {edited.seconds:.0f} s")
         print(f"Took:     {time.monotonic() - started:.0f} s")
+
+
+def make_video(video: Video, renders: Sequence[Render], edits_dir: Path, settings: EditorJobSettings,
+               matches: MatchRepository) -> tuple[VideoInfo, Path]:
+    """Make the video from its renders in `edits_dir`, mark it as edited, and return what it is like and where it is."""
+    # Cleared first: a killed run leaves its work files, and the video is claimed again on the next run.
+    work_dir = edits_dir / PARTIAL_DIR_NAME / str(video.id)
+    shutil.rmtree(work_dir, ignore_errors=True)
+    work_dir.mkdir(parents=True)
+    dest = edits_dir / f"{video.id}{VIDEO_SUFFIX}"
+    try:
+        edited = edit(renders, dest, work_dir, settings)
+    finally:
+        shutil.rmtree(work_dir, ignore_errors=True)
+    matches.add_video_files(video.id, MatchFolder.EDITS, [dest.name])
+    matches.update_video_status(video.id, VideoStatus.EDITED)
+    return edited, dest
 
 
 if __name__ == "__main__":

@@ -183,7 +183,8 @@ def test_start_refuses_while_a_run_is_in_progress(files, matches, launcher):
 
 def test_start_refuses_what_a_run_would_refuse(files):
     settings = files / "settings.toml"
-    settings.write_text(settings.read_text(encoding="utf-8").replace("crf = 20", "crf = 60"), encoding="utf-8")
+    # The first crf is [editor]'s.
+    settings.write_text(settings.read_text(encoding="utf-8").replace("crf = 20", "crf = 60", 1), encoding="utf-8")
     (files / ".env").write_text("UPLOAD_SLOTS=12:00\n", encoding="utf-8")
     launcher = FakeLauncher()
 

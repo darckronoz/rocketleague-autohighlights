@@ -1,6 +1,9 @@
 """A whole video edited from short generated renders. Needs ffmpeg, ffprobe and Playwright's Chromium."""
 
 import subprocess
+import sys
+from contextlib import contextmanager
+from fractions import Fraction
 from pathlib import Path
 from uuid import UUID
 
@@ -8,9 +11,10 @@ import pytest
 
 from autohighlights_common.jobs import JobExit
 from autohighlights_common.matches import Match, MatchPlayer, Player
+from autohighlights_common.media import VideoInfo
 from autohighlights_common.settings import EditorJobSettings
 from autohighlights_common.testing import example_settings
-from autohighlights_common.videos import Video
+from autohighlights_common.videos import Video, VideoQueue
 
 import edit_video
 from edit_video import MatchFailed, edit, find_renders
@@ -113,3 +117,99 @@ def test_a_match_without_players_or_boost_fails_itself(tmp_path):
         edit(find_renders(video(match(1), match(2)), tmp_path), tmp_path / "7.mp4", tmp_path, SETTINGS)
 
     assert (no_players.value.match.id, no_boost.value.match.id) == (1, 2)
+
+
+@pytest.fixture
+def job(tmp_path, monkeypatch) -> list:
+    """Run the editor on a fake DB with one video to claim, with what it does recorded instead of done, in the list
+    this returns."""
+    done = []
+
+    class Repository:
+        @classmethod
+        def from_env(cls):
+            done.append(cls.__name__)
+            return cls()
+
+        @classmethod
+        def check_connection(cls):
+            done.append("check")
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *raised):
+            return None
+
+        @contextmanager
+        def claim_next_video(self, queue):
+            done.append(queue)
+            yield video(match(1))
+
+    class MatchRepository(Repository):
+        pass
+
+    class HighlightRepository(Repository):
+        pass
+
+    def make_video(video, renders, edits_dir, settings, matches):
+        done.append("video")
+        dest = edits_dir / "7.mp4"
+        dest.write_bytes(b"")
+        return VideoInfo(60.0, Fraction(60), 320, 180), dest
+
+    monkeypatch.setattr(edit_video, "MatchRepository", MatchRepository)
+    monkeypatch.setattr(edit_video, "HighlightRepository", HighlightRepository)
+    monkeypatch.setattr(edit_video, "find_renders", lambda video, renders_dir: [])
+    monkeypatch.setattr(edit_video, "make_short", lambda *args: done.append("short"))
+    monkeypatch.setattr(edit_video, "make_video", make_video)
+    for name in ("RENDERS_DIR", "EDITS_DIR", "SHORTS_DIR"):
+        (tmp_path / name).mkdir()
+        monkeypatch.setenv(name, str(tmp_path / name))
+    return done
+
+
+def run_editor(monkeypatch, shorts: bool, *args: str) -> None:
+    settings = SETTINGS.model_copy(update={"shorts": SETTINGS.shorts.model_copy(update={"enabled": shorts})})
+    monkeypatch.setenv("EDITOR_SETTINGS", settings.model_dump_json())
+    monkeypatch.setattr(sys, "argv", ["edit_video.py", *args])
+    edit_video.main()
+
+
+def test_with_shorts_on_the_short_is_made_before_the_full_video(job, monkeypatch):
+    run_editor(monkeypatch, True)
+
+    assert job == ["MatchRepository", VideoQueue.EDIT, "HighlightRepository", "short", "video"]
+
+
+def test_with_shorts_off_the_editor_never_touches_shorts(job, monkeypatch):
+    monkeypatch.delenv("SHORTS_DIR")
+
+    run_editor(monkeypatch, False)
+
+    assert job == ["MatchRepository", VideoQueue.EDIT, "video"]
+
+
+def test_shorts_only_makes_the_short_of_a_video_waiting_for_it_and_nothing_else(job, monkeypatch, capsys):
+    run_editor(monkeypatch, True, "--shorts-only")
+
+    assert job == ["MatchRepository", VideoQueue.SHORT, "HighlightRepository", "short"]
+    assert "Saved:" not in capsys.readouterr().out
+
+
+def test_shorts_only_with_shorts_off_is_a_setup_error(job, monkeypatch, capsys):
+    with pytest.raises(SystemExit) as stopped:
+        run_editor(monkeypatch, False, "--shorts-only")
+
+    assert stopped.value.code == JobExit.SETUP and job == []
+    assert "Set shorts.enabled = true" in capsys.readouterr().err
+
+
+def test_check_with_shorts_on_needs_a_folder_for_them(job, tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("SHORTS_DIR", str(tmp_path / "missing"))
+
+    with pytest.raises(SystemExit) as stopped:
+        run_editor(monkeypatch, True, "--check")
+
+    assert stopped.value.code == JobExit.SETUP and job == ["check"]
+    assert "is not a folder the editor can write to" in capsys.readouterr().err

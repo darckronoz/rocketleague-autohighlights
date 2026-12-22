@@ -25,8 +25,10 @@ from autohighlights_common.highlights import (
     ReplayPlayer,
     ScorerMatch,
     ShortLayout,
+    ShortMedia,
     ShortPick,
     ShortPlay,
+    ShortStage,
     ShortState,
     SkipReason,
 )
@@ -524,6 +526,18 @@ def test_a_pick_is_saved_once_so_a_retry_never_chooses_another_one(matches, high
     assert short.settings == SHORTS.model_dump(mode="json")
 
 
+def test_the_short_is_saved_on_its_own_connection_while_the_editor_holds_its_video(matches, highlights):
+    video_id, ids = video(matches)
+    pick = short_pick(matches, highlights, *ids)
+    # Fails instead of waiting forever if the claim's lock blocks the short's foreign key to its video.
+    highlights._connection.execute("SET lock_timeout = '2s'")
+
+    with matches.claim_next_video(VideoQueue.EDIT) as claimed:
+        short = highlights.save_pick(claimed.id, pick, SHORTS)
+
+    assert short.state == ShortState.PENDING_RENDER
+
+
 def test_a_video_without_a_short_keeps_the_reason(matches, highlights):
     video_id, _ = video(matches)
 
@@ -568,6 +582,16 @@ def test_a_re_render_is_a_new_generation_that_leaves_a_finished_short_alone(matc
     assert highlights.short_of(video_id) == replace(short, state=ShortState.READY)
 
 
+def test_a_match_rendered_again_since_its_plays_were_picked_is_told_apart(matches, highlights):
+    video_id, ids = video(matches)
+    short = highlights.save_pick(video_id, short_pick(matches, highlights, *ids), SHORTS)
+    assert highlights.rerendered_matches(short.id) == []
+
+    matches.mark_rendered(ids[1], [MatchPlayer("tom", "blue", pov=True)], capture(goal(1)))
+
+    assert highlights.rerendered_matches(short.id) == [ids[1]]
+
+
 def test_a_claimed_short_is_skipped_by_another_job_and_rolled_back_if_the_job_fails(matches, highlights, database):
     first, second = video(matches)[0], video(matches)[0]
     for video_id in (first, second):
@@ -585,6 +609,87 @@ def test_a_claimed_short_is_skipped_by_another_job_and_rolled_back_if_the_job_fa
     assert highlights.short_of(first).attempts == 0
     with highlights.claim_next_short(ShortState.READY) as nothing:
         assert nothing is None
+
+
+MEDIA = ShortMedia(1080, 1920, 60.0, 42.5, 12_345_678)
+
+
+def test_a_rendered_short_keeps_its_file_and_counts_the_try_that_made_it(matches, highlights):
+    video_id, ids = video(matches)
+    short = highlights.save_pick(video_id, short_pick(matches, highlights, *ids), SHORTS)
+    highlights.record_render_retry(short.id, "ffmpeg exited with code -9.")
+    assert (highlights.short_of(video_id).attempts, highlights.short_of(video_id).error) == (
+        1, "ffmpeg exited with code -9.")
+
+    highlights.mark_short_rendered(short.id, f"rendered/{short.key}/short.mp4", MEDIA)
+
+    rendered = highlights.short_of(video_id)
+    assert (rendered.state, rendered.attempts, rendered.error) == (ShortState.RENDERED, 2, None)
+    assert matches._connection.execute(
+        "SELECT video_path, width, height, fps, duration_seconds, size_bytes FROM shorts WHERE id = %s", (short.id,),
+    ).fetchone() == (f"rendered/{short.key}/short.mp4", 1080, 1920, 60.0, 42.5, 12_345_678)
+
+
+def test_a_short_that_cannot_be_rendered_keeps_why(matches, highlights):
+    video_id, ids = video(matches)
+    short = highlights.save_pick(video_id, short_pick(matches, highlights, ids[0]), SHORTS)
+
+    highlights.mark_render_failed(short.id, "The short lasts 61.0 s.")
+
+    failed = highlights.short_of(video_id)
+    assert (failed.state, failed.failed_stage, failed.error, failed.attempts) == (
+        ShortState.FAILED, ShortStage.RENDER, "The short lasts 61.0 s.", 1)
+
+
+def test_only_a_short_that_waits_to_be_rendered_changes_its_render(matches, highlights):
+    video_id, ids = video(matches)
+    short = highlights.save_pick(video_id, short_pick(matches, highlights, ids[0]), SHORTS)
+    highlights.mark_short_rendered(short.id, f"rendered/{short.key}/short.mp4", MEDIA)
+    skipped = highlights.save_pick(video(matches)[0], ShortPick(skip_reason=SkipReason.NO_ELIGIBLE_GOALS), SHORTS)
+
+    for short_id in (short.id, skipped.id, 404):
+        for change in (lambda: highlights.mark_short_rendered(short_id, "rendered/x/short.mp4", MEDIA),
+                       lambda: highlights.mark_render_failed(short_id, "No."),
+                       lambda: highlights.record_render_retry(short_id, "No.")):
+            with pytest.raises(LookupError, match=rf"Short {short_id} does not exist or does not wait to be rendered"):
+                change()
+
+    assert highlights.short_of(video_id).state == ShortState.RENDERED
+
+
+def test_the_shorts_only_editor_takes_a_video_waiting_for_its_edit_until_its_short_is_done(matches, highlights):
+    video_id, ids = video(matches)
+    render(matches, ids[0])
+    assert matches.next_video(VideoQueue.SHORT) is None
+
+    pick = short_pick(matches, highlights, *ids)
+    assert matches.next_video(VideoQueue.SHORT) == video_id
+    short = highlights.save_pick(video_id, pick, SHORTS)
+    assert matches.count_videos(VideoQueue.SHORT, [video_id]) == 1
+
+    highlights.mark_short_rendered(short.id, f"rendered/{short.key}/short.mp4", MEDIA)
+    assert matches.next_video(VideoQueue.SHORT) is None
+    assert matches.next_video(VideoQueue.EDIT) == video_id
+
+    skipped = edited_video(matches)
+    assert matches.next_video(VideoQueue.SHORT) is None
+    assert highlights.short_of(skipped) is None
+
+
+def test_two_editors_never_take_the_same_short(matches, highlights, database):
+    first, second = (video(matches) for _ in range(2))
+    for _, ids in (first, second):
+        for match_id in ids:
+            render(matches, match_id)
+    highlights.save_pick(first[0], ShortPick(skip_reason=SkipReason.NO_TRUSTWORTHY_GOALS), SHORTS)
+    highlights._connection.execute("UPDATE shorts SET state = 'pending_render', layout = 'blurred_background', "
+                                   "skip_reason = NULL")
+
+    with matches.claim_next_video(VideoQueue.SHORT) as taken:
+        with MatchRepository(**database) as other, other.claim_next_video(VideoQueue.SHORT) as next_one:
+            assert (taken.id, next_one.id) == (first[0], second[0])
+            with MatchRepository(**database) as third, third.claim_next_video(VideoQueue.EDIT) as nothing:
+                assert nothing is None
 
 
 @pytest.mark.parametrize("change", [

@@ -7,7 +7,7 @@ from datetime import datetime
 from psycopg.types.json import Jsonb
 
 from autohighlights_common.database import Database
-from autohighlights_common.highlights import GoalCapture, save_capture
+from autohighlights_common.highlights import GoalCapture, ShortState, save_capture
 from autohighlights_common.matches import (
     Match,
     MatchFile,
@@ -46,11 +46,17 @@ MATCHES_WAITING = f"""
 """
 # The match a job takes next: one of the oldest video's, so each video gets done before the next one starts.
 NEXT_MATCH_QUERY = f"SELECT {MATCH_COLUMNS} {MATCHES_WAITING} ORDER BY videos.id, matches.id LIMIT 1"
+# The videos the editor takes: every match is rendered.
+EVERY_MATCH_RENDERED = f"""
+    videos.status = '{VideoStatus.ASSEMBLING}' AND NOT EXISTS (
+        SELECT 1 FROM matches WHERE matches.video_id = videos.id AND matches.status <> '{MatchStatus.RENDERED}')
+"""
 # The videos in each queue.
 VIDEOS_WAITING = {
-    VideoQueue.EDIT: f"""
-        videos.status = '{VideoStatus.ASSEMBLING}' AND NOT EXISTS (
-            SELECT 1 FROM matches WHERE matches.video_id = videos.id AND matches.status <> '{MatchStatus.RENDERED}')
+    VideoQueue.EDIT: EVERY_MATCH_RENDERED,
+    VideoQueue.SHORT: f"""
+        {EVERY_MATCH_RENDERED} AND NOT EXISTS (
+            SELECT 1 FROM shorts WHERE shorts.video_id = videos.id AND shorts.state <> '{ShortState.PENDING_RENDER}')
     """,
     VideoQueue.METADATA: f"videos.status = '{VideoStatus.EDITED}' AND videos.title IS NULL",
     VideoQueue.UPLOAD: f"""
@@ -275,12 +281,15 @@ class MatchRepository(Database):
     @contextmanager
     def claim_next_video(self, queue: VideoQueue) -> Iterator[Video | None]:
         """Lock the next video in `queue` for the duration of the block, or yield None if there is none, as
-        `claim_next` does with a match."""
+        `claim_next` does with a match.
+
+        The lock still keeps every other job off the video, but lets another connection add rows that refer to it,
+        such as the editor saving the video's short on a connection of its own, committed apart from the block."""
         with self._connection.transaction():
             row = self._connection.execute(
                 f"""
                 SELECT videos.id, videos.player FROM videos WHERE {VIDEOS_WAITING[queue]} ORDER BY {VIDEO_ORDER} LIMIT 1
-                FOR UPDATE OF videos SKIP LOCKED
+                FOR NO KEY UPDATE OF videos SKIP LOCKED
                 """,
             ).fetchone()
             yield Video(row[0], Player.from_dict(row[1]), self._matches_of(row[0])) if row else None

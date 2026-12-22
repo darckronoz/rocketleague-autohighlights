@@ -56,14 +56,18 @@ def require_env(name: str, hint: str = ENV_FILE_HINT) -> str:
     return value
 
 
-def parse_job_arguments(description: str, args: Sequence[str] | None = None) -> argparse.Namespace:
+def parse_job_arguments(description: str, args: Sequence[str] | None = None,
+                        shorts_only: bool = False) -> argparse.Namespace:
     """The job's command line, `args` or else the program's. `--check` asks the job to check the settings and
-    services it needs, then exit without taking a match."""
+    services it needs, then exit without taking a match. With `shorts_only`, the job also takes `--shorts-only`, which
+    asks it to do only its part of the shorts."""
     parser = argparse.ArgumentParser(description=description)
     parser.add_argument(
         "--check", action="store_true",
         help="check the settings and services this job needs, then exit without taking a match",
     )
+    if shorts_only:
+        parser.add_argument("--shorts-only", action="store_true", help="do only this job's part of the shorts")
     return parser.parse_args(args)
 
 

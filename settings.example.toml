@@ -294,7 +294,8 @@ max_seconds = 60
 # Each play shows its goal with this much before and after it. Together, at most max_seconds.
 seconds_before = 12.0
 seconds_after = 3.0
-# A short too long has the build-ups before its goals shortened evenly, down to this much. At most seconds_before.
+# A short too long has the build-ups before its goals shortened evenly, down to this much, then its last plays left
+# out until it fits. At most seconds_before, and with seconds_after, at least 1 s under max_seconds.
 min_build_up_seconds = 5.0
 # A play starts at least this long after the previous goal of its match, so it shows neither that goal's explosion
 # nor the kickoff countdown.
@@ -304,3 +305,18 @@ width = 1080
 height = 1920
 # The short keeps the render's frame rate, up to this. At most 60.
 max_fps = 60
+# The small label in the blurred band above the gameplay. {name} is the POV player's name. "" draws no label.
+label = "{name}"
+# The platforms' buttons and captions cover the edges of the picture. The label stays this far from the top, as a
+# percentage of the height, and this far from each side, as a percentage of the width, shrinking to fit. From 0 to 25.
+safe_top_percent = 12
+safe_side_percent = 8
+# libx264's quality and preset, and the sound's bitrate, as in [editor]. The platforms encode the short again.
+crf = 20
+preset = "medium"
+audio_bitrate_kbps = 192
+# The game sound fades in and out over this long at the start and end of each play, so the cuts have no click. Up to 1.
+audio_fade_seconds = 0.2
+# How many times the editor tries a short that hits a temporary error, such as ffmpeg running out of memory, before it
+# gives up on it. The full video is made either way.
+max_attempts = 3

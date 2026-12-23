@@ -25,7 +25,9 @@ const OTHER_LABELS = [
 const SHORT_LABELS = [
   ["pending", "Waiting to be made, before their video's edit"],
   ["rendered", "Waiting for their text and package"],
-  ["ready", "Ready to post"],
+  ["ready", "Waiting for their upload to YouTube"],
+  ["processing", "Processing on YouTube"],
+  ["uploaded", "Uploaded to YouTube"],
   ["blocked", "Blocked: never made, and their video is past its edit"],
 ];
 const SKIP_LABELS = {
@@ -36,6 +38,7 @@ const SKIP_LABELS = {
 const FAILED_LABELS = {
   render: "Failed while being made",
   metadata: "Failed while getting their text and package",
+  upload: "Failed while being uploaded to YouTube",
 };
 
 const page = {

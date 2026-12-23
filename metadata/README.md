@@ -124,7 +124,7 @@ If the learning text or all 5 titles can't be used, the job asks again, up to `r
 
 ## Shorts
 
-`--shorts-only` gives the oldest `rendered` short (see the [editor](../editor/README.md#shorts)) its text for YouTube Shorts, Instagram Reels and TikTok, and its package, ready to upload by hand, then marks it `ready`. Each match of a video has its own short, so a video gives up to 4, each packaged on its own run. It takes a rendered short whatever became of its match's video since, even failed, uploaded or cleaned, or if its match left it. It never touches the videos, and a normal run never touches the shorts. With shorts off, it exits with code 78. The orchestrator doesn't pass it yet: its shorts-only run comes with [#26](https://github.com/darckronoz/rocketleague-autohighlights/issues/26).
+`--shorts-only` gives the oldest `rendered` short (see the [editor](../editor/README.md#shorts)) its text for YouTube Shorts, Instagram Reels and TikTok, and its package, ready to upload by hand, then marks it `ready`. Each match of a video has its own short, so a video gives up to 4, each packaged on its own run. It takes a rendered short whatever became of its match's video since, even failed, uploaded or cleaned, or if its match left it. It never touches the videos, and a normal run never touches the shorts. With shorts off, it exits with code 78. The [orchestrator](../orchestrator/README.md#shorts) runs it on every rendered short, and with `--job shorts_metadata` on one. It can pass `SKIP_SHORTS`, the IDs of shorts separated by commas: those are left alone, so a short that can't be packaged for now doesn't hold back the ones after it. A value that isn't a list of IDs exits with code 78.
 
 On each run it:
 

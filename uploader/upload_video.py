@@ -1,5 +1,6 @@
-"""Mark uploaded the videos YouTube finished processing. Then upload the next edited video that has a title and
-description to YouTube, scheduled for the next free publish slot, and set its thumbnail."""
+"""Mark uploaded the videos and shorts YouTube finished processing. Then upload the next edited video that has a title
+and description to YouTube, scheduled for the next free publish slot, and set its thumbnail. With --shorts-only, only
+upload the next short that waits for it (see shorts.py)."""
 
 import sys
 import time
@@ -7,6 +8,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import NoReturn
 
+from autohighlights_common.highlights import HighlightRepository
 from autohighlights_common.jobs import (
     JobExit,
     counted,
@@ -14,12 +16,14 @@ from autohighlights_common.jobs import (
     exit_on_error,
     parse_job_arguments,
     require_env,
+    shorts_to_skip,
 )
 from autohighlights_common.matches import MatchFolder
 from autohighlights_common.repository import MatchRepository
 from autohighlights_common.settings import UploaderJobSettings, UploaderSettings
 from autohighlights_common.videos import PendingUpload
 
+from shorts import upload_next_short
 from uploads import (
     METADATA_ERRORS,
     confirm_processing,
@@ -99,7 +103,7 @@ def upload_next(matches: MatchRepository, youtube: YouTube, settings: UploaderJo
                                     "folders.edits in settings.toml.")
         try:
             youtube_id, publish_at = upload_file(matches, youtube, upload, video, uploader.slot_times,
-                                                 uploader.notify_subscribers, settings)
+                                                 uploader.notify_subscribers, settings, matches.recent_uploads)
         except YouTubeError as error:
             if error.reason not in METADATA_ERRORS:
                 raise
@@ -116,14 +120,19 @@ def upload_next(matches: MatchRepository, youtube: YouTube, settings: UploaderJo
 
 
 def main() -> None:
-    check = parse_job_arguments(__doc__).check
+    arguments = parse_job_arguments(__doc__, shorts_only=True)
     settings = UploaderJobSettings.from_env()
+    if arguments.shorts_only and not settings.shorts.enabled:
+        exit_job(JobExit.SETUP, "--shorts-only uploads only the shorts, and shorts are off. Set "
+                                "shorts.enabled = true in settings.toml.")
     edits_dir = Path(require_env("EDITS_DIR"))
     thumbnails_dir = Path(require_env("THUMBNAILS_DIR"))
+    shorts_dir = Path(require_env("SHORTS_DIR"))
+    skip = shorts_to_skip()
     session = authorized_session(
         require_env("YOUTUBE_CLIENT_ID"), require_env("YOUTUBE_CLIENT_SECRET"), require_env("YOUTUBE_REFRESH_TOKEN"),
     )
-    if check:
+    if arguments.check:
         with exit_on_error(), exit_on_youtube_error():
             MatchRepository.check_connection()
             check_sign_in(session)
@@ -131,15 +140,22 @@ def main() -> None:
         return
     youtube = YouTube(session)
 
-    with exit_on_error(), exit_on_youtube_error(), MatchRepository.from_env() as matches:
+    with (exit_on_error(), exit_on_youtube_error(), MatchRepository.from_env() as matches,
+          HighlightRepository.from_env() as shorts):
         if not matches.try_lock(JOB_LOCK):
             print("Another uploader is running.")
             return
+        if arguments.shorts_only:
+            upload_next_short(shorts, youtube, settings, shorts_dir, matches.recent_uploads, skip)
+            return
         failed = confirm_processing(matches, youtube)
+        failed_shorts = confirm_processing(shorts, youtube)
         upload_next(matches, youtube, settings, edits_dir, thumbnails_dir)
 
-    if failed:
-        sys.exit(f"{counted(failed, 'video')} marked as failed: YouTube could not process {'it' if failed == 1 else 'them'}.")
+    if failed or failed_shorts:
+        kinds = [counted(count, noun) for count, noun in ((failed, "video"), (failed_shorts, "short")) if count]
+        sys.exit(f"{' and '.join(kinds)} marked as failed: YouTube could not process "
+                 f"{'it' if failed + failed_shorts == 1 else 'them'}.")
 
 
 if __name__ == "__main__":

@@ -1,9 +1,9 @@
 """What uploading a video and uploading a short share: the resumable upload, scheduled for the next free slot, the limit
 of uploads in 24 hours, the check of how YouTube's processing went, and what each YouTube error means for the job."""
 
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
-from datetime import UTC, datetime, time
+from datetime import UTC, datetime, time, timedelta
 from pathlib import Path
 from typing import Protocol
 from zoneinfo import ZoneInfo
@@ -11,8 +11,8 @@ from zoneinfo import ZoneInfo
 import requests
 from google.auth.exceptions import RefreshError, TransportError
 
-from autohighlights_common.jobs import JobExit, exit_job, is_temporary_http_status
-from autohighlights_common.settings import UploaderJobSettings
+from autohighlights_common.jobs import JobExit, counted, exit_job, is_temporary_http_status
+from autohighlights_common.settings import UploaderJobSettings, UploaderSettings
 
 from schedule import Schedule
 from youtube import UploadIncomplete, UploadSessionExpired, YouTube, YouTubeError, video_resource
@@ -30,7 +30,12 @@ ERROR_HINTS = {
     "forbidden": "Check that the signed-in account owns the channel and that the channel can use custom thumbnails.",
     "insufficientPermissions": "The refresh token lacks a scope the uploader needs. Run authorize.py again "
                                "(see uploader/README.md).",
-}
+}# What max_uploads_in_24_hours counts.
+LIMIT_WINDOW = timedelta(hours=24)
+
+# When YouTube got each video and short uploaded after a time, earliest first.
+RecentUploads = Callable[[datetime], list[datetime]]
+
 
 class Upload(Protocol):
     """A video or short to upload, and how far its upload got."""
@@ -113,10 +118,23 @@ def exit_on_youtube_error() -> Iterator[None]:
         exit_job(JobExit.TEMPORARY, f"Request to YouTube failed: {error}")
 
 
+def check_room(recent_uploads: RecentUploads, settings: UploaderSettings) -> None:
+    """Exit with JobExit.YOUTUBE_LIMIT if one more upload would go over the settings' limit for 24 hours."""
+    limit = settings.max_uploads_in_24_hours
+    recent = recent_uploads(datetime.now(UTC) - LIMIT_WINDOW)
+    if len(recent) >= limit:
+        room_at = (recent[-limit] + LIMIT_WINDOW).astimezone(settings.zone)
+        exit_job(JobExit.YOUTUBE_LIMIT, f"{counted(len(recent), 'upload')} in the last 24 hours, and "
+                                        f"uploader.max_uploads_in_24_hours allows {limit}. The next one fits from "
+                                        f"{room_at:%Y-%m-%d %H:%M} {settings.zone.key}.")
+
+
 def upload_file(uploads: Uploads, youtube: YouTube, upload: Upload, video: Path, slots: Sequence[time],
-                notify_subscribers: bool, settings: UploaderJobSettings) -> tuple[str, datetime]:
+                notify_subscribers: bool, settings: UploaderJobSettings,
+                recent_uploads: RecentUploads) -> tuple[str, datetime]:
     """Upload the file `video`, resuming its stored session if it can, to go public at the next free one of `slots`.
-    Returns its YouTube ID and publish time."""
+    Returns its YouTube ID and publish time. Exits with JobExit.YOUTUBE_LIMIT, before it sends anything, if the
+    `recent_uploads` leave no room for it."""
     size = video.stat().st_size
     session_uri, publish_at = upload.session_uri, upload.publish_at
     if session_uri is not None:
@@ -134,6 +152,8 @@ def upload_file(uploads: Uploads, youtube: YouTube, upload: Upload, video: Path,
             session_uri = None
 
     uploader = settings.uploader
+    # After the check of the session: an upload that is already complete is recorded, whatever the limit.
+    check_room(recent_uploads, uploader)
     if session_uri is None:
         schedule = Schedule(uploader.zone, tuple(slots), uploader.lead)
         earliest = datetime.now(UTC) + schedule.lead

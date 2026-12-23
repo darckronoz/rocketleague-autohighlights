@@ -2,12 +2,13 @@ from pathlib import Path
 
 import pytest
 
+from autohighlights_common.jobs import JobExit
 from autohighlights_common.matches import MatchFile, MatchFolder, Player
 from autohighlights_common.settings import UploaderJobSettings, UploaderSettings
 from autohighlights_common.testing import example_settings
 from autohighlights_common.videos import PendingUpload
 
-from upload_video import saved_file, set_thumbnail
+from upload_video import main, saved_file, set_thumbnail
 from youtube import YouTubeError
 
 SETTINGS = example_settings(UploaderJobSettings).uploader
@@ -135,3 +136,14 @@ def test_saved_file_is_the_one_recorded_for_the_video(tmp_path):
     assert saved_file(matches, UPLOAD, MatchFolder.THUMBNAILS, tmp_path) == tmp_path / "old.png"
     assert saved_file(matches, UPLOAD, MatchFolder.EDITS, tmp_path) is None
     assert saved_file(FakeMatches(), UPLOAD, MatchFolder.THUMBNAILS, tmp_path) is None
+
+
+def test_uploading_only_the_shorts_with_shorts_off_stops_with_setup(monkeypatch, capsys):
+    monkeypatch.setenv(UploaderJobSettings.ENV, example_settings(UploaderJobSettings).model_dump_json())
+    monkeypatch.setattr("sys.argv", ["upload_video.py", "--shorts-only"])
+
+    with pytest.raises(SystemExit) as exited:
+        main()
+
+    assert exited.value.code == JobExit.SETUP
+    assert "shorts are off" in capsys.readouterr().err

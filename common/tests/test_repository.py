@@ -1140,7 +1140,8 @@ def test_the_shorts_are_counted_by_state_with_their_reasons(matches, highlights)
         highlights.save_pick(match_id, ShortPick(skip_reason=reason), SHORTS)
 
     assert highlights.short_counts() == ShortCounts(
-        rendered=1, ready=1, processing=1, uploaded=1, skipped={SkipReason.NO_ELIGIBLE_GOALS: 2, SkipReason.UNDER_MIN_LENGTH: 1},
+        rendered=1, ready=1, processing=1, uploaded=1,
+        skipped={SkipReason.NO_ELIGIBLE_GOALS: 2, SkipReason.UNDER_MIN_LENGTH: 1},
         failed={ShortStage.METADATA: 1})
 
 

@@ -667,8 +667,10 @@ class HighlightRepository(Database):
 
     def processing_uploads(self) -> list[ProcessingShort]:
         """The shorts YouTube is processing, oldest first."""
-        rows = self._connection.execute("SELECT id, short_key, youtube_video_id FROM shorts WHERE state = %s ORDER BY id",
-                                        (ShortState.PROCESSING.value,)).fetchall()
+        rows = self._connection.execute(
+            "SELECT id, short_key, youtube_video_id FROM shorts WHERE state = %s ORDER BY id",
+            (ShortState.PROCESSING.value,),
+        ).fetchall()
         return [ProcessingShort(*row) for row in rows]
 
     def mark_uploaded(self, short_id: int) -> None:
@@ -698,8 +700,8 @@ class HighlightRepository(Database):
 
     def _update_short(self, short_id: int, states: Collection[ShortState], otherwise: str, changes: str, *params,
                       condition: str = "TRUE") -> None:
-        """Make `changes` to the short if it is in one of `states` and meets the SQL `condition`. Raises LookupError, saying
-        that it does not exist or `otherwise`, if it isn't."""
+        """Make `changes` to the short if it is in one of `states` and meets the SQL `condition`. Raises LookupError,
+        saying that it does not exist or `otherwise`, if it isn't."""
         updated = self._connection.execute(
             f"UPDATE shorts SET {changes} WHERE id = %s AND state = ANY(%s) AND {condition}",
             (*params, short_id, [state.value for state in states]),

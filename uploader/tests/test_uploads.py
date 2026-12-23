@@ -1,3 +1,4 @@
+from collections.abc import Sequence
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -17,6 +18,7 @@ from uploads import confirm_processing, exit_on_youtube_error, upload_file, yout
 from youtube import UploadIncomplete, UploadSessionExpired, YouTube, YouTubeError
 
 SETTINGS = example_settings(UploaderJobSettings)
+LIMIT = SETTINGS.uploader.max_uploads_in_24_hours
 TOM = Player("tom", "steam", "1")
 UPLOAD = PendingUpload(7, TOM, "Title", "Description")
 
@@ -51,8 +53,14 @@ class FakeUploads:
         self.calls.append(("failed", upload_id, error))
 
 
-def send(uploads: FakeUploads, client: YouTube, upload: PendingUpload, video: Path) -> tuple[str, datetime]:
-    return upload_file(uploads, client, upload, video, SETTINGS.uploader.slot_times, True, SETTINGS)
+def send(uploads: FakeUploads, client: YouTube, upload: PendingUpload, video: Path,
+         recent: Sequence[datetime] = ()) -> tuple[str, datetime]:
+    return upload_file(uploads, client, upload, video, SETTINGS.uploader.slot_times, True, SETTINGS,
+                       lambda since: [each for each in recent if each > since])
+
+
+def hours_ago(*hours: float) -> list[datetime]:
+    return [datetime.now(UTC) - timedelta(hours=each) for each in hours]
 
 
 def test_a_new_upload_saves_its_session_and_slot_before_it_sends_the_file(fake, client, video, sleeps):
@@ -81,12 +89,13 @@ def test_a_stopped_upload_resumes_in_its_session_and_keeps_its_slot(fake, client
 
 
 def test_an_upload_that_finished_before_the_job_was_killed_is_only_recorded(fake, client, video, sleeps):
+    """Even with no room left in the last 24 hours."""
     fake.complete = True
     slot = datetime.now(UTC) - timedelta(hours=1)
     uploads = FakeUploads()
 
     assert send(uploads, client, replace(UPLOAD, publish_at=slot, session_uri=fake.url + SESSION_PATH),
-                video) == (VIDEO_ID, slot)
+                video, hours_ago(*[1] * LIMIT)) == (VIDEO_ID, slot)
     assert uploads.calls == [("on_youtube", 7, VIDEO_ID)]
 
 
@@ -109,6 +118,37 @@ def test_an_upload_that_cannot_resume_starts_again_with_a_new_slot(fake, client,
 
     assert publish_at > old
     assert [call[0] for call in uploads.calls] == ["reset", "start", "on_youtube"]
+
+
+def test_an_upload_over_the_limit_of_24_hours_waits_and_sends_nothing(fake, client, video, capsys):
+    uploads = FakeUploads()
+    recent = hours_ago(*range(LIMIT, 0, -1))
+
+    with pytest.raises(SystemExit) as exited:
+        send(uploads, client, UPLOAD, video, recent)
+
+    assert exited.value.code == JobExit.YOUTUBE_LIMIT
+    room_at = (recent[0] + timedelta(hours=24)).astimezone(SETTINGS.uploader.zone)
+    assert capsys.readouterr().err == (
+        "10 uploads in the last 24 hours, and uploader.max_uploads_in_24_hours allows 10. The next one fits from "
+        f"{room_at:%Y-%m-%d %H:%M} America/Bogota.\n")
+    assert (uploads.calls, fake.requests) == ([], [])
+
+
+def test_a_stopped_upload_over_the_limit_keeps_its_session_for_a_later_run(fake, client, video):
+    uploads = FakeUploads()
+    started = replace(UPLOAD, publish_at=datetime.now(UTC) + timedelta(hours=1), session_uri=fake.url + SESSION_PATH)
+
+    with pytest.raises(SystemExit):
+        send(uploads, client, started, video, hours_ago(*[1] * LIMIT))
+
+    assert (uploads.calls, fake.received) == ([], b"")
+
+
+def test_the_uploads_of_more_than_24_hours_ago_leave_room(fake, client, video, sleeps):
+    youtube_id, _ = send(FakeUploads(), client, UPLOAD, video, hours_ago(24.1, *[1] * (LIMIT - 1)))
+
+    assert youtube_id == VIDEO_ID
 
 
 def test_the_processing_check_marks_what_youtube_says_of_each_one(client, fake, capsys):

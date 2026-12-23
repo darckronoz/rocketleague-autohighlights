@@ -19,9 +19,11 @@ services:
       UPLOADER_SETTINGS: ${UPLOADER_SETTINGS:?UPLOADER_SETTINGS is not set. Run the uploader through the orchestrator}
       EDITS_DIR: /data/edits
       THUMBNAILS_DIR: /data/thumbnails
+      SHORTS_DIR: /data/shorts
     volumes:
       - ${EDITS_HOST_DIR:?EDITS_HOST_DIR is not set. The orchestrator sets it from settings.toml}:/data/edits:ro
       - ${THUMBNAILS_HOST_DIR:?THUMBNAILS_HOST_DIR is not set. The orchestrator sets it from settings.toml}:/data/thumbnails:ro
+      - ${SHORTS_HOST_DIR:?SHORTS_HOST_DIR is not set. The orchestrator sets it from settings.toml}:/data/shorts:ro
 
 networks:
   default:

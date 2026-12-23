@@ -218,7 +218,8 @@ class Counts(BaseModel):
 
 
 class Package(BaseModel):
-    """A short with a package, on YouTube or not: its title, and the folder on this PC with its video and its text for each platform."""
+    """A short with a package, on YouTube or not: its title, and the folder on this PC with its video and its
+    text for each platform."""
 
     title: str
     folder: str

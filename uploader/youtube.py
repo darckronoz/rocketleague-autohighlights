@@ -149,6 +149,10 @@ def video_resource(title: str, description: str, publish_at: datetime, settings:
             "license": settings.license,
             "embeddable": settings.embeddable,
         },
+        # Left out, YouTube doesn't take the video as free of paid product placement.
+        "paidProductPlacementDetails": {
+            "hasPaidProductPlacement": settings.paid_product_placement,
+        },
     }
 
 

@@ -1,8 +1,6 @@
 from pathlib import Path
 
 import pytest
-import requests
-from google.auth.exceptions import RefreshError, TransportError
 
 from autohighlights_common.jobs import JobExit
 from autohighlights_common.matches import MatchFile, MatchFolder, Player
@@ -10,8 +8,8 @@ from autohighlights_common.settings import UploaderJobSettings, UploaderSettings
 from autohighlights_common.testing import example_settings
 from autohighlights_common.videos import PendingUpload
 
-from upload_video import exit_on_youtube_error, saved_file, set_thumbnail, youtube_exit
-from youtube import UploadIncomplete, UploadSessionExpired, YouTubeError
+from upload_video import main, saved_file, set_thumbnail
+from youtube import YouTubeError
 
 SETTINGS = example_settings(UploaderJobSettings).uploader
 THUMBNAIL_RETRY_SECONDS = SETTINGS.thumbnail_retry_seconds
@@ -59,51 +57,6 @@ def refused() -> YouTubeError:
 def thumbnail_set(youtube: FakeYouTube, matches: FakeMatches, sleeps: list[float],
                   settings: UploaderSettings = SETTINGS) -> str | None:
     return set_thumbnail(matches, youtube, UPLOAD, YOUTUBE_ID, THUMBNAIL, settings, sleeps.append)
-
-
-@pytest.mark.parametrize(("status", "reason", "code"), [
-    (403, "quotaExceeded", JobExit.YOUTUBE_LIMIT),
-    (400, "uploadLimitExceeded", JobExit.YOUTUBE_LIMIT),
-    (429, "uploadRateLimitExceeded", JobExit.YOUTUBE_LIMIT),
-    (403, "rateLimitExceeded", JobExit.TEMPORARY),
-    (429, "", JobExit.TEMPORARY),
-    (503, "backendError", JobExit.TEMPORARY),
-    (500, "", JobExit.TEMPORARY),
-    (401, "authError", JobExit.SETUP),
-    (403, "forbidden", JobExit.SETUP),
-    (403, "insufficientPermissions", JobExit.SETUP),
-    (400, "invalidImage", JobExit.SETUP),
-])
-def test_youtube_exit_sorts_api_errors(status, reason, code):
-    assert youtube_exit(YouTubeError(status, reason, "message")) == code
-
-
-@pytest.mark.parametrize(("error", "code", "message"), [
-    (YouTubeError(403, "quotaExceeded", "Quota used up"), JobExit.YOUTUBE_LIMIT,
-     "YouTube API error: 403 quotaExceeded: Quota used up. The project's daily API quota resets at midnight Pacific "
-     "time."),
-    (UploadSessionExpired("The YouTube upload session expired."), JobExit.TEMPORARY,
-     "The YouTube upload session expired. The next try starts a new upload."),
-    (UploadIncomplete("The upload did not finish after 10 retries."), JobExit.TEMPORARY,
-     "The upload did not finish after 10 retries. The next try resumes the upload."),
-    (TransportError("connection reset"), JobExit.TEMPORARY, "Request to YouTube failed: connection reset"),
-    (requests.ConnectionError("refused"), JobExit.TEMPORARY, "Request to YouTube failed: refused"),
-    (RefreshError("server error", retryable=True), JobExit.TEMPORARY, "YouTube sign-in failed for now: server error"),
-])
-def test_exit_on_youtube_error_exits_with_the_failure_kind(error, code, message, capsys):
-    with pytest.raises(SystemExit) as exited, exit_on_youtube_error():
-        raise error
-
-    assert exited.value.code == code
-    assert capsys.readouterr().err.strip() == message
-
-
-def test_exit_on_youtube_error_stops_on_a_sign_in_that_retrying_cannot_fix(capsys):
-    with pytest.raises(SystemExit) as exited, exit_on_youtube_error():
-        raise RefreshError("invalid_grant: Token has been expired or revoked.")
-
-    assert exited.value.code == JobExit.SETUP
-    assert "run authorize.py again" in capsys.readouterr().err
 
 
 def test_set_thumbnail_marks_it_set():
@@ -183,3 +136,14 @@ def test_saved_file_is_the_one_recorded_for_the_video(tmp_path):
     assert saved_file(matches, UPLOAD, MatchFolder.THUMBNAILS, tmp_path) == tmp_path / "old.png"
     assert saved_file(matches, UPLOAD, MatchFolder.EDITS, tmp_path) is None
     assert saved_file(FakeMatches(), UPLOAD, MatchFolder.THUMBNAILS, tmp_path) is None
+
+
+def test_uploading_only_the_shorts_with_shorts_off_stops_with_setup(monkeypatch, capsys):
+    monkeypatch.setenv(UploaderJobSettings.ENV, example_settings(UploaderJobSettings).model_dump_json())
+    monkeypatch.setattr("sys.argv", ["upload_video.py", "--shorts-only"])
+
+    with pytest.raises(SystemExit) as exited:
+        main()
+
+    assert exited.value.code == JobExit.SETUP
+    assert "shorts are off" in capsys.readouterr().err

@@ -448,7 +448,21 @@ class MatchRepository(Database):
         self._update_video(video_id, "publish_at = NULL, upload_session_uri = NULL")
 
     def set_youtube_video(self, video_id: int, youtube_id: str) -> None:
-        self._update_video(video_id, "youtube_video_id = %s, upload_session_uri = NULL", youtube_id)
+        self._update_video(video_id, "youtube_video_id = %s, upload_session_uri = NULL, uploaded_at = now()",
+                           youtube_id)
+
+    def recent_uploads(self, since: datetime) -> list[datetime]:
+        """When YouTube got each video and each short uploaded after `since`, earliest first."""
+        rows = self._connection.execute(
+            """
+            SELECT uploaded_at FROM videos WHERE uploaded_at > %(since)s
+            UNION ALL
+            SELECT uploaded_at FROM shorts WHERE uploaded_at > %(since)s
+            ORDER BY uploaded_at
+            """,
+            {"since": since},
+        ).fetchall()
+        return [uploaded_at for (uploaded_at,) in rows]
 
     def mark_thumbnail_set(self, video_id: int) -> None:
         """Record that YouTube has the video and its thumbnail, so it only waits for YouTube's processing."""
@@ -472,6 +486,14 @@ class MatchRepository(Database):
         ).fetchall()
         return [ProcessingUpload(video_id, Player.from_dict(player), youtube_id)
                 for video_id, player, youtube_id in rows]
+
+    def mark_uploaded(self, video_id: int) -> None:
+        """Record that YouTube processed the video, so its files aren't needed any more."""
+        self.update_video_status(video_id, VideoStatus.UPLOADED)
+
+    def mark_upload_failed(self, video_id: int, error: str) -> None:
+        """Record that the video can't be uploaded, or that YouTube couldn't process it, and why."""
+        self.mark_video_failed(video_id, error)
 
     # --- The orchestrator ---
 

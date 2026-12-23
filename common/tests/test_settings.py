@@ -572,10 +572,12 @@ def test_the_ball_may_not_be_nearer_than_it_may_be_far():
 
 
 def test_the_upload_schedule_is_read_as_times_in_its_zone():
-    uploader = UploaderSettings.model_validate(example("uploader") | {"slots": ["18:00", "09:30"]})
+    uploader = UploaderSettings.model_validate(example("uploader") | {"slots": ["18:00", "09:30"],
+                                                                         "shorts_slots": ["19:00", "10:00"]})
 
     assert uploader.zone.key == "America/Bogota"
     assert uploader.slot_times == (time(9, 30), time(18))
+    assert uploader.shorts_slot_times == (time(10), time(19))
     assert uploader.lead == timedelta(minutes=120)
 
 
@@ -585,6 +587,9 @@ def test_the_upload_schedule_is_read_as_times_in_its_zone():
     ({"slots": ["9:00"]}, "slots: invalid slot '9:00'. Use 24-hour times such as 12:00"),
     ({"slots": ["12:00", "12:00"]}, "slots: slots appear more than once: 12:00"),
     ({"slots": []}, "slots: List should have at least 1 item after validation, not 0"),
+    ({"shorts_slots": ["10:00", "10:00"]}, "shorts_slots: slots appear more than once: 10:00"),
+    ({"shorts_slots": []}, "shorts_slots: List should have at least 1 item after validation, not 0"),
+    ({"max_uploads_in_24_hours": 0}, "max_uploads_in_24_hours: Input should be greater than or equal to 1"),
     ({"min_lead_minutes": -1}, "min_lead_minutes: Input should be greater than or equal to 0"),
     ({"category_id": "gaming"}, "category_id: String should match pattern '^\\d+$'"),
     ({"license": "mit"}, "license: Input should be 'youtube' or 'creativeCommon'"),

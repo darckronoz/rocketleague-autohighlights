@@ -57,8 +57,8 @@ ORCHESTRATOR_DIR = Path(__file__).resolve().parent
 PAGE_DIR = ORCHESTRATOR_DIR / "ui"
 HOST = "127.0.0.1"
 DEFAULT_PORT = 8765
-# The most ready shorts the page lists.
-READY_LISTED = 20
+# The most packages of shorts the page lists.
+PACKAGES_LISTED = 20
 # Starts the run in a process group of its own, so Ctrl+C in this server's console doesn't reach it. The flag only
 # exists on Windows: elsewhere, where the tests also run, no flag is needed.
 NEW_PROCESS_GROUP = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
@@ -217,25 +217,28 @@ class Counts(BaseModel):
     unused_replays: int | None
 
 
-class ReadyPackage(BaseModel):
-    """A ready short, and the folder on this PC with its video and its text for each platform."""
+class Package(BaseModel):
+    """A short with a package, on YouTube or not: its title, and the folder on this PC with its video and its
+    text for each platform."""
 
     title: str
     folder: str
 
 
 class Shorts(BaseModel):
-    """How many shorts are in each state, apart from the videos (see ShortCounts), and the last ones ready, newest
-    first, without those whose folder is gone, such as once you posted them and deleted it. `packages` is None while
+    """How many shorts are in each state, apart from the videos (see ShortCounts), and the last ones packaged,
+    newest first, without those whose folder is gone, such as once you posted them and deleted it. `packages` is None while
     the settings' folders have a problem."""
 
     pending: int
     blocked: int
     rendered: int
     ready: int
+    processing: int
+    uploaded: int
     skipped: dict[SkipReason, int]
     failed: dict[ShortStage, int]
-    packages: list[ReadyPackage] | None
+    packages: list[Package] | None
 
 
 class StatusAnswer(BaseModel):
@@ -292,12 +295,12 @@ def read_counts(matches: MatchRepository, eligibility: Eligibility | None) -> Co
 
 
 def read_shorts(shorts: HighlightRepository, folder: Path | None) -> Shorts:
-    """The counts of the shorts, and the packages of the last ones ready in `folder`, folders.shorts, unless it's
+    """The counts of the shorts, and the last packages in `folder`, folders.shorts, unless it's
     unknown."""
     packages = None
     if folder is not None:
-        ready = [(short.title, folder / short.package_path) for short in shorts.ready_shorts(READY_LISTED)]
-        packages = [ReadyPackage(title=title, folder=str(path)) for title, path in ready if path.is_dir()]
+        packaged = [(short.title, folder / short.package_path) for short in shorts.packaged_shorts(PACKAGES_LISTED)]
+        packages = [Package(title=title, folder=str(path)) for title, path in packaged if path.is_dir()]
     return Shorts(**asdict(shorts.short_counts()), packages=packages)
 
 

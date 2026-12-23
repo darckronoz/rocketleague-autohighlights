@@ -36,8 +36,8 @@ thumbnails = "data/thumbnails"
 assets = "data/assets"
 # The orchestrator's daily logs. They are never deleted.
 logs = "data/logs"
-# The shorts: those being made, and those ready for you to upload, which are never deleted. Not the same as another
-# folder here, nor inside or around one.
+# The shorts: those being made, and the packages of those ready, which are never deleted. Not the same as another folder
+# here, nor inside or around one. A package you delete before the short is on YouTube is never uploaded.
 shorts = "data/shorts"
 
 [channel]
@@ -464,6 +464,8 @@ category_id = "20"
 made_for_kids = false
 # Altered or synthetic content, as YouTube asks.
 contains_synthetic_media = false
+# Whether the videos have paid product placement, sponsorships or endorsements. YouTube is always told which.
+paid_product_placement = false
 # "youtube" (the standard YouTube license) or "creativeCommon".
 license = "youtube"
 embeddable = true
@@ -474,6 +476,14 @@ upload_retries = 10
 # the last, the video goes public with a thumbnail YouTube picks, with a warning.
 thumbnail_tries = 3
 thumbnail_retry_seconds = 5
+# How many videos and shorts go up in any 24 hours, together. YouTube refuses more from the channel, without saying how
+# many it allows: it stopped at 10. The rest waits for a later run.
+max_uploads_in_24_hours = 10
+# With shorts.enabled, each short goes up after its video, and goes public at the first free one of these slots at least
+# min_lead_minutes later. They work as slots does, apart from it: a short may go public before its video.
+shorts_slots = ["10:00", "16:00", "19:00"]
+# Whether YouTube tells the subscribers about each short. The settings above this are the same for videos and shorts.
+shorts_notify_subscribers = false
 
 # The vertical shorts for YouTube Shorts, Instagram Reels and TikTok: one per match of a video, made of the goals its
 # player scored in that match, or of a single goal. A match where they scored none gets no short.

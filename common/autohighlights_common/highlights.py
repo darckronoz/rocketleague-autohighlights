@@ -5,6 +5,7 @@ import secrets
 from collections.abc import Collection, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, fields
+from datetime import datetime
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any, Self
 from uuid import UUID
@@ -30,8 +31,6 @@ SHORT_COLUMNS = ("id, match_id, short_key, state, settings, layout, skip_reason,
                  "video_path, width, height, fps, duration_seconds, size_bytes, metadata")
 # The columns of a ShortProgress, in its order.
 PROGRESS_COLUMNS = "id, short_key, state, skip_reason, failed_stage, error"
-# The short a job takes next: the oldest in a state, without some.
-NEXT_SHORT = "FROM shorts WHERE state = %s AND id <> ALL(%s::bigint[])"
 # A short's video in one of these still goes through the editor, now or once it is repaired or resumed.
 BEFORE_THE_EDIT = (VideoStatus.ASSEMBLING, VideoStatus.INCOMPLETE, VideoStatus.WAITING_FOR_USER)
 
@@ -76,11 +75,39 @@ class CaptureState(StrEnum):
 class ShortState(StrEnum):
     PENDING_RENDER = "pending_render"
     RENDERED = "rendered"
-    # Its package is ready to upload by hand.
+    # Its package is ready: to be uploaded to YouTube, and for you to post on the other platforms.
     READY = "ready"
+    # YouTube has it, and is processing it. Its package stays.
+    PROCESSING = "processing"
+    # YouTube processed it. It goes public at its slot.
+    UPLOADED = "uploaded"
     FAILED = "failed"
     # The match gives no short: see SkipReason.
     SKIPPED = "skipped"
+
+
+class ShortQueue(StrEnum):
+    """What a short waits for."""
+
+    # The metadata job: it is rendered, whatever became of its match's video.
+    PACKAGE = "package"
+    # The uploader: its package is ready, and YouTube has its match's video, or never will: the video failed, or the
+    # match is in none.
+    UPLOAD = "upload"
+
+
+# The shorts in each queue.
+SHORTS_WAITING = {
+    ShortQueue.PACKAGE: f"shorts.state = '{ShortState.RENDERED}'",
+    ShortQueue.UPLOAD: f"""
+        shorts.state = '{ShortState.READY}' AND NOT EXISTS (
+            SELECT 1 FROM matches JOIN videos ON videos.id = matches.video_id
+            WHERE matches.id = shorts.match_id AND NOT videos.thumbnail_set
+              AND videos.status NOT IN ('{VideoStatus.UPLOADED}', '{VideoStatus.CLEANED}', '{VideoStatus.FAILED}'))
+    """,
+}
+# Those whose upload already started come first, then the oldest.
+SHORT_ORDER = "shorts.upload_session_uri IS NULL, shorts.id"
 
 
 class SkipReason(StrEnum):
@@ -97,6 +124,7 @@ class ShortStage(StrEnum):
 
     RENDER = "render"
     METADATA = "metadata"
+    UPLOAD = "upload"
 
 
 class ShortLayout(StrEnum):
@@ -246,25 +274,61 @@ class ShortProgress:
 
 @dataclass(frozen=True)
 class ShortCounts:
-    """How many shorts are in each state. `pending` wait for the editor, and `rendered` for their package. `blocked`
-    wait for the editor too, but their match's video no longer goes through it, so nothing makes them. `skipped` and
-    `failed` hold only the reasons and stages that have any."""
+    """How many shorts are in each state. `pending` wait for the editor, `rendered` for their package, `ready` for their
+    upload, and `processing` for YouTube to process them. `blocked` wait for the editor too, but their match's video no
+    longer goes through it, so nothing makes them. `skipped` and `failed` hold only the reasons and stages that have
+    any."""
 
     pending: int = 0
     blocked: int = 0
     rendered: int = 0
     ready: int = 0
+    processing: int = 0
+    uploaded: int = 0
     skipped: dict[SkipReason, int] = field(default_factory=dict)
     failed: dict[ShortStage, int] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
-class ReadyShort:
-    """A short whose package is ready: its key, its YouTube title, and its folder, relative to folders.shorts."""
+class PackagedShort:
+    """A short with a package, on YouTube or not: its key, its YouTube title, and its folder, relative to
+    folders.shorts."""
 
     key: str
     title: str
     package_path: str
+
+
+@dataclass(frozen=True)
+class PendingShortUpload:
+    """A short to upload to YouTube, with its text there and its file, relative to folders.shorts. `publish_at` and
+    `session_uri` are set once an upload session starts."""
+
+    id: int
+    key: str
+    title: str
+    description: str
+    video_path: str
+    publish_at: datetime | None = None
+    session_uri: str | None = None
+
+    @property
+    def label(self) -> str:
+        """What the logs call it."""
+        return f"short {self.key}"
+
+
+@dataclass(frozen=True)
+class ProcessingShort:
+    """A short that YouTube has, waiting for YouTube to finish processing it."""
+
+    id: int
+    key: str
+    youtube_id: str
+
+    @property
+    def label(self) -> str:
+        return f"short {self.key}"
 
 
 @dataclass(frozen=True)
@@ -395,7 +459,8 @@ class HighlightRepository(Database):
         with self._connection.transaction():
             row = self._connection.execute(
                 f"""
-                SELECT {SHORT_COLUMNS} {NEXT_SHORT} AND (%s::bigint IS NULL OR id = %s)
+                SELECT {SHORT_COLUMNS} FROM shorts
+                WHERE state = %s AND id <> ALL(%s::bigint[]) AND (%s::bigint IS NULL OR id = %s)
                 ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED
                 """,
                 (state.value, list(skip), short_id, short_id),
@@ -404,15 +469,16 @@ class HighlightRepository(Database):
 
     # --- The orchestrator and its page ---
 
-    def next_short(self, state: ShortState, skip: Collection[int] = ()) -> ShortProgress | None:
-        """The short `claim_next_short` would take, without locking it."""
-        row = self._connection.execute(f"SELECT {PROGRESS_COLUMNS} {NEXT_SHORT} ORDER BY id LIMIT 1",
-                                       (state.value, list(skip))).fetchone()
+    def next_short(self, queue: ShortQueue, skip: Collection[int] = ()) -> ShortProgress | None:
+        """The short the job of `queue` takes next, but for those whose IDs are in `skip`, without locking it."""
+        row = self._next(PROGRESS_COLUMNS, queue, skip)
         return _to_short_progress(row) if row else None
 
-    def count_shorts(self, state: ShortState, skip: Collection[int] = ()) -> int:
-        """How many shorts `claim_next_short` could take, locked or not."""
-        return self._connection.execute(f"SELECT count(*) {NEXT_SHORT}", (state.value, list(skip))).fetchone()[0]
+    def count_shorts(self, queue: ShortQueue, skip: Collection[int] = ()) -> int:
+        """How many shorts are in `queue`, locked or not, but for those whose IDs are in `skip`."""
+        return self._connection.execute(
+            f"SELECT count(*) FROM shorts WHERE {SHORTS_WAITING[queue]} AND id <> ALL(%s::bigint[])", (list(skip),),
+        ).fetchone()[0]
 
     def short_progress(self, short_id: int) -> ShortProgress:
         """Raises LookupError if the short doesn't exist."""
@@ -435,39 +501,40 @@ class HighlightRepository(Database):
 
     def short_counts(self) -> ShortCounts:
         """How many of all the shorts are in each state."""
-        blocked, *counts = self._connection.execute(
+        blocked, pending, *counts = self._connection.execute(
             """
             SELECT count(*) FILTER (WHERE state = 'pending_render' AND NOT coalesce(videos.status = ANY(%s), false)),
                    count(*) FILTER (WHERE state = 'pending_render'),
                    count(*) FILTER (WHERE state = 'rendered'),
-                   count(*) FILTER (WHERE state = 'ready')
+                   count(*) FILTER (WHERE state = 'ready'),
+                   count(*) FILTER (WHERE state = 'processing'),
+                   count(*) FILTER (WHERE state = 'uploaded')
             FROM shorts
             JOIN matches ON matches.id = shorts.match_id
             LEFT JOIN videos ON videos.id = matches.video_id
             """,
             ([status.value for status in BEFORE_THE_EDIT],),
         ).fetchone()
-        pending, rendered, ready = counts
         reasons = self._connection.execute(
             "SELECT skip_reason, count(*) FROM shorts WHERE state = 'skipped' GROUP BY skip_reason",
         ).fetchall()
         stages = self._connection.execute(
             "SELECT failed_stage, count(*) FROM shorts WHERE state = 'failed' GROUP BY failed_stage",
         ).fetchall()
-        return ShortCounts(pending - blocked, blocked, rendered, ready,
+        return ShortCounts(pending - blocked, blocked, *counts,
                            {SkipReason(reason): count for reason, count in reasons},
                            {ShortStage(stage): count for stage, count in stages})
 
-    def ready_shorts(self, limit: int) -> list[ReadyShort]:
-        """The last `limit` ready shorts, newest first."""
+    def packaged_shorts(self, limit: int) -> list[PackagedShort]:
+        """The last `limit` shorts that got their package, on YouTube or not, newest first."""
         rows = self._connection.execute(
             """
             SELECT short_key, metadata #>> '{youtube,title}', package_path
-            FROM shorts WHERE state = %s ORDER BY id DESC LIMIT %s
+            FROM shorts WHERE package_path IS NOT NULL ORDER BY id DESC LIMIT %s
             """,
-            (ShortState.READY.value, limit),
+            (limit,),
         ).fetchall()
-        return [ReadyShort(*row) for row in rows]
+        return [PackagedShort(*row) for row in rows]
 
     # --- What the jobs read and write about one short ---
 
@@ -555,34 +622,89 @@ class HighlightRepository(Database):
     def save_short_metadata(self, short_id: int, metadata: dict[str, Any], version: int) -> None:
         """Save the rendered short's text, the metadata job's document of format `version`, once: a retry gives the
         same text. Raises LookupError unless the short is rendered without text yet."""
-        self._update_short(short_id, ShortState.RENDERED, "does not wait for its text",
+        self._update_short(short_id, [ShortState.RENDERED], "does not wait for its text",
                            "metadata = %s, metadata_version = %s", Jsonb(metadata), version,
                            condition="metadata IS NULL")
 
     def mark_short_ready(self, short_id: int, package_path: str, video_path: str) -> None:
         """Record the short's package, complete at `package_path`, with its file at `video_path`, both relative to
         folders.shorts. Raises LookupError unless the short is rendered with its text saved."""
-        self._update_short(short_id, ShortState.RENDERED, "does not wait for its package",
+        self._update_short(short_id, [ShortState.RENDERED], "does not wait for its package",
                            "state = %s, package_path = %s, video_path = %s", ShortState.READY.value, package_path,
                            video_path, condition="metadata IS NOT NULL")
 
     def mark_metadata_failed(self, short_id: int, error: str) -> None:
         """Record that the rendered short can't get its text or package, and why. Raises LookupError unless it is
         rendered."""
-        self._update_short(short_id, ShortState.RENDERED, "is not rendered",
+        self._update_short(short_id, [ShortState.RENDERED], "is not rendered",
                            "state = %s, failed_stage = %s, error = %s", ShortState.FAILED.value,
                            ShortStage.METADATA.value, error)
 
-    def _update_unrendered(self, short_id: int, changes: str, *params) -> None:
-        self._update_short(short_id, ShortState.PENDING_RENDER, "does not wait to be rendered", changes, *params)
+    # --- The uploader, as MatchRepository does with the videos ---
 
-    def _update_short(self, short_id: int, state: ShortState, otherwise: str, changes: str, *params,
+    def next_upload(self, skip: Collection[int] = ()) -> PendingShortUpload | None:
+        """The next short to upload, but for those whose IDs are in `skip`."""
+        row = self._next("id, short_key, metadata #>> '{youtube,title}', metadata #>> '{youtube,description}', "
+                         "video_path, publish_at, upload_session_uri", ShortQueue.UPLOAD, skip)
+        return PendingShortUpload(*row) if row else None
+
+    def taken_slots(self, since: datetime) -> set[datetime]:
+        """The shorts' publish times reserved at or after `since`."""
+        rows = self._connection.execute("SELECT publish_at FROM shorts WHERE publish_at >= %s", (since,)).fetchall()
+        return {publish_at for (publish_at,) in rows}
+
+    def start_upload(self, short_id: int, publish_at: datetime, session_uri: str) -> None:
+        self._update_unuploaded(short_id, "publish_at = %s, upload_session_uri = %s", publish_at, session_uri)
+
+    def reset_upload(self, short_id: int) -> None:
+        """Forget an upload session that YouTube never finished, and free its slot."""
+        self._update_unuploaded(short_id, "publish_at = NULL, upload_session_uri = NULL")
+
+    def set_youtube_video(self, short_id: int, youtube_id: str) -> None:
+        """Record that YouTube has the short, so it only waits for YouTube's processing."""
+        self._update_unuploaded(short_id, "state = %s, youtube_video_id = %s, upload_session_uri = NULL, "
+                                "uploaded_at = now()", ShortState.PROCESSING.value, youtube_id)
+
+    def processing_uploads(self) -> list[ProcessingShort]:
+        """The shorts YouTube is processing, oldest first."""
+        rows = self._connection.execute(
+            "SELECT id, short_key, youtube_video_id FROM shorts WHERE state = %s ORDER BY id",
+            (ShortState.PROCESSING.value,),
+        ).fetchall()
+        return [ProcessingShort(*row) for row in rows]
+
+    def mark_uploaded(self, short_id: int) -> None:
+        """Record that YouTube processed the short."""
+        self._update_short(short_id, [ShortState.PROCESSING], "is not being processed by YouTube", "state = %s",
+                           ShortState.UPLOADED.value)
+
+    def mark_upload_failed(self, short_id: int, error: str) -> None:
+        """Record that the short can't be uploaded, or that YouTube couldn't process it, and why, and free its publish
+        slot. Its package stays."""
+        self._update_short(short_id, [ShortState.READY, ShortState.PROCESSING], "is not being uploaded",
+                           "state = %s, failed_stage = %s, error = %s, publish_at = NULL, upload_session_uri = NULL",
+                           ShortState.FAILED.value, ShortStage.UPLOAD.value, error)
+
+    def _next(self, columns: str, queue: ShortQueue, skip: Collection[int]) -> tuple | None:
+        return self._connection.execute(
+            f"SELECT {columns} FROM shorts WHERE {SHORTS_WAITING[queue]} AND id <> ALL(%s::bigint[]) "
+            f"ORDER BY {SHORT_ORDER} LIMIT 1",
+            (list(skip),),
+        ).fetchone()
+
+    def _update_unuploaded(self, short_id: int, changes: str, *params) -> None:
+        self._update_short(short_id, [ShortState.READY], "does not wait for its upload", changes, *params)
+
+    def _update_unrendered(self, short_id: int, changes: str, *params) -> None:
+        self._update_short(short_id, [ShortState.PENDING_RENDER], "does not wait to be rendered", changes, *params)
+
+    def _update_short(self, short_id: int, states: Collection[ShortState], otherwise: str, changes: str, *params,
                       condition: str = "TRUE") -> None:
-        """Make `changes` to the short if it is in `state` and meets the SQL `condition`. Raises LookupError, saying
-        that it does not exist or `otherwise`, if it isn't."""
+        """Make `changes` to the short if it is in one of `states` and meets the SQL `condition`. Raises LookupError,
+        saying that it does not exist or `otherwise`, if it isn't."""
         updated = self._connection.execute(
-            f"UPDATE shorts SET {changes} WHERE id = %s AND state = %s AND {condition}",
-            (*params, short_id, state.value),
+            f"UPDATE shorts SET {changes} WHERE id = %s AND state = ANY(%s) AND {condition}",
+            (*params, short_id, [state.value for state in states]),
         ).rowcount
         if updated != 1:
             raise LookupError(f"Short {short_id} does not exist or {otherwise}.")

@@ -9,7 +9,7 @@ import psycopg
 import pytest
 from fastapi.testclient import TestClient
 
-from autohighlights_common.highlights import ReadyShort, ShortCounts, ShortStage, SkipReason
+from autohighlights_common.highlights import PackagedShort, ShortCounts, ShortStage, SkipReason
 from autohighlights_common.settings import ScraperSettings
 from autohighlights_common.videos import VideoStatus
 
@@ -125,7 +125,8 @@ def test_status_counts_what_waits_for_each_stage_and_what_waits_for_none(files):
             "processing": 1, "uploaded": 1, "cleaned": 2, "waiting_for_user": 1, "incomplete": 1,
             "failed_videos": 1, "failed_matches": 1, "unused_replays": 7,
         },
-        "shorts": {"pending": 0, "blocked": 0, "rendered": 0, "ready": 0, "skipped": {}, "failed": {},
+        "shorts": {"pending": 0, "blocked": 0, "rendered": 0, "ready": 0, "processing": 0,
+                   "uploaded": 0, "skipped": {}, "failed": {},
                    "packages": []},
         "db_error": None,
         "check": UNCHECKED,
@@ -139,13 +140,13 @@ def test_status_counts_the_shorts_and_lists_the_packages_whose_folder_is_still_t
                                                                      f"shorts = '{files / 'shorts'}'"), encoding="utf-8")
     (files / "shorts" / "ready" / "s2").mkdir(parents=True)
     shorts = FakeShorts(
-        counts=ShortCounts(1, 2, 3, 4, {SkipReason.UNDER_MIN_LENGTH: 5}, {ShortStage.RENDER: 6}),
-        ready=(ReadyShort("s3", "Posted and deleted", "ready/s3"), ReadyShort("s2", "Zen no perdona", "ready/s2")),
+        counts=ShortCounts(1, 2, 3, 4, 7, 8, {SkipReason.UNDER_MIN_LENGTH: 5}, {ShortStage.RENDER: 6}),
+        packaged=(PackagedShort("s3", "Posted and deleted", "ready/s3"), PackagedShort("s2", "Zen no perdona", "ready/s2")),
     )
 
     assert client(files, shorts=shorts).get("/api/status").json()["shorts"] == {
-        "pending": 1, "blocked": 2, "rendered": 3, "ready": 4, "skipped": {"under_min_length": 5},
-        "failed": {"render": 6},
+        "pending": 1, "blocked": 2, "rendered": 3, "ready": 4, "processing": 7, "uploaded": 8,
+        "skipped": {"under_min_length": 5}, "failed": {"render": 6},
         "packages": [{"title": "Zen no perdona", "folder": str(files / "shorts" / "ready" / "s2")}],
     }
 

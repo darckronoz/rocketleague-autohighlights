@@ -22,6 +22,10 @@ ORCHESTRATOR_HINT = ("The orchestrator sets it from settings.toml at the repo ro
                      "(see orchestrator/README.md).")
 
 
+# The IDs of the shorts a job leaves alone with --shorts-only, separated by commas. Optional.
+SKIP_SHORTS_ENV = "SKIP_SHORTS"
+
+
 class JobExit(IntEnum):
     """Why a job exited without changing its match, so the orchestrator can act on it. Any other non-zero exit code,
     such as 1 for an uncaught exception, is an unexpected error. Docker's own codes (125 to 127) and signals (128 and
@@ -55,6 +59,16 @@ def require_env(name: str, hint: str = ENV_FILE_HINT) -> str:
     if not value:
         exit_job(JobExit.SETUP, f"{name} is not set. {hint}")
     return value
+
+
+def shorts_to_skip() -> frozenset[int]:
+    """The IDs in SKIP_SHORTS. Exits with JobExit.SETUP if it isn't a list of them."""
+    value = os.getenv(SKIP_SHORTS_ENV, "").strip()
+    try:
+        return frozenset(int(short_id) for short_id in value.split(",")) if value else frozenset()
+    except ValueError:
+        exit_job(JobExit.SETUP, f"{SKIP_SHORTS_ENV} must be the IDs of shorts separated by commas, not {value!r}. "
+                                f"{ORCHESTRATOR_HINT}")
 
 
 def check_writable(folder: Path, setting: str) -> None:

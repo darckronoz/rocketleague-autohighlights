@@ -13,7 +13,8 @@ SETTINGS = example_settings(UploaderJobSettings).uploader
 
 
 def schedule_of(**changes) -> Schedule:
-    return Schedule.from_settings(SETTINGS.model_copy(update=changes))
+    settings = SETTINGS.model_copy(update=changes)
+    return Schedule(settings.zone, settings.slot_times, settings.lead)
 
 
 @pytest.fixture(scope="module")
@@ -24,16 +25,6 @@ def schedule() -> Schedule:
 
 def bogota(*args: int) -> datetime:
     return datetime(*args, tzinfo=BOGOTA)
-
-
-def test_from_settings_takes_the_zone_the_slots_and_the_lead(schedule):
-    assert schedule.zone == BOGOTA
-    assert schedule.slots == (time(12), time(15), time(18), time(20), time(22))
-    assert schedule.lead == timedelta(hours=2)
-
-
-def test_from_settings_sorts_the_slots():
-    assert schedule_of(slots=["22:00", "12:00", "15:30"]).slots == (time(12), time(15, 30), time(22))
 
 
 def test_next_free_slot_is_the_first_one_at_or_after_the_earliest_time(schedule):

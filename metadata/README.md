@@ -1,6 +1,6 @@
 # Metadata
 
-One-shot job that gives one `edited` video its YouTube thumbnail, title and description. The uploader only takes videos that have them. With `--shorts-only`, it gives one rendered short its text and its package, ready to upload by hand, instead (see [Shorts](#shorts)).
+One-shot job that gives one `edited` video its YouTube thumbnail, title and description. The uploader only takes videos that have them. With `--shorts-only`, it gives one rendered short its text and its package, ready to upload, instead (see [Shorts](#shorts)).
 
 A video joins several matches of one player, all of one playlist, and the best one goes first (see the [editor](../editor/README.md)). The title and the thumbnail come from that first match, and the description lists every match.
 
@@ -124,7 +124,7 @@ If the learning text or all 5 titles can't be used, the job asks again, up to `r
 
 ## Shorts
 
-`--shorts-only` gives the oldest `rendered` short (see the [editor](../editor/README.md#shorts)) its text for YouTube Shorts, Instagram Reels and TikTok, and its package, ready to upload by hand, then marks it `ready`. Each match of a video has its own short, so a video gives up to 4, each packaged on its own run. It takes a rendered short whatever became of its match's video since, even failed, uploaded or cleaned, or if its match left it. It never touches the videos, and a normal run never touches the shorts. With shorts off, it exits with code 78. The [orchestrator](../orchestrator/README.md#shorts) runs it on every rendered short, and with `--job shorts_metadata` on one. It can pass `SKIP_SHORTS`, the IDs of shorts separated by commas: those are left alone, so a short that can't be packaged for now doesn't hold back the ones after it. A value that isn't a list of IDs exits with code 78.
+`--shorts-only` gives the oldest `rendered` short (see the [editor](../editor/README.md#shorts)) its text for YouTube Shorts, Instagram Reels and TikTok, and its package, then marks it `ready`. The [uploader](../uploader/README.md#shorts) puts it on YouTube, and you post it on the other two. Each match of a video has its own short, so a video gives up to 4, each packaged on its own run. It takes a rendered short whatever became of its match's video since, even failed, uploaded or cleaned, or if its match left it. It never touches the videos, and a normal run never touches the shorts. With shorts off, it exits with code 78. The [orchestrator](../orchestrator/README.md#shorts) runs it on every rendered short, and with `--job shorts_metadata` on one. It can pass `SKIP_SHORTS`, the IDs of shorts separated by commas: those are left alone, so a short that can't be packaged for now doesn't hold back the ones after it. A value that isn't a list of IDs exits with code 78.
 
 On each run it:
 
@@ -133,7 +133,7 @@ On each run it:
 3. Takes the short again, and checks its video, `<folders.shorts>/rendered/<short key>/short.mp4`: it has the bytes the editor measured, and ffprobe reads it at the size it was made. It writes `metadata.json` and `metadata.txt` next to it, and moves that folder to `<folders.shorts>/ready/<short key>/` in one step. The video is never copied or encoded again.
 4. Sets the short `ready`, with its package's folder and its video's new place, then prints the short, its match, its goals, the title, the package's folder and how long it took.
 
-If there is no rendered short, it prints a message and exits without error. Nothing deletes or uploads the packages, and as many as you leave wait in `ready/`.
+If there is no rendered short, it prints a message and exits without error. Nothing deletes the packages, even once the uploader put them on YouTube, and as many as you leave stay in `ready/`. If you delete one before its upload, it is never uploaded.
 
 ### The shorts' text
 

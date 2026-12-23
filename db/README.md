@@ -74,8 +74,10 @@ A render's goals are saved once: `(match_id, render_token, event_type, event_ord
 |---|---|
 | `pending_render` | Its plays are picked, and it waits to be rendered |
 | `rendered` | Its file is made and checked, and it waits for its text and package |
-| `ready` | Its package is ready to upload by hand |
-| `failed` | `failed_stage` (`render` or `metadata`) and `error` say where and why. `attempts` counts the tries. A failed short isn't tried again |
+| `ready` | Its package is ready, and it waits for its upload to YouTube. An upload that started has its `upload_session_uri` |
+| `processing` | YouTube has it, and is processing it. Its package stays, for the other platforms |
+| `uploaded` | YouTube processed it. It goes public at `publish_at` |
+| `failed` | `failed_stage` (`render`, `metadata` or `upload`) and `error` say where and why. `attempts` counts the tries. A failed short isn't tried again |
 | `skipped` | The match gives no short. `skip_reason` says why: `no_eligible_goals` (the video's player has no goal in it with a trustworthy time), `under_min_length` (their goals don't fill `shorts.min_seconds`, even with longer build-ups) or `no_trustworthy_goals` (its goal capture isn't complete) |
 
 - `short_key`: names its folders in `folders.shorts`, as `v<video ID>-m<match ID>-<8 hex digits>`, with the video the match was in when its short was picked. The random part keeps it apart from the folders of a DB recreated since, whose IDs started over. It never holds the player's name.
@@ -85,6 +87,9 @@ A render's goals are saved once: `(match_id, render_token, event_type, event_ord
 - `width`, `height`, `fps`, `duration_seconds` (at most 60) and `size_bytes`: measured on its file, and required once it is `rendered`.
 - `metadata` and `metadata_version`: its text for each platform, as its package's `metadata.json` holds it, and that format's version (see the [metadata job](../metadata/README.md#the-package)). Required once it is `ready`. The metadata job saves it once, while the short is `rendered`, and sets `ready`, or `failed` with `failed_stage = metadata`, only on a rendered short. It doesn't count `attempts`.
 - `attempts` and `error`: the [editor](../editor/README.md#shorts) counts each try at rendering it. A try that hits a temporary error keeps its error while the short still waits, and the last try allowed by the short's `max_attempts` fails it. The editor sets `rendered` or `failed` only on a short that waits to be rendered.
+- `publish_at`, `upload_session_uri`, `youtube_video_id` and `uploaded_at`: its upload, as for a video. The [uploader](../uploader/README.md#shorts) reserves the slot in `publish_at` when the upload starts, so no two shorts share one, and frees it if the upload fails. The shorts' slots are apart from the videos'. `uploaded_at`, which `videos` has too, is when YouTube got the whole file: the uploader counts both for its limit of uploads in 24 hours. It stays if YouTube then fails to process it.
+
+To upload a short that failed at the `upload` stage again, once its cause is fixed and if it isn't on the channel: `UPDATE shorts SET state = 'ready', failed_stage = NULL, error = NULL, youtube_video_id = NULL WHERE id = <short>;`
 
 `short_plays` lists each short's plays in `play_order`: the goal (`event_id`) and its `match_id`, which must be both the goal's and the short's, and where the play starts, scores and ends in that match's render, in seconds from its start.
 

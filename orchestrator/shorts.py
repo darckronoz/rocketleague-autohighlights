@@ -23,7 +23,7 @@ OUTCOMES = {
     ShortState.PENDING_RENDER: "waiting to be made",
     ShortState.RENDERED: "waiting for its package",
     ShortState.READY: "waiting for its upload",
-    ShortState.PROCESSING: "on YouTube, which is processing it",
+    ShortState.PROCESSING: "processing on YouTube",
 }
 
 
@@ -121,8 +121,8 @@ def _next(shorts: HighlightRepository, queue: ShortQueue,
 
 
 def summarize_shorts(run: Run) -> None:
-    """Log how many of the shorts the run picked, packaged or uploaded are in each state, then each one that failed or was set
-    aside with why, which the user is also told. A DB that can't be read is logged, and changes nothing else."""
+    """Log how many of the shorts the run picked, packaged or uploaded are in each state, then each one that
+    failed or was set aside with why, which the user is also told. A DB that can't be read is logged, and changes nothing else."""
     result = run.shorts
     if result.last_id is None:
         return

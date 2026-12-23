@@ -29,10 +29,10 @@ On each run it:
    | Thumbnail and title | [metadata](../metadata/README.md) | `edited` video without a title |
    | Upload | [uploader](../uploader/README.md) | `edited` video with a title, not uploaded yet |
 
-   With `shorts.enabled`, the editor makes each video's shorts before the video, and the rendered shorts get their packages just before the upload stage, even if it is skipped (see [Shorts](#shorts)).
+   With `shorts.enabled`, the editor makes each video's shorts before the video, and the rendered shorts get their packages just before the upload stage, even if it is skipped. The ready ones are uploaded after each video (see [Shorts](#shorts)).
 
    Each upload goes public at the next free slot in `uploader.slots` (see the uploader's README). Once YouTube takes no more uploads, the upload stage is skipped for the rest of the run.
-11. Runs the uploader once more if videos wait on YouTube's processing and none waits to be uploaded, so it has nothing to upload. It marks `uploaded` the videos YouTube has finished processing. This step is skipped while uploads are paused. A video of this run that YouTube could not process stops counting toward the videos, so a later batch makes another.
+11. Runs the uploader once more if videos or shorts wait on YouTube's processing and no video waits to be uploaded, so it has nothing to upload. It marks `uploaded` those YouTube has finished processing. This step is skipped while uploads are paused. A video of this run that YouTube could not process stops counting toward the videos, so a later batch makes another.
 12. Runs the [cleaner](../cleaner/README.md), which deletes the files of every `uploaded` and every `failed` video, and of the matches that no video uses. What failed keeps its status and its error.
 13. Goes back to step 8 until the videos asked for are on YouTube. It starts no more batches once a batch set a video aside for you or paused uploads, and it stops if the renderer failed too many matches (see [How it follows the jobs](#how-it-follows-the-jobs)). Then it logs `Videos on YouTube: <made> of <N>.`
 14. Logs a summary: how many matches or videos each stage got through in the whole run, each one that failed with its error, each video set aside for you with why, each warning, and why uploads were paused. Then the shorts, on a line of their own.
@@ -112,7 +112,7 @@ A job takes the first match or video in line for it, and the orchestrator can't 
   |---|---|---|
   | 75, temporary | The network, a timeout, ballchasing or YouTube down, headless Chromium or ffmpeg that crashed | Runs the job again after each wait of `run.retry_waits_seconds` (30 s, 1 min and 2 min in the example). It takes the same match or video. If the last try fails too, the run stops. |
   | 79, needs you | The renderer lost the game's focus, or Rocket League, BakkesMod or OBS is not ready | Asks you what to do. See [When it needs you](#when-it-needs-you). |
-  | 76, YouTube limit | YouTube's daily quota is used up, or the channel reached its upload or thumbnail limit | Pauses uploads for the rest of the run. The videos stay `edited`, and the next run uploads them. The batch's other stages and the cleaner still run, then the run starts no more batches. |
+  | 76, YouTube limit | YouTube's daily quota is used up, or the channel reached its upload or thumbnail limit, or the uploads of the last 24 hours reached `uploader.max_uploads_in_24_hours` | Pauses uploads for the rest of the run, of videos and shorts. The videos stay `edited` and the shorts `ready`, and the next run uploads them. The batch's other stages and the cleaner still run, then the run starts no more batches. |
   | Any other: 78 (setup), 1 (unexpected) | A setting, a token, the sign-in, a missing file, a full disk, a bug | Stops the run: the setup is at fault, not the match or the video, and the next one would fail the same way. |
 
 The scraper, the cleaner and the uploader's check of YouTube's processing don't take one match or video, but follow the same rule: a temporary failure is tried again after the same waits, and any other failure stops the run.
@@ -125,17 +125,19 @@ Each stage starts with the oldest video, so what a run that stopped left behind 
 
 ### Shorts
 
-With `shorts.enabled`, a run also makes one vertical short per match, and packages each one in `<folders.shorts>/ready/`, for you to post. They are counted apart from the videos: `--videos`, the batches and the videos in progress don't depend on them.
+With `shorts.enabled`, a run also makes one vertical short per match, and packages each one in `<folders.shorts>/ready/` and uploads it to YouTube. You post it on Instagram and TikTok from its package, which stays there. They are counted apart from the videos: `--videos`, the batches and the videos in progress don't depend on them.
 
 - **Making them**: the [editor](../editor/README.md#shorts) makes a video's shorts just before the video, in the same run of the job. They stay if the full edit then fails.
 - **Packaging them**: the [metadata job](../metadata/README.md#shorts) gives each rendered short its text and package, one per run of the job, logged as `[shorts_metadata]`. The run does it at its start, for the shorts earlier runs left, and in each batch before the uploads. It takes every rendered short, whatever became of its video, and whether or not uploads are paused.
-- **A short that can't be packaged never stops the run.** After a temporary error (75), the job runs again after each wait of `run.retry_waits_seconds`. If the last try fails too, or at once with any other error, the short is set aside: this run doesn't try it again and goes on with the next one, and the next run tries it again. A short at fault itself is `failed`, and isn't tried again.
+- **Uploading them**: once a video is on YouTube, the [uploader](../uploader/README.md#shorts) uploads every short that waits, the oldest first, one per run of the job, logged as `[shorts_upload]`. So each video of a batch is followed by its shorts. Those of a video still in progress wait for its upload, and those of a failed video, or of a match in no video, go up all the same: after the batch's last video, or before the run ends when there is no video to work on.
+- **The limit**: YouTube takes about 10 uploads in 24 hours from a channel, so `uploader.max_uploads_in_24_hours` counts videos and shorts together. Once it is reached, uploads are paused and the run starts no more batches. Nothing is kept free for later videos: with several videos in a run, the last ones may have to wait for the next run.
+- **A short that can't be packaged or uploaded never stops the run.** After a temporary error (75), the job runs again after each wait of `run.retry_waits_seconds`. If the last try fails too, or at once with any other error, the short is set aside: this run doesn't try it again and goes on with the next one, and the next run tries it again. A short's upload that used up its retries also stops the other shorts' uploads until another video is on YouTube, as YouTube most likely can't be reached. A short at fault itself is `failed`, and isn't tried again.
 - **A temporary error while the editor makes a short** counts as one of the edit: the editor runs again after a wait, and gives up on the short after `shorts.max_attempts` tries.
 
-The summary counts the shorts the run made or packaged, then says why each one failed or was set aside. The pop-up at the end lists only those problems:
+The summary counts the shorts the run made, packaged or uploaded, and those YouTube was still processing when it started, then says why each one failed or was set aside. The pop-up at the end lists only those problems:
 
 ```
-Shorts: 3 ready, 1 failed, 1 skipped (no eligible goals).
+Shorts: 3 processing on YouTube, 1 failed, 1 skipped (no eligible goals).
   Short v12-m31-0a1b2c3d failed at the render stage: <its error>
 ```
 
@@ -244,7 +246,7 @@ A run that gets through every step exits with code 0, even if some matches or vi
 | YouTube could not process a video the run uploaded, as the uploader finds at a later check | `Failed: <video>: YouTube reports the video as <status>. Another video takes its place.` A later batch makes another video. If YouTube fails it after the run, the next run doesn't make up for it. |
 | A job fails with a temporary error (75): ballchasing or YouTube can't be reached, a timeout | `Trying the <job> again in 30 s (retry 1 of 3): it failed with a temporary error: <its last line>`, then after each wait of `run.retry_waits_seconds`. If the last try fails too: `Run stopped: <job> failed with a temporary error 4 times in a row: <its last line>`. The match or video stays where it was, for the next run. |
 | The renderer needs you (79): Rocket League or OBS is closed, the game lost focus | A pop-up asks you. See [When it needs you](#when-it-needs-you). If you choose Cancel: `Run stopped: you chose to stop it when the renderer needed you for match <match>: <reason>`. |
-| YouTube takes no more uploads (76): the daily quota, the channel's upload or thumbnail limit | `Uploads paused for this run: <reason> The videos stay edited, and the next run uploads them.` The upload stage and the next check of YouTube's processing are skipped. The cleaner still runs, then the run starts no more batches. |
+| No more uploads for now (76): YouTube's daily quota, the channel's upload or thumbnail limit, or `uploader.max_uploads_in_24_hours` | `Uploads paused for this run: <reason> The next run uploads what is left.` The upload stage and the next check of YouTube's processing are skipped. The cleaner still runs, then the run starts no more batches. |
 | A job exits with any other code without changing its match or video: a setting is wrong, the token or the sign-in is refused, a file is missing, the disk is full, an unexpected error | `Run stopped: <job> exited with code <n> and match <match> is still <status>: <its last line>`, or the same with its video. It stays where it was, for the next run. |
 | A short can't get its package | `Set short <key> aside for this run: <the job's last line>`, or `Failed: short <key>: <error>` if the short is at fault. The run goes on. See [Shorts](#shorts). |
 | The LLM can't start: Docker can't use the GPU, or the model can't be downloaded | `Warning: The LLM can't start, so the titles and descriptions come from settings.toml: <step> exited with code <n>: <its last line>`, and the run goes on. With `--check`: `Not ready: <step> exited with code <n>: ...`. |
@@ -310,9 +312,10 @@ For developers: `--job <name>` runs one job once, with the settings of `settings
 .venv-win\Scripts\python run_pipeline.py --job scraper --count 3   # finds the replays of 3 videos
 .venv-win\Scripts\python run_pipeline.py --job shorts           # makes the shorts of the next video waiting for its edit
 .venv-win\Scripts\python run_pipeline.py --job shorts_metadata  # packages the oldest rendered short
+.venv-win\Scripts\python run_pipeline.py --job shorts_upload    # uploads the oldest ready short to YouTube
 ```
 
-The jobs are `scraper`, `downloader`, `renderer`, `editor`, `metadata`, `uploader` and `cleaner`, then `shorts` and `shorts_metadata`: the editor and the metadata job for the shorts only, which need `shorts.enabled`, but neither the game nor YouTube. A job takes the first match or video in line for it, as in a run. The scraper needs `--count N`, how many videos to find the replays of. `--videos` doesn't go with `--job`.
+The jobs are `scraper`, `downloader`, `renderer`, `editor`, `metadata`, `uploader` and `cleaner`, then `shorts`, `shorts_metadata` and `shorts_upload`: the editor, the metadata job and the uploader for the shorts only, which need `shorts.enabled`. A job takes the first match or video in line for it, as in a run. The scraper needs `--count N`, how many videos to find the replays of. `--videos` doesn't go with `--job`.
 
 ## UI
 
@@ -329,7 +332,7 @@ The page shows:
 - **Check**: whether everything was ready at the last check from the page, with the **Check** button.
 - **Run**: whether a run, a check (`--check`) or a job (`--job`) is in progress, wherever it was started: the page, a console or Task Scheduler. For one in progress: when it started, and the step it started last, such as `Rendering match 2 of 5: <id> of video 12 (Zen)`, with how long ago. For a run, also its batch, and the videos on YouTube so far of the videos asked for. When a pop-up waits for your answer, the page shows its question: answer it in the pop-up on the desktop. The page refreshes every 3 s.
 - **Matches and videos**: how many matches wait for the download and the render, and how many videos for each later stage. How many videos YouTube is still processing, and how many are uploaded, cleaned, waiting for you, waiting for a match to replace one they lost, and failed. How many matches failed, and how many replays the scraper may use are saved until their player has enough for a video, or — while `[scraper]` has a problem.
-- **Shorts**: how many wait to be made, wait for their package, and are ready. How many are blocked: they were never made, and their video is past its edit. How many were skipped or failed, by reason. Then the last 20 ready ones, newest first, with their title and folder, without those whose folder you deleted.
+- **Shorts**: how many wait to be made, wait for their package, wait for their upload, are processing on YouTube, and are uploaded. How many are blocked: they were never made, and their video is past its edit. How many were skipped or failed, by reason. Then the last 20 with a package, on YouTube or not, newest first, with their title and folder, without those whose folder you deleted.
 - **Settings**: every setting of `settings.toml`, by section. A list, such as `metadata.titles.hooks` or `uploader.slots`, takes one item per line.
 
 **Start** runs `run_pipeline.py --videos N`, with N the number in the box, which is `run.video_count` at first. It first checks the settings and `.env` as the run does, and lists what is wrong instead of starting. It is disabled while a run, check or job is in progress. Then the run goes as it does from a console: it makes sure everything is ready, its questions and its end pop-up show on the desktop, and it writes the day's log. It runs in the background, without a console window, so it opens no window that would take the focus from Rocket League, and it goes on when you stop the page or close its console. Opened again, the page shows it.
@@ -368,7 +371,7 @@ Every value a job can change lives in `settings.toml` at the repo root, which gi
 | `[metadata]`, `[metadata.titles]`, `[metadata.bad_titles]`, `[metadata.standout]`, `[metadata.words]`, `[metadata.llm]`, `[metadata.moment]` | The titles' ending and how often a title says a fact, the description's learning text and list of matches, the hooks and fact titles for good and bad matches, the stats worth a title and the words that say each fact, the LLM's model, retries and banned words, the badge, the thumbnail's size and zoom, and the rules for its moment (see [metadata](../metadata/README.md#the-title-and-description)) |
 | `[metadata.ranked]`, `[metadata.private]` | What the texts say of each playlist's matches: the kind of match, the words that would be false of it, and its shorts' hashtags, at most 4 per platform. The intro's headers can't have those words either |
 | `[metadata.shorts]` | The shorts' text when the LLM writes nothing usable: the titles for one goal and for several goals, all from one match, and the caption. Also the longest name a title shows and what shows instead (see [metadata](../metadata/README.md#shorts)) |
-| `[uploader]` | The publishing schedule, the YouTube fields, and the upload and thumbnail retries |
+| `[uploader]` | The publishing schedules of the videos and of the shorts, the YouTube fields, the most uploads in 24 hours, and the upload and thumbnail retries |
 | `[shorts]` | The vertical shorts, one per match, off to start: how long a short lasts, each play's window around its goal, the shortest build-up, the gap after the previous goal, the size and the highest frame rate, the label and its safe margins, the encoding, the sound's fades, and how many times a short is tried (see the [editor](../editor/README.md#shorts)) |
 
 `settings.toml` must list every setting. Before anything else, a run, `--check` and `--job` read it and list each setting that is missing, unknown or invalid, such as `editor.crf` over 51, a title phrase without `{name}` or a slot that is not `HH:MM`, and don't start until each one is fixed. A whole section missing, as when a new one comes with an update, says to copy it from `settings.example.toml`: nothing writes to `settings.toml` but you and the page's Save. Then the run passes each job the sections it reads, through its environment, and the folders as absolute paths.

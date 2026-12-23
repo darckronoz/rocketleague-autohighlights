@@ -160,8 +160,8 @@ class ShortsResult:
     # The earlier shorts the run counts too: those YouTube was processing when it started, and those it packaged or
     # uploaded, or that failed then.
     handled: list[int] = field(default_factory=list)
-    # The shorts that couldn't be packaged or uploaded for a reason that isn't their fault, and why, by their ID. The run doesn't
-    # try them again.
+    # The shorts that couldn't be packaged or uploaded for a reason that isn't their fault, and why, by their ID. The
+    # run doesn't try them again.
     set_aside: dict[int, str] = field(default_factory=dict)
     # Whether a short's upload used up its retries, as when YouTube can't be reached. The others then wait for the next
     # video's upload, which shows that YouTube answers again.
@@ -195,7 +195,8 @@ class Run:
     shorts: ShortsResult = field(default_factory=ShortsResult)
     # What the user needs to know once the run ends, for the pop-up at the end.
     notices: list[str] = field(default_factory=list)
-    # Why no more uploads can go up for now, once YouTube or the uploader's own limit says so. Then the run uploads nothing more.
+    # Why nothing more can go up for now, once YouTube or the uploader's own limit says so. Then the run uploads nothing
+    # more.
     uploads_paused: str | None = None
     # Why the scraper has no more videos, once it found fewer than asked for. Then the run asks it for no new ones.
     no_more_replays: str | None = None

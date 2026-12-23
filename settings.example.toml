@@ -36,8 +36,8 @@ thumbnails = "data/thumbnails"
 assets = "data/assets"
 # The orchestrator's daily logs. They are never deleted.
 logs = "data/logs"
-# The shorts: those being made, and those ready for you to upload, which are never deleted. Not the same as another
-# folder here, nor inside or around one.
+# The shorts: those being made, and the packages of those ready, which are never deleted. Not the same as another folder
+# here, nor inside or around one. A package you delete before the short is on YouTube is never uploaded.
 shorts = "data/shorts"
 
 [channel]

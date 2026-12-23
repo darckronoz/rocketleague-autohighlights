@@ -41,7 +41,16 @@ from settings import (
     moved_keys,
     read_settings_file,
 )
-from shorts import SHORTS, SHORTS_METADATA, package_shorts, shorts_step, summarize_shorts
+from shorts import (
+    SHORTS,
+    SHORTS_METADATA,
+    SHORTS_UPLOAD,
+    package_shorts,
+    shorts_step,
+    summarize_shorts,
+    upload_shorts,
+    upload_shorts_after_video,
+)
 from stages import (
     MatchesIn,
     Run,
@@ -84,11 +93,11 @@ STAGES = (
           VideosIn(VideoQueue.METADATA)),
     UPLOAD,
 )
-PROCESSING_CHECK = job_step("uploader", "Checking which uploaded videos YouTube finished processing")
+PROCESSING_CHECK = job_step("uploader", "Checking which uploads YouTube finished processing")
 CLEAN = job_step("cleaner", "Cleaning the files that are no longer needed")
 SCRAPER = "scraper"
 # The step of one run of each job for --job, as the pipeline runs it, and of its check. The scraper's takes --count.
-# The last two do only a job's part of the shorts: in a run, the edit stage makes the shorts.
+# The last three do only a job's part of the shorts: in a run, the edit stage makes the shorts.
 JOB_STEPS = {
     stage.step.name: replace(stage.step, description=f"{stage.step.description} the next {stage.queue.noun}")
     for stage in STAGES
@@ -96,10 +105,12 @@ JOB_STEPS = {
     CLEAN.name: CLEAN,
     SHORTS: shorts_step(SHORTS, "Making the shorts of the next video"),
     SHORTS_METADATA: shorts_step(SHORTS_METADATA, "Packaging the next short"),
+    SHORTS_UPLOAD: shorts_step(SHORTS_UPLOAD, "Uploading the next short"),
 }
 JOB_CHECKS = {step.name: step for step in CHECKS} | {
     SHORTS: shorts_step(SHORTS, "Checking the editor for the shorts only", CHECK),
     SHORTS_METADATA: shorts_step(SHORTS_METADATA, "Checking the metadata job for the shorts only", CHECK),
+    SHORTS_UPLOAD: shorts_step(SHORTS_UPLOAD, "Checking the uploader for the shorts only", CHECK),
 }
 JOBS = tuple(JOB_CHECKS)
 
@@ -155,8 +166,8 @@ def open_log(folder: Path, day: date) -> Iterator[logging.Logger]:
 
 
 def clean_up(run: Run) -> None:
-    """Mark uploaded the videos YouTube finished processing, unless uploads are paused, and stop counting those it
-    could not process. Then delete the files that are no longer needed. Raises RunStopped if a step fails."""
+    """Mark uploaded the videos and shorts YouTube finished processing, unless uploads are paused, and stop counting the
+    videos it could not process. Then delete the files that are no longer needed. Raises RunStopped if a step fails."""
     if not run.uploads_paused:
         check_processing(PROCESSING_CHECK, run)
     if uploads := upload_result(run):
@@ -227,15 +238,19 @@ def fill_batch(size: int, run: Run) -> list[int]:
 
 def run_batch(batch: Sequence[int], run: Run) -> None:
     """Take the videos whose IDs are in `batch` through the stages. Each stage's result is added to the run's results
-    as it starts. The rendered shorts get their packages before the uploads, even while those are paused."""
+    as it starts. The rendered shorts get their packages before the uploads, even while those are paused. The ready ones
+    go up after each video, then after the last stage, for those of the videos that failed."""
     for stage in STAGES:
         result = run.result(stage)
-        if stage is UPLOAD:
-            package_shorts(run)
-        if stage is UPLOAD and run.uploads_paused:
+        if stage is not UPLOAD:
+            run_stage(stage, batch, result, run)
+            continue
+        package_shorts(run)
+        if run.uploads_paused:
             run.log.info("Skipping the uploads: they are paused for this run.")
             continue
-        run_stage(stage, batch, result, run)
+        run_stage(stage, batch, result, run, after_each=lambda: upload_shorts_after_video(run))
+        upload_shorts(run)
 
 
 def why_no_more_batches(run: Run) -> str | None:
@@ -251,7 +266,7 @@ def run_batches(videos: int, batch_size: int, run: Run) -> None:
     """Package the shorts earlier runs left, clean up what else they left and ask about the videos waiting for the
     user. Then take batches of up to `batch_size` videos through the stages, cleaning up after each, until `videos`
     videos are on YouTube. The videos in progress count toward them and go first, and a later batch makes up for each
-    one that failed or lost a match.
+    one that failed or lost a match. The shorts go up after the videos, and never count toward them.
 
     The run makes fewer videos, and tells the user why at the end, if the scraper runs out of replays, or once a
     batch sets a video aside for the user or pauses uploads. Raises RunStopped if the run can't go on, and after the
@@ -269,6 +284,7 @@ def run_batches(videos: int, batch_size: int, run: Run) -> None:
         videos_in_batch = fill_batch(size, run)
         if not videos_in_batch:
             run.log.info("Nothing waits for any stage.")
+            upload_shorts(run)
             short_because = run.no_more_replays
             break
         run_batch(videos_in_batch, run)

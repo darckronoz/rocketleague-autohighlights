@@ -307,7 +307,7 @@ def test_run_batches_ends_after_the_batch_in_which_youtube_took_no_more_uploads(
     assert jobs.calls[-3:] == ["uploader", "uploader", "cleaner"]
     assert jobs.scraped == [2]
     assert run.notices == [
-        f"Uploads paused: {QUOTA} The next run uploads the videos left.",
+        f"Uploads paused: {QUOTA} The next run uploads what is left.",
         "The run put 1 of 10 videos on YouTube: uploads are paused.",
     ]
 
@@ -815,10 +815,11 @@ def test_stop_without_log_says_why_in_the_result_too(tmp_path, capsys):
 
 def test_the_jobs_are_every_job_in_the_order_of_the_pipeline():
     assert JOBS == ("scraper", "downloader", "renderer", "editor", "metadata", "uploader", "cleaner", "shorts",
-                    "shorts_metadata")
+                    "shorts_metadata", "shorts_upload")
 
 
-@pytest.mark.parametrize("job", ["downloader", "editor", "metadata", "uploader", "cleaner", "shorts", "shorts_metadata"])
+@pytest.mark.parametrize("job", ["downloader", "editor", "metadata", "uploader", "cleaner", "shorts",
+                                 "shorts_metadata", "shorts_upload"])
 def test_run_one_job_starts_as_a_run_does_then_runs_only_that_job_once(log, caplog, job):
     jobs = FakeJobs(FakeMatches(video(READY)))
     run = fake_run(log, jobs)
@@ -901,6 +902,7 @@ def test_job_run_step_describes_a_stage_job_s_run_for_the_next_match_or_video():
 
 @pytest.mark.parametrize(("job", "service", "script"), [
     ("shorts", "editor", "edit_video.py"), ("shorts_metadata", "metadata", "create_metadata.py"),
+    ("shorts_upload", "uploader", "upload_video.py"),
 ])
 def test_the_shorts_jobs_run_their_job_for_the_shorts_only(job, service, script):
     step, check = job_run_step(job, None, False), job_run_step(job, None, True)
@@ -911,7 +913,7 @@ def test_the_shorts_jobs_run_their_job_for_the_shorts_only(job, service, script)
 
 
 def test_the_checks_of_a_run_leave_out_the_shorts_jobs():
-    assert not {"shorts", "shorts_metadata"} & {step.name for step in CHECKS}
+    assert not {"shorts", "shorts_metadata", "shorts_upload"} & {step.name for step in CHECKS}
 
 
 def test_parse_arguments_reads_a_job_and_the_scraper_s_count():

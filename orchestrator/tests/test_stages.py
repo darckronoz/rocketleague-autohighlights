@@ -463,8 +463,8 @@ def test_run_stage_pauses_uploads_and_ends_when_youtube_takes_no_more(log, caplo
     assert [row.thumbnail_set for row in matches.videos.values()] == [True, False]
     assert result.done == 1
     assert run.uploads_paused == QUOTA
-    assert run.notices == [f"Uploads paused: {QUOTA} The next run uploads the videos left."]
-    assert f"Uploads paused for this run: {QUOTA} The videos stay edited, and the next run uploads them." in (
+    assert run.notices == [f"Uploads paused: {QUOTA} The next run uploads what is left."]
+    assert f"Uploads paused for this run: {QUOTA} The next run uploads what is left." in (
         caplog.messages)
 
 

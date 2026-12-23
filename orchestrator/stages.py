@@ -157,11 +157,15 @@ class ShortsResult:
 
     # The last short picked before the run, once the run looked for shorts: those after it are the run's own.
     last_id: int | None = None
-    # The shorts whose packaging ended, ready or failed.
+    # The earlier shorts the run counts too: those YouTube was processing when it started, and those it packaged or
+    # uploaded, or that failed then.
     handled: list[int] = field(default_factory=list)
-    # The shorts that couldn't be packaged for a reason that isn't their fault, and why, by their ID. The run doesn't
+    # The shorts that couldn't be packaged or uploaded for a reason that isn't their fault, and why, by their ID. The run doesn't
     # try them again.
     set_aside: dict[int, str] = field(default_factory=dict)
+    # Whether a short's upload used up its retries, as when YouTube can't be reached. The others then wait for the next
+    # video's upload, which shows that YouTube answers again.
+    uploads_stopped: bool = False
 
 
 @dataclass
@@ -191,7 +195,7 @@ class Run:
     shorts: ShortsResult = field(default_factory=ShortsResult)
     # What the user needs to know once the run ends, for the pop-up at the end.
     notices: list[str] = field(default_factory=list)
-    # Why YouTube takes no more uploads for now, once it says so. Then the run uploads nothing more.
+    # Why no more uploads can go up for now, once YouTube or the uploader's own limit says so. Then the run uploads nothing more.
     uploads_paused: str | None = None
     # Why the scraper has no more videos, once it found fewer than asked for. Then the run asks it for no new ones.
     no_more_replays: str | None = None
@@ -209,11 +213,10 @@ class Run:
         return result
 
     def pause_uploads(self, result: StepResult) -> None:
-        """Stop uploading for the rest of the run, as YouTube refused more for now as `result` says."""
+        """Stop uploading for the rest of the run, as no more can go up for now, as `result` says."""
         self.uploads_paused = result.last_line or "YouTube refused more uploads for now."
-        self.log.warning("Uploads paused for this run: %s The videos stay edited, and the next run uploads them.",
-                         self.uploads_paused)
-        self.notices.append(f"Uploads paused: {self.uploads_paused} The next run uploads the videos left.")
+        self.log.warning("Uploads paused for this run: %s The next run uploads what is left.", self.uploads_paused)
+        self.notices.append(f"Uploads paused: {self.uploads_paused} The next run uploads what is left.")
 
 
 def with_db[R: Database, T](open_repository: Callable[[], R], query: Callable[[R], T]) -> T:
@@ -268,7 +271,8 @@ def run_or_stop(step: Step, run: Run) -> StepResult:
     return result
 
 
-def run_stage(stage: Stage, batch: Collection[int], result: StageResult, run: Run) -> None:
+def run_stage(stage: Stage, batch: Collection[int], result: StageResult, run: Run,
+              after_each: Callable[[], None] | None = None) -> None:
     """Run the stage's job, one match or video at a time, until none of the videos whose IDs are in `batch` waits for
     it. One it failed doesn't wait any more, and the stage goes on with the next one. After a failed render attempt,
     the match still waits: the renderer takes it again, and fails it on its last attempt. Once the stage failed more
@@ -279,6 +283,8 @@ def run_stage(stage: Stage, batch: Collection[int], result: StageResult, run: Ru
     aside until they can fix it, which ends the stage. One that exits with JobExit.YOUTUBE_LIMIT pauses uploads for
     the run, which ends the stage. Any other such run raises RunStopped: then the fault is the setup's, not the
     match's or the video's, and the next one would fail too.
+
+    `after_each`, if given, runs after each one that got through the stage, and ends the stage if it paused uploads.
 
     Updates `result` as it goes, so a run that stops still reports what the stage did.
     """
@@ -299,6 +305,10 @@ def run_stage(stage: Stage, batch: Collection[int], result: StageResult, run: Ru
                 run.log.warning("The %s stage ends here, and the run stops once the batch is done: %s",
                                 stage.step.name, halted)
                 break
+            if after_each and not after.failed:
+                after_each()
+                if run.uploads_paused:
+                    break
         elif outcome.exit_code == JobExit.TEMPORARY:
             retry += 1
             wait_to_retry(retry, stage.step, outcome, run)
@@ -407,24 +417,41 @@ def recount_unprocessed(uploads: StageResult, run: Run) -> None:
 
 
 def check_processing(uploader: Step, run: Run) -> None:
-    """If videos wait on YouTube's processing and none waits to be uploaded, run the uploader once more. It marks
-    uploaded the videos YouTube finished processing, so the cleaner deletes their files, and has nothing to upload.
+    """If videos or shorts wait on YouTube's processing and no video waits to be uploaded, run the uploader once more.
+    It marks uploaded those YouTube finished processing, so the cleaner deletes the videos' files, and has nothing to
+    upload.
 
     A temporary failure is tried again after a wait, and a YouTube limit pauses uploads for the run. Raises
-    RunStopped if it fails otherwise and none of those videos changed. It also fails when YouTube could not process a
-    video, which it marks failed: that is the video's fault, and the run goes on.
+    RunStopped if it fails otherwise and none of them changed, unless only shorts wait: those never stop the run, which
+    tells the user. It also fails when YouTube could not process one, which it marks failed: that is the video's fault,
+    and the run goes on.
     """
-    def processing(matches: MatchRepository) -> int:
-        return 0 if matches.next_upload() else len(matches.processing_uploads())
-
-    before = with_db(run.open_matches, processing)
-    if not before:
+    before = _processing(run)
+    videos, shorts = before
+    if not videos and not shorts:
         return
-    result = run_job(uploader, run)
-    if result.exit_code == JobExit.YOUTUBE_LIMIT:
-        run.pause_uploads(result)
-    elif result.exit_code != 0 and with_db(run.open_matches, processing) == before:
-        raise stopped(uploader, result)
+    try:
+        result = run_job(uploader, run)
+        if result.exit_code == JobExit.YOUTUBE_LIMIT:
+            run.pause_uploads(result)
+        elif result.exit_code != 0 and _processing(run) == before:
+            raise stopped(uploader, result)
+    except RunStopped as error:
+        if videos:
+            raise
+        list_problems("Warning", [f"Could not check which shorts YouTube finished processing: {error}"], run)
+
+
+def _processing(run: Run) -> tuple[int, int]:
+    """How many videos and, with shorts on, how many shorts wait on YouTube's processing. None if a video waits to be
+    uploaded: the uploader checks them all when it uploads it."""
+    videos = with_db(run.open_matches,
+                     lambda matches: None if matches.next_upload() else len(matches.processing_uploads()))
+    if videos is None:
+        return 0, 0
+    if not run.shorts_enabled:
+        return videos, 0
+    return videos, with_db(run.open_shorts, lambda shorts: len(shorts.processing_uploads()))
 
 
 def failures(run: Run) -> list[str]:

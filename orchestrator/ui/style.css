@@ -57,6 +57,11 @@ h2 {
   margin: 0 0 12px;
 }
 
+h3 {
+  font-size: 1rem;
+  margin: 16px 0 8px;
+}
+
 section {
   background: var(--surface);
   border: 1px solid var(--border);
@@ -122,6 +127,17 @@ dl {
   grid-template-columns: max-content 1fr;
   gap: 4px 16px;
   margin: 0 0 12px;
+}
+
+#shorts-packages {
+  grid-template-columns: 1fr;
+  gap: 0;
+}
+
+#shorts-packages dd {
+  margin-bottom: 8px;
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 0.9em;
 }
 
 dt {

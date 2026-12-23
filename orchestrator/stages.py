@@ -16,6 +16,8 @@ from typing import ClassVar, Protocol
 
 import psycopg
 
+from autohighlights_common.database import Database
+from autohighlights_common.highlights import HighlightRepository
 from autohighlights_common.jobs import JobExit, counted
 from autohighlights_common.matches import MatchProgress, MatchStatus
 from autohighlights_common.repository import MatchRepository
@@ -28,6 +30,7 @@ from status import Progress
 from steps import RunStep, RunStopped, Step, StepResult, run_step, start_step, stopped
 
 OpenMatches = Callable[[], MatchRepository]
+OpenShorts = Callable[[], HighlightRepository]
 # What the jobs have written about what they take.
 ItemProgress = MatchProgress | VideoProgress
 
@@ -149,6 +152,19 @@ class StageResult:
 
 
 @dataclass
+class ShortsResult:
+    """What the run did with the shorts, apart from the stages: they never count as videos."""
+
+    # The last short picked before the run, once the run looked for shorts: those after it are the run's own.
+    last_id: int | None = None
+    # The shorts whose packaging ended, ready or failed.
+    handled: list[int] = field(default_factory=list)
+    # The shorts that couldn't be packaged for a reason that isn't their fault, and why, by their ID. The run doesn't
+    # try them again.
+    set_aside: dict[int, str] = field(default_factory=dict)
+
+
+@dataclass
 class Run:
     """One run of the pipeline: what it runs the jobs, uses the DB, waits, reaches the user, passes the jobs their
     settings and tells the UI what it does with, which the tests replace with fakes, its settings, and what it found so
@@ -168,7 +184,11 @@ class Run:
     progress: Progress = field(default_factory=Progress)
     # Set once settings.toml is checked, before any step runs.
     settings: RunSettings = field(init=False)
+    open_shorts: OpenShorts = HighlightRepository.from_env
+    # Whether shorts.enabled is on, set with the settings.
+    shorts_enabled: bool = False
     results: list[StageResult] = field(default_factory=list)
+    shorts: ShortsResult = field(default_factory=ShortsResult)
     # What the user needs to know once the run ends, for the pop-up at the end.
     notices: list[str] = field(default_factory=list)
     # Why YouTube takes no more uploads for now, once it says so. Then the run uploads nothing more.
@@ -196,11 +216,11 @@ class Run:
         self.notices.append(f"Uploads paused: {self.uploads_paused} The next run uploads the videos left.")
 
 
-def with_db[T](open_matches: OpenMatches, query: Callable[[MatchRepository], T]) -> T:
+def with_db[R: Database, T](open_repository: Callable[[], R], query: Callable[[R], T]) -> T:
     """Run `query` on a connection of its own. No connection is held while a job runs, which can take many minutes."""
     try:
-        with open_matches() as matches:
-            return query(matches)
+        with open_repository() as repository:
+            return query(repository)
     except (psycopg.Error, LookupError) as error:
         raise RunStopped(f"DB error: {error}") from error
 

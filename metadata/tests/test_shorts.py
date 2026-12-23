@@ -5,6 +5,7 @@ import json
 import shutil
 import subprocess
 import sys
+from collections.abc import Collection
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -33,7 +34,7 @@ from autohighlights_common.testing import example_settings
 from llm import LlmError
 from package import FORMAT_VERSION
 from short_writer import ShortDraft
-from shorts import READY_DIR_NAME, package_next
+from shorts import READY_DIR_NAME, package_next, shorts_to_skip
 from writer import TITLES
 
 EXAMPLE = example_settings(MetadataJobSettings)
@@ -69,10 +70,11 @@ class FakeHighlights:
         self.package_path: str | None = None
 
     @contextmanager
-    def claim_next_short(self, state: ShortState, short_id: int | None = None):
+    def claim_next_short(self, state: ShortState, short_id: int | None = None, skip: Collection[int] = ()):
         before = self.short
+        taken = self.short.state == state and short_id in (None, self.short.id) and self.short.id not in skip
         try:
-            yield self.short if self.short.state == state and short_id in (None, self.short.id) else None
+            yield self.short if taken else None
         except BaseException:
             self.short = before
             raise
@@ -417,3 +419,31 @@ def test_the_shorts_only_check_needs_the_db_and_folders_shorts_but_no_badge(monk
     with pytest.raises(SystemExit) as exited:
         run_job(monkeypatch, "--check", "--shorts-only", SHORTS_DIR=str(tmp_path / "missing"))
     assert exited.value.code == JobExit.SETUP
+
+
+def test_a_short_to_skip_is_left_alone(db, shorts_dir, capsys):
+    package_next(db, shorts_dir, SETTINGS, FakeLlm(), skip={db.short.id})
+
+    assert db.short.state == ShortState.RENDERED
+    assert capsys.readouterr().out == "No rendered shorts waiting for their package.\n"
+
+
+@pytest.mark.parametrize(("value", "expected"), [("", set()), ("7", {7}), ("7,12", {7, 12})])
+def test_the_shorts_to_skip_come_from_the_environment(monkeypatch, value, expected):
+    monkeypatch.setenv("SKIP_SHORTS", value)
+    assert shorts_to_skip() == expected
+
+
+def test_there_is_no_short_to_skip_without_the_variable(monkeypatch):
+    monkeypatch.delenv("SKIP_SHORTS", raising=False)
+    assert shorts_to_skip() == set()
+
+
+def test_shorts_to_skip_that_are_no_ids_stop_the_job_with_setup(monkeypatch, capsys):
+    monkeypatch.setenv("SKIP_SHORTS", "7,x")
+
+    with pytest.raises(SystemExit) as exited:
+        shorts_to_skip()
+
+    assert exited.value.code == JobExit.SETUP
+    assert "SKIP_SHORTS must be the IDs of shorts separated by commas, not '7,x'." in capsys.readouterr().err

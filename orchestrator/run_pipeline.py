@@ -30,7 +30,7 @@ from autohighlights_common.matches import MatchStatus
 from autohighlights_common.videos import VideoQueue
 
 from popups import Answer, Buttons
-from readiness import CHECKS, check_docker, check_ready, start_llm
+from readiness import CHECK, CHECKS, check_docker, check_ready, start_llm
 from settings import (
     ENV_FILE,
     Settings,
@@ -41,6 +41,7 @@ from settings import (
     moved_keys,
     read_settings_file,
 )
+from shorts import SHORTS, SHORTS_METADATA, package_shorts, shorts_step, summarize_shorts
 from stages import (
     MatchesIn,
     Run,
@@ -87,11 +88,19 @@ PROCESSING_CHECK = job_step("uploader", "Checking which uploaded videos YouTube 
 CLEAN = job_step("cleaner", "Cleaning the files that are no longer needed")
 SCRAPER = "scraper"
 # The step of one run of each job for --job, as the pipeline runs it, and of its check. The scraper's takes --count.
+# The last two do only a job's part of the shorts: in a run, the edit stage makes the shorts.
 JOB_STEPS = {
     stage.step.name: replace(stage.step, description=f"{stage.step.description} the next {stage.queue.noun}")
     for stage in STAGES
-} | {CLEAN.name: CLEAN}
-JOB_CHECKS = {step.name: step for step in CHECKS}
+} | {
+    CLEAN.name: CLEAN,
+    SHORTS: shorts_step(SHORTS, "Making the shorts of the next video"),
+    SHORTS_METADATA: shorts_step(SHORTS_METADATA, "Packaging the next short"),
+}
+JOB_CHECKS = {step.name: step for step in CHECKS} | {
+    SHORTS: shorts_step(SHORTS, "Checking the editor for the shorts only", CHECK),
+    SHORTS_METADATA: shorts_step(SHORTS_METADATA, "Checking the metadata job for the shorts only", CHECK),
+}
 JOBS = tuple(JOB_CHECKS)
 
 
@@ -218,9 +227,11 @@ def fill_batch(size: int, run: Run) -> list[int]:
 
 def run_batch(batch: Sequence[int], run: Run) -> None:
     """Take the videos whose IDs are in `batch` through the stages. Each stage's result is added to the run's results
-    as it starts."""
+    as it starts. The rendered shorts get their packages before the uploads, even while those are paused."""
     for stage in STAGES:
         result = run.result(stage)
+        if stage is UPLOAD:
+            package_shorts(run)
         if stage is UPLOAD and run.uploads_paused:
             run.log.info("Skipping the uploads: they are paused for this run.")
             continue
@@ -237,14 +248,16 @@ def why_no_more_batches(run: Run) -> str | None:
 
 
 def run_batches(videos: int, batch_size: int, run: Run) -> None:
-    """Clean up what earlier runs left and ask about the videos waiting for the user. Then take batches of up to
-    `batch_size` videos through the stages, cleaning up after each, until `videos` videos are on YouTube. The videos
-    in progress count toward them and go first, and a later batch makes up for each one that failed or lost a match.
+    """Package the shorts earlier runs left, clean up what else they left and ask about the videos waiting for the
+    user. Then take batches of up to `batch_size` videos through the stages, cleaning up after each, until `videos`
+    videos are on YouTube. The videos in progress count toward them and go first, and a later batch makes up for each
+    one that failed or lost a match.
 
     The run makes fewer videos, and tells the user why at the end, if the scraper runs out of replays, or once a
     batch sets a video aside for the user or pauses uploads. Raises RunStopped if the run can't go on, and after the
     clean-up of a batch in which the renderer failed too many matches."""
     run.log.info("Putting %s on YouTube, in batches of up to %d.", counted(videos, "video"), batch_size)
+    package_shorts(run)
     clean_up(run)
     ask_about_waiting(run)
     batch, short_because = 0, None
@@ -283,6 +296,7 @@ def use_settings(run: Run, raw_settings: Mapping[str, Any], videos_argument: str
     YouTube. Raises SettingsError with every problem found."""
     settings, videos = run_settings(raw_settings, videos_argument, run.dotenv_keys)
     run.settings = settings.run
+    run.shorts_enabled = settings.shorts.enabled
     run.environ.update(job_environment(settings))
     return videos
 
@@ -360,7 +374,7 @@ def run_one_job(run: Run, raw_settings: Mapping[str, Any], step: Step, check_onl
     whether it exited with 0."""
 
     def work(_: int) -> None:
-        if step.name == METADATA:
+        if step.name in (METADATA, SHORTS_METADATA):
             start_llm(run, required=check_only)
         result = start_step(step, run.log, run.execute)
         if result.exit_code != 0:
@@ -492,6 +506,7 @@ def main() -> None:
                 log.error("%s interrupted.", name)
                 sys.exit(INTERRUPTED_EXIT_CODE)
             log_summary(run)
+            summarize_shorts(run)
             if succeeded:
                 log.info("%s finished in %s.", name, timedelta(seconds=round(time.monotonic() - started)))
             if not arguments.job:

@@ -7,12 +7,14 @@ from datetime import timedelta
 from types import SimpleNamespace
 from uuid import UUID
 
+from autohighlights_common.highlights import ReadyShort, ShortCounts, ShortProgress, ShortStage, ShortState
 from autohighlights_common.matches import Eligibility, MatchProgress, MatchStatus, Player
 from autohighlights_common.videos import VideoProgress, VideoQueue, VideoStatus, WaitingVideo
 
 from popups import Answer, Buttons
 from readiness import CHECK
 from run_pipeline import STAGES
+from shorts import SHORTS_METADATA
 from settings import EXAMPLE_FILE, RunSettings, check_settings, read_settings_file
 from stages import Run
 from steps import Step, StepResult
@@ -205,8 +207,64 @@ class FakeMatches:
         return [row.id for row in self.videos.values() if waits(row) and (videos is None or row.id in videos)]
 
 
+class FakeShorts:
+    """The shorts, in the states given, with the queries the orchestrator uses. IDs count from 1, and each short's key
+    is called after its ID, as in "s1". Calling it opens it, as FakeMatches."""
+
+    def __init__(self, *states: ShortState, counts: ShortCounts = ShortCounts(), ready: tuple[ReadyShort, ...] = ()):
+        self.shorts: dict[int, ShortProgress] = {}
+        self.counts = counts
+        self.ready = ready
+        for state in states:
+            self.add(state)
+
+    def __call__(self) -> "FakeShorts":
+        return self
+
+    def __enter__(self) -> "FakeShorts":
+        return self
+
+    def __exit__(self, *exc_info) -> None:
+        pass
+
+    def add(self, state: ShortState, **fields) -> None:
+        short_id = len(self.shorts) + 1
+        self.shorts[short_id] = ShortProgress(short_id, f"s{short_id}", state, **fields)
+
+    def change(self, short_id: int, **fields) -> None:
+        self.shorts[short_id] = replace(self.shorts[short_id], **fields)
+
+    def next_short(self, state: ShortState, skip: Collection[int] = ()) -> ShortProgress | None:
+        return next(iter(self._waiting(state, skip)), None)
+
+    def count_shorts(self, state: ShortState, skip: Collection[int] = ()) -> int:
+        return len(self._waiting(state, skip))
+
+    def short_progress(self, short_id: int) -> ShortProgress:
+        return self.shorts[short_id]
+
+    def last_short_id(self) -> int:
+        return max(self.shorts, default=0)
+
+    def shorts_after(self, short_id: int, also: Collection[int] = ()) -> list[ShortProgress]:
+        return [short for short in self.shorts.values() if short.id > short_id or short.id in also]
+
+    def short_counts(self) -> ShortCounts:
+        return self.counts
+
+    def ready_shorts(self, limit: int) -> list[ReadyShort]:
+        return list(self.ready[:limit])
+
+    def states(self) -> list[ShortState]:
+        return [short.state for short in self.shorts.values()]
+
+    def _waiting(self, state: ShortState, skip: Collection[int]) -> list[ShortProgress]:
+        return [short for short in self.shorts.values() if short.state == state and short.id not in skip]
+
+
 STAGE_OF = {stage.step.name: stage for stage in STAGES}
 SCRAPE_COUNT = "SCRAPE_COUNT="
+SKIP_SHORTS = "SKIP_SHORTS="
 NO_MORE_REPLAYS = "no other player has enough unused replays."
 # What each stage's job writes about the match or video it takes when it succeeds.
 SUCCESS = {
@@ -259,14 +317,23 @@ class FakeJobs:
     """A fake `run_step`. Each run of a job takes the next of its `queued` runs. Otherwise a stage's job succeeds, the
     scraper finds as many of the `new_videos` left on ballchasing as it is asked for, after giving each incomplete
     video one of the `spare_matches`, or letting it go once they run out, and any other job changes nothing. A job's
-    check, its run with --check, takes the next of its `checks`, and is ready once they run out."""
+    check, its run with --check, takes the next of its `checks`, and is ready once they run out.
+
+    The editor first makes `shorts_per_video` shorts in `shorts`, whatever becomes of its video. The metadata job for
+    the shorts only packages the oldest rendered one, but for those it is told to skip. Its `packaging` holds how each
+    short that isn't packaged ends, by ID: failed with that error, or left as it was, with that result."""
 
     def __init__(self, matches: FakeMatches, new_videos: int = 0, spare_matches: int = 0,
-                 checks: dict[str, list[Job]] | None = None, **queued: list[Job]):
+                 checks: dict[str, list[Job]] | None = None, shorts: FakeShorts | None = None,
+                 shorts_per_video: int = 0, packaging: dict[int, str | StepResult] | None = None,
+                 **queued: list[Job]):
         self.matches = matches
         self.new_videos = new_videos
         self.spare_matches = spare_matches
         self.checks = checks or {}
+        self.shorts = shorts or FakeShorts()
+        self.shorts_per_video = shorts_per_video
+        self.packaging = packaging or {}
         self.queued = queued
         # The name of each step run, followed by --check for a check.
         self.calls: list[str] = []
@@ -283,6 +350,11 @@ class FakeJobs:
         if step.name == "scraper":
             self.scraped.append(int(next(arg.removeprefix(SCRAPE_COUNT) for arg in step.command
                                          if arg.startswith(SCRAPE_COUNT))))
+        if step.name == SHORTS_METADATA:
+            return self._package(step)
+        if step.name == "editor":
+            for _ in range(self.shorts_per_video):
+                self.shorts.add(ShortState.RENDERED)
         queued = self.queued.get(step.name)
         if queued:
             job = queued.pop(0)
@@ -293,6 +365,20 @@ class FakeJobs:
         else:
             job = exits(0)
         return job(self.matches)
+
+    def _package(self, step: Step) -> StepResult:
+        skip = next((arg.removeprefix(SKIP_SHORTS) for arg in step.command if arg.startswith(SKIP_SHORTS)), "")
+        short = self.shorts.next_short(ShortState.RENDERED, [int(each) for each in skip.split(",") if each])
+        if short is None:
+            return StepResult(0, "No rendered shorts waiting for their package.")
+        ends = self.packaging.get(short.id)
+        if isinstance(ends, StepResult):
+            return ends
+        if ends:
+            self.shorts.change(short.id, state=ShortState.FAILED, failed_stage=ShortStage.METADATA, error=ends)
+        else:
+            self.shorts.change(short.id, state=ShortState.READY)
+        return StepResult(0)
 
     def _finds(self, count: int) -> Job:
         """A run of the scraper that gets up to `count` videos ready to download."""
@@ -341,13 +427,15 @@ class FakeUser:
 
 
 def fake_run(log: logging.Logger, jobs: FakeJobs, waits: list[float] | None = None, user: FakeUser | None = None,
-             told: list[str] | None = None, settings: RunSettings = SETTINGS.run) -> Run:
+             told: list[str] | None = None, settings: RunSettings = SETTINGS.run,
+             shorts_enabled: bool = False) -> Run:
     """A run of the fake jobs on their fake DB, with the run's `settings`. It adds each wait to `waits` instead
     of sleeping, asks `user`, who answers nothing by default, adds what it tells the user to `told`, and passes the
-    jobs their settings in an environment of its own."""
+    jobs their settings in an environment of its own. Shorts are off by default, as in the example."""
     run = Run(
         log,
         open_matches=jobs.matches,
+        open_shorts=jobs.shorts,
         execute=jobs,
         sleep=(waits if waits is not None else []).append,
         ask=user or FakeUser(),
@@ -355,4 +443,5 @@ def fake_run(log: logging.Logger, jobs: FakeJobs, waits: list[float] | None = No
         environ={},
     )
     run.settings = settings
+    run.shorts_enabled = shorts_enabled
     return run

@@ -49,6 +49,20 @@
       </table>
     </section>
 
+    <section id="shorts" aria-labelledby="shorts-title" hidden>
+      <h2 id="shorts-title">Shorts</h2>
+      <table>
+        <thead>
+          <tr><th scope="col">Where</th><th scope="col">How many</th></tr>
+        </thead>
+        <tbody id="shorts-counts"></tbody>
+      </table>
+      <div id="shorts-ready" hidden>
+        <h3>Last ones ready to post</h3>
+        <dl id="shorts-packages"></dl>
+      </div>
+    </section>
+
     <section id="settings" aria-labelledby="settings-title">
       <h2 id="settings-title">Settings</h2>
       <p id="settings-new" class="note" hidden>settings.toml doesn't exist yet. Save creates it from settings.example.toml,

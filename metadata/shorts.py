@@ -9,15 +9,17 @@ checks it against the saved text and marks it ready. The video is never copied o
 
 A short that can't get its package through its own fault fails at the metadata stage, and the job goes on. A missing
 video, a machine fault and a DB error leave it rendered: the job exits with the code that says what kind of error it
-was.
+was. The orchestrator then passes that short's ID in SKIP_SHORTS, so the next run takes the one after it.
 """
 
 import functools
+import os
 import time
+from collections.abc import Collection
 from pathlib import Path
 
 from autohighlights_common.highlights import HighlightRepository, Short, ShortMedia, ShortState
-from autohighlights_common.jobs import JobExit, check_writable, exit_job, exit_on_error, require_env
+from autohighlights_common.jobs import ORCHESTRATOR_HINT, JobExit, check_writable, exit_job, exit_on_error, require_env
 from autohighlights_common.matches import pov_player, pov_shown_name, shown_name
 from autohighlights_common.media import MediaError, exit_unless_match_fault, probe_details
 from autohighlights_common.settings import MetadataJobSettings
@@ -30,6 +32,8 @@ from short_writer import AskShortLlm, ShortDraft, ShortFacts, write_short_text
 
 # In SHORTS_DIR: the packages ready to upload, each in a folder named by its short's key.
 READY_DIR_NAME = "ready"
+# The IDs of the shorts to leave alone, separated by commas. Optional.
+SKIP_ENV = "SKIP_SHORTS"
 
 
 def run_shorts_only(settings: MetadataJobSettings, check: bool) -> None:
@@ -38,6 +42,7 @@ def run_shorts_only(settings: MetadataJobSettings, check: bool) -> None:
         exit_job(JobExit.SETUP, "--shorts-only makes only the shorts' packages, and shorts are off. Set "
                                 "shorts.enabled = true in settings.toml.")
     shorts_dir = Path(require_env("SHORTS_DIR"))
+    skip = shorts_to_skip()
     ask_llm = functools.partial(ask, require_env("LLM_URL"), settings.metadata.llm.model, answer=ShortDraft)
     with exit_on_error():
         if check:
@@ -46,13 +51,24 @@ def run_shorts_only(settings: MetadataJobSettings, check: bool) -> None:
             print("Ready:     the DB accepts the settings, and folders.shorts can be written to.")
             return
         with HighlightRepository.from_env() as highlights:
-            package_next(highlights, shorts_dir, settings, ask_llm)
+            package_next(highlights, shorts_dir, settings, ask_llm, skip)
+
+
+def shorts_to_skip() -> frozenset[int]:
+    """The IDs in SKIP_SHORTS. Exits with JobExit.SETUP if it isn't a list of them."""
+    value = os.getenv(SKIP_ENV, "").strip()
+    try:
+        return frozenset(int(short_id) for short_id in value.split(",")) if value else frozenset()
+    except ValueError:
+        exit_job(JobExit.SETUP, f"{SKIP_ENV} must be the IDs of shorts separated by commas, not {value!r}. "
+                                f"{ORCHESTRATOR_HINT}")
 
 
 def package_next(highlights: HighlightRepository, shorts_dir: Path, settings: MetadataJobSettings,
-                 ask_llm: AskShortLlm) -> None:
-    """Give the oldest rendered short its text, unless an earlier run saved it, then its package."""
-    with highlights.claim_next_short(ShortState.RENDERED) as short:
+                 ask_llm: AskShortLlm, skip: Collection[int] = ()) -> None:
+    """Give the oldest rendered short its text, unless an earlier run saved it, then its package. The shorts whose IDs
+    are in `skip` are left alone."""
+    with highlights.claim_next_short(ShortState.RENDERED, skip=skip) as short:
         if short is None:
             print("No rendered shorts waiting for their package.")
             return

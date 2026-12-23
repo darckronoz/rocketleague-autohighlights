@@ -9,10 +9,21 @@ import psycopg
 import pytest
 from fastapi.testclient import TestClient
 
+from autohighlights_common.highlights import ReadyShort, ShortCounts, ShortStage, SkipReason
 from autohighlights_common.settings import ScraperSettings
 from autohighlights_common.videos import VideoStatus
 
-from fakes import DOWNLOADED, EXAMPLE_SETTINGS, READY, RENDERED, FakeMatches, edited, uploaded_to_youtube, video
+from fakes import (
+    DOWNLOADED,
+    EXAMPLE_SETTINGS,
+    READY,
+    RENDERED,
+    FakeMatches,
+    FakeShorts,
+    edited,
+    uploaded_to_youtube,
+    video,
+)
 from popups import NO_WINDOW
 from settings import EXAMPLE_FILE, Settings, read_settings_file, settings_version
 from status import RunResult, RunStatus, status_file
@@ -77,9 +88,9 @@ def files(tmp_path):
     return tmp_path
 
 
-def client(files, matches=None, launcher=None) -> TestClient:
-    app = create_app(matches if matches is not None else FakeMatches(), launcher or FakeLauncher(),
-                     settings_file=files / "settings.toml", example_file=EXAMPLE_FILE, env_file=files / ".env",
+def client(files, matches=None, launcher=None, shorts=None) -> TestClient:
+    app = create_app(matches if matches is not None else FakeMatches(), shorts or FakeShorts(),
+                     launcher or FakeLauncher(), settings_file=files / "settings.toml", example_file=EXAMPLE_FILE, env_file=files / ".env",
                      page_dir=files / "page", clock=lambda: NOW)
     return TestClient(app, base_url="http://127.0.0.1")
 
@@ -114,10 +125,46 @@ def test_status_counts_what_waits_for_each_stage_and_what_waits_for_none(files):
             "processing": 1, "uploaded": 1, "cleaned": 2, "waiting_for_user": 1, "incomplete": 1,
             "failed_videos": 1, "failed_matches": 1, "unused_replays": 7,
         },
+        "shorts": {"pending": 0, "blocked": 0, "rendered": 0, "ready": 0, "skipped": {}, "failed": {},
+                   "packages": []},
         "db_error": None,
         "check": UNCHECKED,
     }
     assert matches.eligibility == ScraperSettings.model_validate(EXAMPLE_SETTINGS["scraper"]).eligibility
+
+
+def test_status_counts_the_shorts_and_lists_the_packages_whose_folder_is_still_there(files):
+    settings = files / "settings.toml"
+    settings.write_text(settings.read_text(encoding="utf-8").replace('shorts = "data/shorts"',
+                                                                     f"shorts = '{files / 'shorts'}'"), encoding="utf-8")
+    (files / "shorts" / "ready" / "s2").mkdir(parents=True)
+    shorts = FakeShorts(
+        counts=ShortCounts(1, 2, 3, 4, {SkipReason.UNDER_MIN_LENGTH: 5}, {ShortStage.RENDER: 6}),
+        ready=(ReadyShort("s3", "Posted and deleted", "ready/s3"), ReadyShort("s2", "Zen no perdona", "ready/s2")),
+    )
+
+    assert client(files, shorts=shorts).get("/api/status").json()["shorts"] == {
+        "pending": 1, "blocked": 2, "rendered": 3, "ready": 4, "skipped": {"under_min_length": 5},
+        "failed": {"render": 6},
+        "packages": [{"title": "Zen no perdona", "folder": str(files / "shorts" / "ready" / "s2")}],
+    }
+
+
+def test_status_still_counts_the_shorts_while_the_folders_settings_have_a_problem(files):
+    settings = files / "settings.toml"
+    settings.write_text(settings.read_text(encoding="utf-8").replace('shorts = "data/shorts"', 'shorts = "data/edits"'),
+                        encoding="utf-8")
+
+    answer = client(files, shorts=FakeShorts(counts=ShortCounts(ready=1))).get("/api/status").json()
+
+    assert (answer["shorts"]["ready"], answer["shorts"]["packages"]) == (1, None)
+
+
+def test_status_without_the_shorts_says_the_db_could_not_be_read(files):
+    answer = client(files, shorts=db_down).get("/api/status").json()
+
+    assert (answer["shorts"], answer["counts"]) == (None, None)
+    assert "Could not read the DB" in answer["db_error"]
 
 
 @pytest.mark.parametrize("change", [

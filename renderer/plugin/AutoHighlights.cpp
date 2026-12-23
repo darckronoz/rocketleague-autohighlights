@@ -48,7 +48,7 @@
 #include <system_error>
 #include <vector>
 
-#define AUTOHIGHLIGHTS_VERSION "1.4.0"
+#define AUTOHIGHLIGHTS_VERSION "1.4.1"
 
 namespace {
 
@@ -304,6 +304,8 @@ ReplayViewerDataWrapper AutoHighlights::Viewer()
     return hud.GetViewerData();
 }
 
+// Private matches can have spectators, such as a referee, that the game does not flag as such: they have no team
+// and never get a car.
 std::vector<PriWrapper> AutoHighlights::PlayerPris()
 {
     std::vector<PriWrapper> pris;
@@ -313,7 +315,7 @@ std::vector<PriWrapper> AutoHighlights::PlayerPris()
     auto all = server.GetPRIs();
     for (int i = 0; i < all.Count(); ++i) {
         auto pri = all.Get(i);
-        if (pri && !pri.GetbIsSpectator()) pris.push_back(pri);
+        if (pri && !pri.GetbIsSpectator() && pri.GetTeamNum() <= 1) pris.push_back(pri);
     }
     return pris;
 }

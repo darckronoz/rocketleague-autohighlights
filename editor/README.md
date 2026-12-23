@@ -79,7 +79,7 @@ A failed short isn't tried again: once the cleaner deletes the renders, it can't
 
 ### Shorts only
 
-`--shorts-only` makes only the shorts of the oldest video that waits for its full edit and has a match whose short isn't picked yet or waits to be rendered: all of that video's shorts that still need it, in one run. It leaves the full edit to a normal run. With shorts off, it exits with code 78. The orchestrator doesn't pass it yet: its shorts-only run comes with [#26](https://github.com/darckronoz/rocketleague-autohighlights/issues/26).
+`--shorts-only` makes only the shorts of the oldest video that waits for its full edit and has a match whose short isn't picked yet or waits to be rendered: all of that video's shorts that still need it, in one run. It leaves the full edit to a normal run. With shorts off, it exits with code 78. The orchestrator passes it only with [`--job shorts`](../orchestrator/README.md#one-job): in a run, the normal edit makes the shorts.
 
 ## Failures
 

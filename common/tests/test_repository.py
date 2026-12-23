@@ -21,14 +21,17 @@ from autohighlights_common.highlights import (
     GoalCapture,
     HighlightRepository,
     MatchGoals,
+    ReadyShort,
     ReplayEvent,
     ReplayPlayer,
     ScorerMatch,
     Short,
+    ShortCounts,
     ShortLayout,
     ShortMedia,
     ShortPick,
     ShortPlay,
+    ShortProgress,
     ShortSources,
     ShortStage,
     ShortState,
@@ -1069,3 +1072,93 @@ def test_the_player_accounts_migration_keeps_the_matches_either_way():
         assert "player_accounts" not in table_columns(dsn, "matches")
         with psycopg.connect(dsn) as connection:
             assert connection.execute("SELECT count(*) FROM matches").fetchone() == (1,)
+
+
+def ready_short(matches: MatchRepository, highlights: HighlightRepository, title: str) -> Short:
+    short = rendered_short(matches, highlights)
+    highlights.save_short_metadata(short.id, {"youtube": {"title": title}}, 2)
+    highlights.mark_short_ready(short.id, f"ready/{short.key}", f"ready/{short.key}/short.mp4")
+    return short
+
+
+def test_the_next_short_is_the_one_a_job_would_claim_without_those_to_skip(matches, highlights):
+    first, second = [rendered_short(matches, highlights) for _ in range(2)]
+
+    for skip, expected in [((), first), ((first.id,), second)]:
+        assert highlights.next_short(ShortState.RENDERED, skip) == ShortProgress(expected.id, expected.key,
+                                                                                 ShortState.RENDERED)
+        with highlights.claim_next_short(ShortState.RENDERED, skip=skip) as claimed:
+            assert claimed.id == expected.id
+    assert highlights.next_short(ShortState.RENDERED, (first.id, second.id)) is None
+    assert [highlights.count_shorts(ShortState.RENDERED, skip) for skip in ((), (first.id,))] == [2, 1]
+    with highlights.claim_next_short(ShortState.RENDERED, first.id, skip=(first.id,)) as nothing:
+        assert nothing is None
+
+
+def test_the_progress_of_a_short_says_why_it_failed(matches, highlights):
+    short = rendered_short(matches, highlights)
+    highlights.mark_metadata_failed(short.id, "Its name is unknown.")
+
+    assert highlights.short_progress(short.id) == ShortProgress(
+        short.id, short.key, ShortState.FAILED, None, ShortStage.METADATA, "Its name is unknown.")
+    with pytest.raises(LookupError, match="Short 404 does not exist"):
+        highlights.short_progress(404)
+
+
+def test_the_shorts_picked_after_one_can_come_with_earlier_ones(matches, highlights):
+    assert highlights.last_short_id() == 0
+    first, second = [rendered_short(matches, highlights) for _ in range(2)]
+    last = highlights.last_short_id()
+    third = rendered_short(matches, highlights)
+
+    assert last == second.id
+    assert [short.id for short in highlights.shorts_after(last)] == [third.id]
+    assert [short.id for short in highlights.shorts_after(last, [first.id])] == [first.id, third.id]
+
+
+def test_the_shorts_are_counted_by_state_with_their_reasons(matches, highlights):
+    assert highlights.short_counts() == ShortCounts()
+
+    rendered_short(matches, highlights)
+    ready_short(matches, highlights, "Title")
+    highlights.mark_metadata_failed(rendered_short(matches, highlights).id, "No.")
+    _, ids = video(matches, count=3)
+    for match_id, reason in zip(ids, (SkipReason.NO_ELIGIBLE_GOALS, SkipReason.NO_ELIGIBLE_GOALS,
+                                      SkipReason.UNDER_MIN_LENGTH)):
+        highlights.save_pick(match_id, ShortPick(skip_reason=reason), SHORTS)
+
+    assert highlights.short_counts() == ShortCounts(
+        rendered=1, ready=1, skipped={SkipReason.NO_ELIGIBLE_GOALS: 2, SkipReason.UNDER_MIN_LENGTH: 1},
+        failed={ShortStage.METADATA: 1})
+
+
+@pytest.mark.parametrize(("status", "blocked"), [
+    (VideoStatus.ASSEMBLING, 0), (VideoStatus.INCOMPLETE, 0), (VideoStatus.WAITING_FOR_USER, 0),
+    (VideoStatus.EDITED, 1), (VideoStatus.UPLOADED, 1), (VideoStatus.CLEANED, 1), (VideoStatus.FAILED, 1),
+])
+def test_a_short_is_blocked_once_its_video_no_longer_goes_through_the_editor(matches, highlights, status, blocked):
+    video_id, ids = video(matches)
+    highlights.save_pick(ids[0], short_pick(matches, highlights, ids[0]), SHORTS)
+
+    matches.update_video_status(video_id, status)
+
+    assert highlights.short_counts() == ShortCounts(pending=1 - blocked, blocked=blocked)
+
+
+def test_a_short_whose_match_left_its_video_before_it_was_made_is_blocked(matches, highlights):
+    video_id, ids = video(matches)
+    highlights.save_pick(ids[0], short_pick(matches, highlights, ids[0]), SHORTS)
+
+    matches.mark_match_failed(match_of(matches, video_id, ids[0]), "gone")
+
+    assert highlights.short_counts() == ShortCounts(blocked=1)
+
+
+def test_the_ready_shorts_are_listed_newest_first(matches, highlights):
+    shorts = [ready_short(matches, highlights, f"Title {number}") for number in range(3)]
+    rendered_short(matches, highlights)
+
+    assert highlights.ready_shorts(2) == [
+        ReadyShort(shorts[2].key, "Title 2", f"ready/{shorts[2].key}"),
+        ReadyShort(shorts[1].key, "Title 1", f"ready/{shorts[1].key}"),
+    ]

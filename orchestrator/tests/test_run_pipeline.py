@@ -28,7 +28,7 @@ from fakes import (
     video,
 )
 from popups import Answer, Buttons
-from readiness import CHECK
+from readiness import CHECK, CHECKS
 from run_pipeline import (
     JOBS,
     STAGES,
@@ -814,17 +814,18 @@ def test_stop_without_log_says_why_in_the_result_too(tmp_path, capsys):
 
 
 def test_the_jobs_are_every_job_in_the_order_of_the_pipeline():
-    assert JOBS == ("scraper", "downloader", "renderer", "editor", "metadata", "uploader", "cleaner")
+    assert JOBS == ("scraper", "downloader", "renderer", "editor", "metadata", "uploader", "cleaner", "shorts",
+                    "shorts_metadata")
 
 
-@pytest.mark.parametrize("job", ["downloader", "editor", "metadata", "uploader", "cleaner"])
+@pytest.mark.parametrize("job", ["downloader", "editor", "metadata", "uploader", "cleaner", "shorts", "shorts_metadata"])
 def test_run_one_job_starts_as_a_run_does_then_runs_only_that_job_once(log, caplog, job):
     jobs = FakeJobs(FakeMatches(video(READY)))
     run = fake_run(log, jobs)
 
     assert run_one_job(run, EXAMPLE_SETTINGS, job_run_step(job, None, False)) is True
 
-    assert jobs.calls == [*START_CALLS, *(LLM_CALLS if job == "metadata" else []), job]
+    assert jobs.calls == [*START_CALLS, *(LLM_CALLS if job in ("metadata", "shorts_metadata") else []), job]
     assert run.environ["EDITOR_SETTINGS"]
     assert run.notices == []
     assert not any("Not ready" in message or "Everything is ready" in message for message in caplog.messages)
@@ -896,6 +897,21 @@ def test_job_run_step_describes_a_stage_job_s_run_for_the_next_match_or_video():
     assert job_run_step("downloader", None, False).description == "Downloading the next match"
     assert job_run_step("metadata", None, False).description == "Making the thumbnail and title for the next video"
     assert job_run_step("renderer", None, True).command[-1] == CHECK
+
+
+@pytest.mark.parametrize(("job", "service", "script"), [
+    ("shorts", "editor", "edit_video.py"), ("shorts_metadata", "metadata", "create_metadata.py"),
+])
+def test_the_shorts_jobs_run_their_job_for_the_shorts_only(job, service, script):
+    step, check = job_run_step(job, None, False), job_run_step(job, None, True)
+
+    assert (step.name, step.folder) == (job, REPO_DIR / service)
+    assert step.command[-4:] == (service, "python", script, "--shorts-only")
+    assert check.command[-5:] == (service, "python", script, "--shorts-only", CHECK)
+
+
+def test_the_checks_of_a_run_leave_out_the_shorts_jobs():
+    assert not {"shorts", "shorts_metadata"} & {step.name for step in CHECKS}
 
 
 def test_parse_arguments_reads_a_job_and_the_scraper_s_count():

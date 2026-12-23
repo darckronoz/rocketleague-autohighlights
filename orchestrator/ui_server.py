@@ -13,7 +13,7 @@ import sys
 import tempfile
 import threading
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import datetime
 from http import HTTPStatus
 from pathlib import Path
@@ -28,6 +28,7 @@ from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ValidationError
 
+from autohighlights_common.highlights import HighlightRepository, ShortStage, SkipReason
 from autohighlights_common.jobs import use_published_db
 from autohighlights_common.matches import Eligibility
 from autohighlights_common.repository import MatchRepository
@@ -40,6 +41,7 @@ from settings import (
     ENV_FILE,
     EXAMPLE_FILE,
     SETTINGS_FILE,
+    FolderSettings,
     Settings,
     SettingsChanged,
     SettingsError,
@@ -48,13 +50,15 @@ from settings import (
     read_settings_file,
     save_settings,
 )
-from stages import OpenMatches
+from stages import OpenMatches, OpenShorts
 from status import RunResult, RunStatus, now, read_result, read_status, status_file
 
 ORCHESTRATOR_DIR = Path(__file__).resolve().parent
 PAGE_DIR = ORCHESTRATOR_DIR / "ui"
 HOST = "127.0.0.1"
 DEFAULT_PORT = 8765
+# The most ready shorts the page lists.
+READY_LISTED = 20
 # Starts the run in a process group of its own, so Ctrl+C in this server's console doesn't reach it. The flag only
 # exists on Windows: elsewhere, where the tests also run, no flag is needed.
 NEW_PROCESS_GROUP = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
@@ -213,6 +217,27 @@ class Counts(BaseModel):
     unused_replays: int | None
 
 
+class ReadyPackage(BaseModel):
+    """A ready short, and the folder on this PC with its video and its text for each platform."""
+
+    title: str
+    folder: str
+
+
+class Shorts(BaseModel):
+    """How many shorts are in each state, apart from the videos (see ShortCounts), and the last ones ready, newest
+    first, without those whose folder is gone, such as once you posted them and deleted it. `packages` is None while
+    the settings' folders have a problem."""
+
+    pending: int
+    blocked: int
+    rendered: int
+    ready: int
+    skipped: dict[SkipReason, int]
+    failed: dict[ShortStage, int]
+    packages: list[ReadyPackage] | None
+
+
 class StatusAnswer(BaseModel):
     """`running` while a run, check or job holds the run lock, then `run` says what it does, if it said. `starting`
     while the run or check this server started has yet to take it, checking the settings, Docker and the DB. `check`
@@ -221,6 +246,7 @@ class StatusAnswer(BaseModel):
     state: RunState
     run: RunStatus | None = None
     counts: Counts | None = None
+    shorts: Shorts | None = None
     db_error: str | None = None
     check: CheckIndicator
 
@@ -265,14 +291,24 @@ def read_counts(matches: MatchRepository, eligibility: Eligibility | None) -> Co
     )
 
 
+def read_shorts(shorts: HighlightRepository, folder: Path | None) -> Shorts:
+    """The counts of the shorts, and the packages of the last ones ready in `folder`, folders.shorts, unless it's
+    unknown."""
+    packages = None
+    if folder is not None:
+        ready = [(short.title, folder / short.package_path) for short in shorts.ready_shorts(READY_LISTED)]
+        packages = [ReadyPackage(title=title, folder=str(path)) for title, path in ready if path.is_dir()]
+    return Shorts(**asdict(shorts.short_counts()), packages=packages)
+
+
 def problems(error: SettingsError) -> dict[str, list[str]]:
     return {"problems": list(error.problems)}
 
 
-def create_app(open_matches: OpenMatches, launcher: RunLauncher, settings_file: Path = SETTINGS_FILE,
-               example_file: Path = EXAMPLE_FILE, env_file: Path = ENV_FILE, page_dir: Path = PAGE_DIR,
-               clock: Callable[[], datetime] = now) -> FastAPI:
-    """The page's server, which reads the DB with `open_matches` and starts runs and checks with `launcher`."""
+def create_app(open_matches: OpenMatches, open_shorts: OpenShorts, launcher: RunLauncher,
+               settings_file: Path = SETTINGS_FILE, example_file: Path = EXAMPLE_FILE, env_file: Path = ENV_FILE,
+               page_dir: Path = PAGE_DIR, clock: Callable[[], datetime] = now) -> FastAPI:
+    """The page's server, which reads the DB with `open_matches` and `open_shorts`, and starts runs and checks with `launcher`."""
     app = FastAPI(title="AutoHighlights orchestrator", docs_url=None, redoc_url=None, openapi_url=None)
     # Only this PC's own names: a page elsewhere can't reach the server through a name of its own that points here.
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=[HOST, "localhost"])
@@ -295,6 +331,13 @@ def create_app(open_matches: OpenMatches, launcher: RunLauncher, settings_file: 
         except (SettingsError, ValidationError):
             return None
 
+    def shorts_folder() -> Path | None:
+        """folders.shorts, or None while [folders] has a problem."""
+        try:
+            return FolderSettings.model_validate(read_settings_file(settings_file).get("folders")).path("shorts")
+        except (SettingsError, ValidationError):
+            return None
+
     def current_status() -> StatusAnswer:
         nonlocal indicator
         with guard:
@@ -305,9 +348,11 @@ def create_app(open_matches: OpenMatches, launcher: RunLauncher, settings_file: 
         try:
             with open_matches() as matches:
                 lock_held: bool | None = matches.lock_held(RUN_LOCK)
-                counts, db_error = read_counts(matches, scraper_eligibility()), None
+                counts = read_counts(matches, scraper_eligibility())
+            with open_shorts() as opened:
+                shorts, db_error = read_shorts(opened, shorts_folder()), None
         except psycopg.Error as error:
-            lock_held, counts, db_error = None, None, f"Could not read the DB: {str(error).strip()}"
+            lock_held, counts, shorts, db_error = None, None, None, f"Could not read the DB: {str(error).strip()}"
         path = run_status_file()
         run = read_status(path) if path else None
         if lock_held is None and run is not None and own and run.pid == own.pid:
@@ -317,7 +362,7 @@ def create_app(open_matches: OpenMatches, launcher: RunLauncher, settings_file: 
             state: RunState = "running"
         else:
             state, run = ("starting" if own else "idle"), None
-        return StatusAnswer(state=state, run=run, counts=counts, db_error=db_error, check=check)
+        return StatusAnswer(state=state, run=run, counts=counts, shorts=shorts, db_error=db_error, check=check)
 
     def refuse_while_busy(what: str) -> None:
         """Raises HTTPException with 409 unless nothing is in progress. Call it holding `guard`."""
@@ -392,7 +437,7 @@ def main(serve: Callable[..., None] = uvicorn.run) -> None:
     MatchRepository.from_env()
     url = f"http://{HOST}:{arguments.port}"
     print(f"The orchestrator's page: {url}\nCtrl+C stops the page. A run or check it started goes on.", flush=True)
-    serve(create_app(MatchRepository.from_env, launcher), host=HOST, port=arguments.port, access_log=False,
+    serve(create_app(MatchRepository.from_env, HighlightRepository.from_env, launcher), host=HOST, port=arguments.port, access_log=False,
           log_level="warning")
 
 

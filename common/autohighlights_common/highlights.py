@@ -2,9 +2,9 @@
 `replay_events`, `shorts` and `short_plays` tables, and the goal capture columns of `matches`, store them."""
 
 import secrets
-from collections.abc import Iterator, Sequence
+from collections.abc import Collection, Iterator, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, field, fields
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any, Self
 from uuid import UUID
@@ -14,6 +14,7 @@ from psycopg.types.json import Jsonb
 
 from autohighlights_common.database import Database
 from autohighlights_common.matches import JsonbEntry, MatchPlayer, MatchStatus, Player
+from autohighlights_common.videos import VideoStatus
 
 if TYPE_CHECKING:
     # Only for its type: the jobs that use the repository without settings, such as the cleaner, have no pydantic.
@@ -27,6 +28,12 @@ EVENT_COLUMNS = ("replay_events.id, replay_events.event_type, replay_events.even
 # The columns `_to_short` reads.
 SHORT_COLUMNS = ("id, match_id, short_key, state, settings, layout, skip_reason, attempts, failed_stage, error, "
                  "video_path, width, height, fps, duration_seconds, size_bytes, metadata")
+# The columns of a ShortProgress, in its order.
+PROGRESS_COLUMNS = "id, short_key, state, skip_reason, failed_stage, error"
+# The short a job takes next: the oldest in a state, without some.
+NEXT_SHORT = "FROM shorts WHERE state = %s AND id <> ALL(%s::bigint[])"
+# A short's video in one of these still goes through the editor, now or once it is repaired or resumed.
+BEFORE_THE_EDIT = (VideoStatus.ASSEMBLING, VideoStatus.INCOMPLETE, VideoStatus.WAITING_FOR_USER)
 
 
 class ScorerMatch(StrEnum):
@@ -111,7 +118,7 @@ class ReplayPlayer(JsonbEntry):
 
     @classmethod
     def from_status(cls, data: dict) -> Self:
-        return cls(**{field.name: data[field.name] for field in fields(cls)})
+        return cls(**{each.name: data[each.name] for each in fields(cls)})
 
     def describe(self) -> str:
         return f"{self.name} ({self.key}, {self.team})"
@@ -223,6 +230,41 @@ class Short:
     video_path: str | None = None
     media: ShortMedia | None = None
     metadata: dict[str, Any] | None = None
+
+
+@dataclass(frozen=True)
+class ShortProgress:
+    """What the jobs have written about a short."""
+
+    id: int
+    key: str
+    state: ShortState
+    skip_reason: SkipReason | None = None
+    failed_stage: ShortStage | None = None
+    error: str | None = None
+
+
+@dataclass(frozen=True)
+class ShortCounts:
+    """How many shorts are in each state. `pending` wait for the editor, and `rendered` for their package. `blocked`
+    wait for the editor too, but their match's video no longer goes through it, so nothing makes them. `skipped` and
+    `failed` hold only the reasons and stages that have any."""
+
+    pending: int = 0
+    blocked: int = 0
+    rendered: int = 0
+    ready: int = 0
+    skipped: dict[SkipReason, int] = field(default_factory=dict)
+    failed: dict[ShortStage, int] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class ReadyShort:
+    """A short whose package is ready: its key, its YouTube title, and its folder, relative to folders.shorts."""
+
+    key: str
+    title: str
+    package_path: str
 
 
 @dataclass(frozen=True)
@@ -345,20 +387,89 @@ class HighlightRepository(Database):
         return self._to_short(row) if row else None
 
     @contextmanager
-    def claim_next_short(self, state: ShortState, short_id: int | None = None) -> Iterator[Short | None]:
+    def claim_next_short(self, state: ShortState, short_id: int | None = None,
+                         skip: Collection[int] = ()) -> Iterator[Short | None]:
         """Lock the oldest short in `state`, or the short `short_id` if it is in `state`, for the duration of the block,
-        or yield None if there is none. Shorts locked by another job are skipped. Changes made in the block are
-        committed when it exits normally and rolled back if it raises."""
+        or yield None if there is none. The shorts whose IDs are in `skip`, and those locked by another job, are
+        skipped. Changes made in the block are committed when it exits normally and rolled back if it raises."""
         with self._connection.transaction():
             row = self._connection.execute(
                 f"""
-                SELECT {SHORT_COLUMNS} FROM shorts
-                WHERE state = %s AND (%s::bigint IS NULL OR id = %s)
+                SELECT {SHORT_COLUMNS} {NEXT_SHORT} AND (%s::bigint IS NULL OR id = %s)
                 ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED
                 """,
-                (state.value, short_id, short_id),
+                (state.value, list(skip), short_id, short_id),
             ).fetchone()
             yield self._to_short(row) if row else None
+
+    # --- The orchestrator and its page ---
+
+    def next_short(self, state: ShortState, skip: Collection[int] = ()) -> ShortProgress | None:
+        """The short `claim_next_short` would take, without locking it."""
+        row = self._connection.execute(f"SELECT {PROGRESS_COLUMNS} {NEXT_SHORT} ORDER BY id LIMIT 1",
+                                       (state.value, list(skip))).fetchone()
+        return _to_short_progress(row) if row else None
+
+    def count_shorts(self, state: ShortState, skip: Collection[int] = ()) -> int:
+        """How many shorts `claim_next_short` could take, locked or not."""
+        return self._connection.execute(f"SELECT count(*) {NEXT_SHORT}", (state.value, list(skip))).fetchone()[0]
+
+    def short_progress(self, short_id: int) -> ShortProgress:
+        """Raises LookupError if the short doesn't exist."""
+        row = self._connection.execute(f"SELECT {PROGRESS_COLUMNS} FROM shorts WHERE id = %s", (short_id,)).fetchone()
+        if row is None:
+            raise LookupError(f"Short {short_id} does not exist.")
+        return _to_short_progress(row)
+
+    def last_short_id(self) -> int:
+        """The ID of the last short picked, or 0 if there is none."""
+        return self._connection.execute("SELECT coalesce(max(id), 0) FROM shorts").fetchone()[0]
+
+    def shorts_after(self, short_id: int, also: Collection[int] = ()) -> list[ShortProgress]:
+        """The shorts picked after the short `short_id`, and those whose IDs are in `also`, oldest first."""
+        rows = self._connection.execute(
+            f"SELECT {PROGRESS_COLUMNS} FROM shorts WHERE id > %s OR id = ANY(%s::bigint[]) ORDER BY id",
+            (short_id, list(also)),
+        ).fetchall()
+        return [_to_short_progress(row) for row in rows]
+
+    def short_counts(self) -> ShortCounts:
+        """How many of all the shorts are in each state."""
+        blocked, *counts = self._connection.execute(
+            """
+            SELECT count(*) FILTER (WHERE state = 'pending_render' AND NOT coalesce(videos.status = ANY(%s), false)),
+                   count(*) FILTER (WHERE state = 'pending_render'),
+                   count(*) FILTER (WHERE state = 'rendered'),
+                   count(*) FILTER (WHERE state = 'ready')
+            FROM shorts
+            JOIN matches ON matches.id = shorts.match_id
+            LEFT JOIN videos ON videos.id = matches.video_id
+            """,
+            ([status.value for status in BEFORE_THE_EDIT],),
+        ).fetchone()
+        pending, rendered, ready = counts
+        reasons = self._connection.execute(
+            "SELECT skip_reason, count(*) FROM shorts WHERE state = 'skipped' GROUP BY skip_reason",
+        ).fetchall()
+        stages = self._connection.execute(
+            "SELECT failed_stage, count(*) FROM shorts WHERE state = 'failed' GROUP BY failed_stage",
+        ).fetchall()
+        return ShortCounts(pending - blocked, blocked, rendered, ready,
+                           {SkipReason(reason): count for reason, count in reasons},
+                           {ShortStage(stage): count for stage, count in stages})
+
+    def ready_shorts(self, limit: int) -> list[ReadyShort]:
+        """The last `limit` ready shorts, newest first."""
+        rows = self._connection.execute(
+            """
+            SELECT short_key, metadata #>> '{youtube,title}', package_path
+            FROM shorts WHERE state = %s ORDER BY id DESC LIMIT %s
+            """,
+            (ShortState.READY.value, limit),
+        ).fetchall()
+        return [ReadyShort(*row) for row in rows]
+
+    # --- What the jobs read and write about one short ---
 
     def short_sources(self, short_id: int) -> ShortSources:
         """Where the short comes from, whatever became of its match's video since. Raises LookupError if the short
@@ -511,6 +622,12 @@ def short_key(video_id: int, match_id: int) -> str:
     can tell which it is, and a random part, so it differs from the folders of a DB recreated since, whose IDs started
     over."""
     return f"v{video_id}-m{match_id}-{secrets.token_hex(4)}"
+
+
+def _to_short_progress(row: tuple) -> ShortProgress:
+    short_id, key, state, skip_reason, failed_stage, error = row
+    return ShortProgress(short_id, key, ShortState(state), SkipReason(skip_reason) if skip_reason else None,
+                         ShortStage(failed_stage) if failed_stage else None, error)
 
 
 def _to_event(event_id: int, event_type: str, order: int, frame: int, scorer_name: str, scorer_team: str,

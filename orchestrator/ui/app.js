@@ -22,6 +22,22 @@ const OTHER_LABELS = [
   ["unused_replays", "Replays saved until their player has enough for a video"],
 ];
 
+const SHORT_LABELS = [
+  ["pending", "Waiting to be made, before their video's edit"],
+  ["rendered", "Waiting for their text and package"],
+  ["ready", "Ready to post"],
+  ["blocked", "Blocked: never made, and their video is past its edit"],
+];
+const SKIP_LABELS = {
+  no_eligible_goals: "Skipped: no goal of the player's to show",
+  under_min_length: "Skipped: too short",
+  no_trustworthy_goals: "Skipped: goals not captured",
+};
+const FAILED_LABELS = {
+  render: "Failed while being made",
+  metadata: "Failed while getting their text and package",
+};
+
 const page = {
   connection: document.getElementById("connection"),
   checkState: document.getElementById("check-state"),
@@ -37,6 +53,10 @@ const page = {
   start: document.getElementById("start"),
   startProblems: document.getElementById("start-problems"),
   counts: document.getElementById("counts"),
+  shorts: document.getElementById("shorts"),
+  shortsCounts: document.getElementById("shorts-counts"),
+  shortsReady: document.getElementById("shorts-ready"),
+  shortsPackages: document.getElementById("shorts-packages"),
   settingsNew: document.getElementById("settings-new"),
   settingsRunning: document.getElementById("settings-running"),
   settingsMessage: document.getElementById("settings-message"),
@@ -184,16 +204,8 @@ function showRun(status) {
   page.settingsRunning.hidden = status.state === "idle";
 }
 
-function showCounts(counts) {
-  if (!counts) {
-    page.counts.replaceChildren();
-    return;
-  }
-  const rows = [
-    ...counts.stages.map((stage) => [STAGE_LABELS[stage.job] || stage.job, stage.waiting]),
-    ...OTHER_LABELS.map(([key, label]) => [label, counts[key]]),
-  ];
-  page.counts.replaceChildren(...rows.map(([label, count]) => {
+function showRows(table, rows) {
+  table.replaceChildren(...rows.map(([label, count]) => {
     const row = element("tr");
     // A count the server can't give, such as the replays saved while the scraper's settings have a problem.
     row.append(element("td", label), element("td", count === null ? "—" : String(count)));
@@ -201,10 +213,37 @@ function showCounts(counts) {
   }));
 }
 
+function showCounts(counts) {
+  if (!counts) {
+    page.counts.replaceChildren();
+    return;
+  }
+  showRows(page.counts, [
+    ...counts.stages.map((stage) => [STAGE_LABELS[stage.job] || stage.job, stage.waiting]),
+    ...OTHER_LABELS.map(([key, label]) => [label, counts[key]]),
+  ]);
+}
+
+function showShorts(shorts) {
+  page.shorts.hidden = !shorts;
+  if (!shorts) return;
+  const byReason = (labels, counts) => Object.entries(counts).map(([key, count]) => [labels[key] || key, count]);
+  showRows(page.shortsCounts, [
+    ...SHORT_LABELS.map(([key, label]) => [label, shorts[key]]),
+    ...byReason(SKIP_LABELS, shorts.skipped),
+    ...byReason(FAILED_LABELS, shorts.failed),
+  ]);
+  const packages = shorts.packages || [];
+  page.shortsReady.hidden = packages.length === 0;
+  page.shortsPackages.replaceChildren(
+    ...packages.flatMap((each) => [element("dt", each.title), element("dd", each.folder)]));
+}
+
 function showStatus(status) {
   showCheck(status.check);
   showRun(status);
   showCounts(status.counts);
+  showShorts(status.shorts);
 }
 
 async function poll() {

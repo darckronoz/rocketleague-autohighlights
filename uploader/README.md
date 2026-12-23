@@ -28,6 +28,7 @@ Every video is uploaded with these settings, from `[uploader]` and `[channel]` i
 | Language | `channel.language` | `es` |
 | Made for kids | `made_for_kids` | no |
 | Altered or synthetic content | `contains_synthetic_media` | no |
+| Paid product placement | `paid_product_placement` | no. It is sent either way: without it, YouTube doesn't take the video as free of paid product placement |
 | License | `license` | standard YouTube |
 | Embeddable | `embeddable` | yes |
 | Notify subscribers | `notify_subscribers` | yes, when it is published |

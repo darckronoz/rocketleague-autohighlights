@@ -224,13 +224,14 @@ def test_video_resource_is_private_until_its_publish_time():
             "license": "youtube",
             "embeddable": True,
         },
+        "paidProductPlacementDetails": {"hasPaidProductPlacement": False},
     }
 
 
 def test_video_resource_takes_the_youtube_fields_and_the_language_from_the_settings():
     settings = SETTINGS.uploader.model_copy(update={
         "category_id": "17", "made_for_kids": True, "contains_synthetic_media": True, "license": "creativeCommon",
-        "embeddable": False,
+        "embeddable": False, "paid_product_placement": True,
     })
 
     resource = video_resource("Title", "Description", datetime(2026, 12, 5, 23, tzinfo=UTC), settings, "en")
@@ -241,6 +242,7 @@ def test_video_resource_takes_the_youtube_fields_and_the_language_from_the_setti
         "selfDeclaredMadeForKids": True, "containsSyntheticMedia": True, "license": "creativeCommon",
         "embeddable": False,
     }
+    assert resource["paidProductPlacementDetails"] == {"hasPaidProductPlacement": True}
 
 
 def test_start_upload_opens_a_resumable_session(fake, client):
@@ -250,7 +252,8 @@ def test_start_upload_opens_a_resumable_session(fake, client):
     assert client.start_upload(resource, 3_000_000_000, True) == fake.url + SESSION_PATH
 
     [request] = fake.requests
-    assert request.query == {"uploadType": ["resumable"], "part": ["snippet,status"], "notifySubscribers": ["true"]}
+    assert request.query == {"uploadType": ["resumable"], "part": ["snippet,status,paidProductPlacementDetails"],
+                             "notifySubscribers": ["true"]}
     assert request.headers["Content-Type"] == "application/json; charset=UTF-8"
     assert request.headers["X-Upload-Content-Length"] == "3000000000"
     assert request.headers["X-Upload-Content-Type"] == "video/mp4"

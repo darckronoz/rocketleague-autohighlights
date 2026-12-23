@@ -464,6 +464,8 @@ category_id = "20"
 made_for_kids = false
 # Altered or synthetic content, as YouTube asks.
 contains_synthetic_media = false
+# Whether the videos have paid product placement, sponsorships or endorsements. YouTube is always told which.
+paid_product_placement = false
 # "youtube" (the standard YouTube license) or "creativeCommon".
 license = "youtube"
 embeddable = true

@@ -785,6 +785,7 @@ class UploaderSettings(Section):
     category_id: Annotated[str, Field(pattern=r"^\d+$")]
     made_for_kids: bool
     contains_synthetic_media: bool
+    paid_product_placement: bool
     license: Literal["youtube", "creativeCommon"]
     embeddable: bool
     notify_subscribers: bool

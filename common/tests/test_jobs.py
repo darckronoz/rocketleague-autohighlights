@@ -13,6 +13,7 @@ from autohighlights_common.jobs import (
     is_temporary_http_status,
     parse_job_arguments,
     require_env,
+    shorts_to_skip,
 )
 
 
@@ -146,3 +147,24 @@ def test_a_missing_folder_stops_the_job_with_the_setting_to_check(tmp_path, caps
 
     assert exited.value.code == JobExit.SETUP
     assert "is not a folder this job can write to. Check folders.shorts in settings.toml." in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(("value", "expected"), [("", set()), ("7", {7}), ("7,12", {7, 12})])
+def test_the_shorts_to_skip_come_from_the_environment(monkeypatch, value, expected):
+    monkeypatch.setenv("SKIP_SHORTS", value)
+    assert shorts_to_skip() == expected
+
+
+def test_there_is_no_short_to_skip_without_the_variable(monkeypatch):
+    monkeypatch.delenv("SKIP_SHORTS", raising=False)
+    assert shorts_to_skip() == set()
+
+
+def test_shorts_to_skip_that_are_no_ids_stop_the_job_with_setup(monkeypatch, capsys):
+    monkeypatch.setenv("SKIP_SHORTS", "7,x")
+
+    with pytest.raises(SystemExit) as exited:
+        shorts_to_skip()
+
+    assert exited.value.code == JobExit.SETUP
+    assert "SKIP_SHORTS must be the IDs of shorts separated by commas, not '7,x'." in capsys.readouterr().err

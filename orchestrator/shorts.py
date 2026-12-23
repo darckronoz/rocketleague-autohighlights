@@ -6,7 +6,7 @@ from collections import Counter
 from collections.abc import Collection
 from dataclasses import replace
 
-from autohighlights_common.highlights import HighlightRepository, ShortProgress, ShortState
+from autohighlights_common.highlights import HighlightRepository, ShortProgress, ShortQueue, ShortState
 from autohighlights_common.jobs import JobExit
 
 from stages import Run, wait_to_retry, with_db
@@ -34,8 +34,8 @@ def package_step(short: ShortProgress, number: int, total: int, skip: Collection
 
 def _next(shorts: HighlightRepository, skip: Collection[int]) -> tuple[ShortProgress, int] | None:
     """The short the metadata job takes next, but for those in `skip`, and how many wait, or None if none does."""
-    short = shorts.next_short(ShortState.RENDERED, skip)
-    return short and (short, shorts.count_shorts(ShortState.RENDERED, skip))
+    short = shorts.next_short(ShortQueue.PACKAGE, skip)
+    return short and (short, shorts.count_shorts(ShortQueue.PACKAGE, skip))
 
 
 def package_shorts(run: Run) -> None:

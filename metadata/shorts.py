@@ -13,13 +13,19 @@ was. The orchestrator then passes that short's ID in SKIP_SHORTS, so the next ru
 """
 
 import functools
-import os
 import time
 from collections.abc import Collection
 from pathlib import Path
 
 from autohighlights_common.highlights import HighlightRepository, Short, ShortMedia, ShortState
-from autohighlights_common.jobs import ORCHESTRATOR_HINT, JobExit, check_writable, exit_job, exit_on_error, require_env
+from autohighlights_common.jobs import (
+    JobExit,
+    check_writable,
+    exit_job,
+    exit_on_error,
+    require_env,
+    shorts_to_skip,
+)
 from autohighlights_common.matches import pov_player, pov_shown_name, shown_name
 from autohighlights_common.media import MediaError, exit_unless_match_fault, probe_details
 from autohighlights_common.settings import MetadataJobSettings
@@ -32,8 +38,6 @@ from short_writer import AskShortLlm, ShortDraft, ShortFacts, write_short_text
 
 # In SHORTS_DIR: the packages ready to upload, each in a folder named by its short's key.
 READY_DIR_NAME = "ready"
-# The IDs of the shorts to leave alone, separated by commas. Optional.
-SKIP_ENV = "SKIP_SHORTS"
 
 
 def run_shorts_only(settings: MetadataJobSettings, check: bool) -> None:
@@ -52,16 +56,6 @@ def run_shorts_only(settings: MetadataJobSettings, check: bool) -> None:
             return
         with HighlightRepository.from_env() as highlights:
             package_next(highlights, shorts_dir, settings, ask_llm, skip)
-
-
-def shorts_to_skip() -> frozenset[int]:
-    """The IDs in SKIP_SHORTS. Exits with JobExit.SETUP if it isn't a list of them."""
-    value = os.getenv(SKIP_ENV, "").strip()
-    try:
-        return frozenset(int(short_id) for short_id in value.split(",")) if value else frozenset()
-    except ValueError:
-        exit_job(JobExit.SETUP, f"{SKIP_ENV} must be the IDs of shorts separated by commas, not {value!r}. "
-                                f"{ORCHESTRATOR_HINT}")
 
 
 def package_next(highlights: HighlightRepository, shorts_dir: Path, settings: MetadataJobSettings,

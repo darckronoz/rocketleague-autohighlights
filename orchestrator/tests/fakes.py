@@ -7,7 +7,14 @@ from datetime import timedelta
 from types import SimpleNamespace
 from uuid import UUID
 
-from autohighlights_common.highlights import ReadyShort, ShortCounts, ShortProgress, ShortStage, ShortState
+from autohighlights_common.highlights import (
+    PackagedShort,
+    ShortCounts,
+    ShortProgress,
+    ShortQueue,
+    ShortStage,
+    ShortState,
+)
 from autohighlights_common.matches import Eligibility, MatchProgress, MatchStatus, Player
 from autohighlights_common.videos import VideoProgress, VideoQueue, VideoStatus, WaitingVideo
 
@@ -211,10 +218,10 @@ class FakeShorts:
     """The shorts, in the states given, with the queries the orchestrator uses. IDs count from 1, and each short's key
     is called after its ID, as in "s1". Calling it opens it, as FakeMatches."""
 
-    def __init__(self, *states: ShortState, counts: ShortCounts = ShortCounts(), ready: tuple[ReadyShort, ...] = ()):
+    def __init__(self, *states: ShortState, counts: ShortCounts = ShortCounts(), packaged: tuple[PackagedShort, ...] = ()):
         self.shorts: dict[int, ShortProgress] = {}
         self.counts = counts
-        self.ready = ready
+        self.packaged = packaged
         for state in states:
             self.add(state)
 
@@ -234,11 +241,11 @@ class FakeShorts:
     def change(self, short_id: int, **fields) -> None:
         self.shorts[short_id] = replace(self.shorts[short_id], **fields)
 
-    def next_short(self, state: ShortState, skip: Collection[int] = ()) -> ShortProgress | None:
-        return next(iter(self._waiting(state, skip)), None)
+    def next_short(self, queue: ShortQueue, skip: Collection[int] = ()) -> ShortProgress | None:
+        return next(iter(self._waiting(queue, skip)), None)
 
-    def count_shorts(self, state: ShortState, skip: Collection[int] = ()) -> int:
-        return len(self._waiting(state, skip))
+    def count_shorts(self, queue: ShortQueue, skip: Collection[int] = ()) -> int:
+        return len(self._waiting(queue, skip))
 
     def short_progress(self, short_id: int) -> ShortProgress:
         return self.shorts[short_id]
@@ -252,13 +259,14 @@ class FakeShorts:
     def short_counts(self) -> ShortCounts:
         return self.counts
 
-    def ready_shorts(self, limit: int) -> list[ReadyShort]:
-        return list(self.ready[:limit])
+    def packaged_shorts(self, limit: int) -> list[PackagedShort]:
+        return list(self.packaged[:limit])
 
     def states(self) -> list[ShortState]:
         return [short.state for short in self.shorts.values()]
 
-    def _waiting(self, state: ShortState, skip: Collection[int]) -> list[ShortProgress]:
+    def _waiting(self, queue: ShortQueue, skip: Collection[int]) -> list[ShortProgress]:
+        state = ShortState.RENDERED if queue == ShortQueue.PACKAGE else ShortState.READY
         return [short for short in self.shorts.values() if short.state == state and short.id not in skip]
 
 
@@ -368,7 +376,7 @@ class FakeJobs:
 
     def _package(self, step: Step) -> StepResult:
         skip = next((arg.removeprefix(SKIP_SHORTS) for arg in step.command if arg.startswith(SKIP_SHORTS)), "")
-        short = self.shorts.next_short(ShortState.RENDERED, [int(each) for each in skip.split(",") if each])
+        short = self.shorts.next_short(ShortQueue.PACKAGE, [int(each) for each in skip.split(",") if each])
         if short is None:
             return StepResult(0, "No rendered shorts waiting for their package.")
         ends = self.packaging.get(short.id)

@@ -476,6 +476,14 @@ upload_retries = 10
 # the last, the video goes public with a thumbnail YouTube picks, with a warning.
 thumbnail_tries = 3
 thumbnail_retry_seconds = 5
+# How many videos and shorts go up in any 24 hours, together. YouTube refuses more from the channel, without saying how
+# many it allows: it stopped at 10. The rest waits for a later run.
+max_uploads_in_24_hours = 10
+# With shorts.enabled, each short goes up after its video, and goes public at the first free one of these slots at least
+# min_lead_minutes later. They work as slots does, apart from it: a short may go public before its video.
+shorts_slots = ["10:00", "16:00", "19:00"]
+# Whether YouTube tells the subscribers about each short. The settings above this are the same for videos and shorts.
+shorts_notify_subscribers = false
 
 # The vertical shorts for YouTube Shorts, Instagram Reels and TikTok: one per match of a video, made of the goals its
 # player scored in that match, or of a single goal. A match where they scored none gets no short.

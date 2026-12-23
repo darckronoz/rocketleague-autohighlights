@@ -21,7 +21,9 @@ from autohighlights_common.highlights import (
     GoalCapture,
     HighlightRepository,
     MatchGoals,
-    ReadyShort,
+    PackagedShort,
+    PendingShortUpload,
+    ProcessingShort,
     ReplayEvent,
     ReplayPlayer,
     ScorerMatch,
@@ -32,6 +34,7 @@ from autohighlights_common.highlights import (
     ShortPick,
     ShortPlay,
     ShortProgress,
+    ShortQueue,
     ShortSources,
     ShortStage,
     ShortState,
@@ -61,6 +64,7 @@ DSN = os.getenv("REPOSITORY_TEST_DSN")
 MIGRATIONS = Path(__file__).resolve().parents[2] / "db" / "migrations"
 SHORTS_MIGRATION = MIGRATIONS / "20261221180000_add_shorts.sql"
 ONE_SHORT_PER_MATCH_MIGRATION = MIGRATIONS / "20261222180000_one_short_per_match.sql"
+SHORT_UPLOADS_MIGRATION = MIGRATIONS / "20261223000000_add_short_uploads.sql"
 PLAYER_ACCOUNTS_MIGRATION = MIGRATIONS / "20261222200000_add_player_accounts.sql"
 NOW = datetime(2026, 12, 16, 12, tzinfo=timezone.utc)
 SEASON, PLAYLIST = 24, "ranked-doubles"
@@ -963,6 +967,8 @@ def test_two_editors_never_take_the_same_short(matches, highlights, database):
 
 @pytest.mark.parametrize("change", [
     "state = 'ready'",
+    "state = 'processing'",
+    "state = 'uploaded'",
     "state = 'failed'",
     "state = 'skipped'",
     "video_path = '../short.mp4'",
@@ -1013,6 +1019,7 @@ def table_columns(dsn: str, table: str) -> set[str]:
 def test_the_shorts_migrations_roll_back_and_apply_again():
     with new_database() as dsn:
         migrate(dsn, *sorted(MIGRATIONS.glob("*.sql")))
+        migrate(dsn, SHORT_UPLOADS_MIGRATION, down=True)
         migrate(dsn, ONE_SHORT_PER_MATCH_MIGRATION, down=True)
         assert {"video_id", "match_id"} & table_columns(dsn, "shorts") == {"video_id"}
 
@@ -1023,13 +1030,13 @@ def test_the_shorts_migrations_roll_back_and_apply_again():
         assert tables == {"matches", "videos", "match_files", "video_files"}
         assert not {"render_token", "events_version", "goal_capture_problem"} & table_columns(dsn, "matches")
 
-        migrate(dsn, SHORTS_MIGRATION, ONE_SHORT_PER_MATCH_MIGRATION)
+        migrate(dsn, SHORTS_MIGRATION, ONE_SHORT_PER_MATCH_MIGRATION, SHORT_UPLOADS_MIGRATION)
         assert {"video_id", "match_id"} & table_columns(dsn, "shorts") == {"match_id"}
 
 
 def test_shorts_that_cannot_be_converted_stop_the_migration_either_way():
     with new_database() as dsn:
-        migrate(dsn, *sorted(set(MIGRATIONS.glob("*.sql")) - {ONE_SHORT_PER_MATCH_MIGRATION}))
+        migrate(dsn, *sorted(set(MIGRATIONS.glob("*.sql")) - {ONE_SHORT_PER_MATCH_MIGRATION, SHORT_UPLOADS_MIGRATION}))
         with psycopg.connect(dsn) as connection:
             video_id = connection.execute("INSERT INTO videos (player) VALUES ('{}') RETURNING id").fetchone()[0]
             connection.execute("INSERT INTO shorts (video_id, short_key, settings, state, skip_reason) "
@@ -1085,12 +1092,12 @@ def test_the_next_short_is_the_one_a_job_would_claim_without_those_to_skip(match
     first, second = [rendered_short(matches, highlights) for _ in range(2)]
 
     for skip, expected in [((), first), ((first.id,), second)]:
-        assert highlights.next_short(ShortState.RENDERED, skip) == ShortProgress(expected.id, expected.key,
+        assert highlights.next_short(ShortQueue.PACKAGE, skip) == ShortProgress(expected.id, expected.key,
                                                                                  ShortState.RENDERED)
         with highlights.claim_next_short(ShortState.RENDERED, skip=skip) as claimed:
             assert claimed.id == expected.id
-    assert highlights.next_short(ShortState.RENDERED, (first.id, second.id)) is None
-    assert [highlights.count_shorts(ShortState.RENDERED, skip) for skip in ((), (first.id,))] == [2, 1]
+    assert highlights.next_short(ShortQueue.PACKAGE, (first.id, second.id)) is None
+    assert [highlights.count_shorts(ShortQueue.PACKAGE, skip) for skip in ((), (first.id,))] == [2, 1]
     with highlights.claim_next_short(ShortState.RENDERED, first.id, skip=(first.id,)) as nothing:
         assert nothing is None
 
@@ -1121,6 +1128,11 @@ def test_the_shorts_are_counted_by_state_with_their_reasons(matches, highlights)
 
     rendered_short(matches, highlights)
     ready_short(matches, highlights, "Title")
+    for number in range(2):
+        short = ready_short(matches, highlights, "Title")
+        highlights.start_upload(short.id, NOW + timedelta(days=number), "https://session")
+        highlights.set_youtube_video(short.id, f"youtube{number}")
+    highlights.mark_uploaded(short.id)
     highlights.mark_metadata_failed(rendered_short(matches, highlights).id, "No.")
     _, ids = video(matches, count=3)
     for match_id, reason in zip(ids, (SkipReason.NO_ELIGIBLE_GOALS, SkipReason.NO_ELIGIBLE_GOALS,
@@ -1128,7 +1140,7 @@ def test_the_shorts_are_counted_by_state_with_their_reasons(matches, highlights)
         highlights.save_pick(match_id, ShortPick(skip_reason=reason), SHORTS)
 
     assert highlights.short_counts() == ShortCounts(
-        rendered=1, ready=1, skipped={SkipReason.NO_ELIGIBLE_GOALS: 2, SkipReason.UNDER_MIN_LENGTH: 1},
+        rendered=1, ready=1, processing=1, uploaded=1, skipped={SkipReason.NO_ELIGIBLE_GOALS: 2, SkipReason.UNDER_MIN_LENGTH: 1},
         failed={ShortStage.METADATA: 1})
 
 
@@ -1154,11 +1166,175 @@ def test_a_short_whose_match_left_its_video_before_it_was_made_is_blocked(matche
     assert highlights.short_counts() == ShortCounts(blocked=1)
 
 
-def test_the_ready_shorts_are_listed_newest_first(matches, highlights):
+def test_the_shorts_with_a_package_are_listed_newest_first_even_once_on_youtube(matches, highlights):
     shorts = [ready_short(matches, highlights, f"Title {number}") for number in range(3)]
     rendered_short(matches, highlights)
+    highlights.start_upload(shorts[2].id, NOW, "https://session")
+    highlights.set_youtube_video(shorts[2].id, "youtube")
 
-    assert highlights.ready_shorts(2) == [
-        ReadyShort(shorts[2].key, "Title 2", f"ready/{shorts[2].key}"),
-        ReadyShort(shorts[1].key, "Title 1", f"ready/{shorts[1].key}"),
+    assert highlights.packaged_shorts(2) == [
+        PackagedShort(shorts[2].key, "Title 2", f"ready/{shorts[2].key}"),
+        PackagedShort(shorts[1].key, "Title 1", f"ready/{shorts[1].key}"),
     ]
+
+
+SLOT = NOW + timedelta(days=1)
+
+
+def upload_text(title: str) -> dict:
+    return {"youtube": {"title": title, "description": f"{title}, described"}}
+
+
+def upload_ready_short(matches: MatchRepository, highlights: HighlightRepository, title: str = "Title") -> Short:
+    """A short with its package, whose video failed, so nothing holds its upload back."""
+    short = rendered_short(matches, highlights)
+    highlights.save_short_metadata(short.id, upload_text(title), 2)
+    highlights.mark_short_ready(short.id, f"ready/{short.key}", f"ready/{short.key}/short.mp4")
+    matches.mark_video_failed(video_of(matches, short.match_id), "refused")
+    return short
+
+
+@pytest.mark.parametrize(("status", "on_youtube", "waits"), [
+    (VideoStatus.ASSEMBLING, False, False), (VideoStatus.INCOMPLETE, False, False),
+    (VideoStatus.WAITING_FOR_USER, False, False), (VideoStatus.EDITED, False, False),
+    (VideoStatus.EDITED, True, True), (VideoStatus.UPLOADED, True, True), (VideoStatus.CLEANED, True, True),
+    (VideoStatus.FAILED, False, True),
+])
+def test_a_short_waits_for_its_upload_once_its_video_is_on_youtube_or_never_will_be(matches, highlights, status,
+                                                                                    on_youtube, waits):
+    short = ready_short(matches, highlights, "Title")
+    video_id = video_of(matches, short.match_id)
+    matches.update_video_status(video_id, status)
+    if on_youtube:
+        matches.mark_thumbnail_set(video_id)
+
+    assert highlights.count_shorts(ShortQueue.UPLOAD) == waits
+    assert (highlights.next_upload() is not None) == waits
+
+
+def test_the_short_of_a_match_in_no_video_is_uploaded(matches, highlights):
+    short = ready_short(matches, highlights, "Title")
+    matches.mark_match_failed(match_of(matches, video_of(matches, short.match_id), short.match_id), "gone")
+
+    assert highlights.next_short(ShortQueue.UPLOAD).id == short.id
+
+
+def test_the_next_upload_is_the_one_already_started_then_the_oldest(matches, highlights):
+    first, second, third = [upload_ready_short(matches, highlights, f"Title {number}") for number in range(3)]
+    highlights.start_upload(second.id, SLOT, "https://session")
+
+    assert highlights.next_upload() == PendingShortUpload(
+        second.id, second.key, "Title 1", "Title 1, described", f"ready/{second.key}/short.mp4", SLOT,
+        "https://session")
+    assert highlights.next_upload([second.id]) == PendingShortUpload(
+        first.id, first.key, "Title 0", "Title 0, described", f"ready/{first.key}/short.mp4")
+    assert highlights.next_short(ShortQueue.UPLOAD, [second.id, first.id]).id == third.id
+    assert highlights.count_shorts(ShortQueue.UPLOAD, [second.id]) == 2
+    assert highlights.next_upload([first.id, second.id, third.id]) is None
+
+
+def test_a_short_goes_from_ready_to_uploaded_and_keeps_its_slot_and_package(matches, highlights):
+    short = upload_ready_short(matches, highlights)
+    highlights.start_upload(short.id, SLOT, "https://session")
+    assert highlights.taken_slots(NOW) == {SLOT}
+    # The videos have slots of their own.
+    assert matches.taken_slots(NOW) == set()
+    highlights.reset_upload(short.id)
+    assert highlights.taken_slots(NOW) == set()
+
+    highlights.start_upload(short.id, SLOT, "https://session")
+    highlights.set_youtube_video(short.id, "youtube")
+
+    assert highlights.short_progress(short.id).state == ShortState.PROCESSING
+    assert highlights.processing_uploads() == [ProcessingShort(short.id, short.key, "youtube")]
+    assert highlights.next_upload() is None
+
+    highlights.mark_uploaded(short.id)
+
+    assert highlights.short_progress(short.id).state == ShortState.UPLOADED
+    assert highlights.processing_uploads() == []
+    assert highlights.taken_slots(NOW) == {SLOT}
+    assert [each.key for each in highlights.packaged_shorts(5)] == [short.key]
+
+
+@pytest.mark.parametrize("on_youtube", [False, True])
+def test_a_short_whose_upload_failed_keeps_why_and_frees_its_slot(matches, highlights, on_youtube):
+    short = upload_ready_short(matches, highlights)
+    highlights.start_upload(short.id, SLOT, "https://session")
+    if on_youtube:
+        highlights.set_youtube_video(short.id, "youtube")
+
+    highlights.mark_upload_failed(short.id, "rejected (duplicate)")
+
+    assert highlights.short_progress(short.id) == ShortProgress(short.id, short.key, ShortState.FAILED, None,
+                                                                ShortStage.UPLOAD, "rejected (duplicate)")
+    assert highlights.taken_slots(NOW) == set()
+    assert highlights.next_upload() is None
+
+
+def test_a_short_only_takes_the_upload_steps_of_its_state(matches, highlights):
+    rendered = rendered_short(matches, highlights)
+    for change in (lambda: highlights.start_upload(rendered.id, SLOT, "https://session"),
+                   lambda: highlights.reset_upload(rendered.id),
+                   lambda: highlights.set_youtube_video(rendered.id, "youtube")):
+        with pytest.raises(LookupError, match="does not wait for its upload"):
+            change()
+    with pytest.raises(LookupError, match="is not being processed by YouTube"):
+        highlights.mark_uploaded(rendered.id)
+    with pytest.raises(LookupError, match="is not being uploaded"):
+        highlights.mark_upload_failed(rendered.id, "No.")
+
+
+def test_two_shorts_never_share_a_slot(matches, highlights):
+    first, second = [upload_ready_short(matches, highlights) for _ in range(2)]
+    highlights.start_upload(first.id, SLOT, "https://session")
+
+    with pytest.raises(psycopg.errors.UniqueViolation):
+        highlights.start_upload(second.id, SLOT, "https://other")
+
+
+def test_the_recent_uploads_are_those_of_videos_and_shorts_even_once_they_failed(matches, highlights):
+    video_id, short, old = edited_video(matches), upload_ready_short(matches, highlights), edited_video(matches)
+    before = datetime.now(timezone.utc) - timedelta(minutes=5)
+    assert matches.recent_uploads(before) == []
+
+    matches.set_youtube_video(video_id, "youtube1")
+    highlights.start_upload(short.id, SLOT, "https://session")
+    highlights.set_youtube_video(short.id, "youtube2")
+    matches.set_youtube_video(old, "youtube3")
+    matches._connection.execute("UPDATE videos SET uploaded_at = %s WHERE id = %s", (before, old))
+    matches.mark_upload_failed(video_id, "rejected")
+    highlights.mark_upload_failed(short.id, "rejected")
+
+    recent = matches.recent_uploads(before)
+    assert len(recent) == 2 and recent == sorted(recent)
+    assert len(matches.recent_uploads(before - timedelta(seconds=1))) == 3
+
+
+def test_the_uploads_migration_only_rolls_back_while_no_short_is_on_youtube():
+    with new_database() as dsn:
+        migrate(dsn, *sorted(MIGRATIONS.glob("*.sql")))
+        with psycopg.connect(dsn) as connection:
+            match_id = connection.execute(
+                "INSERT INTO matches (ballchasing_id, download_url, pro_players) "
+                "VALUES (%s, 'https://example/replay', '[]') RETURNING id", (uuid4(),)).fetchone()[0]
+            connection.execute(
+                """
+                INSERT INTO shorts (match_id, short_key, settings, layout, state, failed_stage, error, video_path,
+                                    package_path, width, height, fps, duration_seconds, size_bytes, metadata,
+                                    metadata_version, youtube_video_id)
+                VALUES (%s, %s, '{}', 'blurred_background', 'failed', 'upload', 'Deleted.', 'ready/a/short.mp4',
+                        'ready/a', 1080, 1920, 60, 40, 1000, '{}', 2, 'youtube')
+                """,
+                (match_id, f"v1-m{match_id}-0a1b2c3d"))
+        with pytest.raises(psycopg.errors.RaiseException, match="shorts that are on YouTube"):
+            migrate(dsn, SHORT_UPLOADS_MIGRATION, down=True)
+
+        with psycopg.connect(dsn) as connection:
+            connection.execute("UPDATE shorts SET youtube_video_id = NULL")
+        migrate(dsn, SHORT_UPLOADS_MIGRATION, down=True)
+        assert "uploaded_at" not in table_columns(dsn, "shorts") | table_columns(dsn, "videos")
+        with psycopg.connect(dsn) as connection:
+            assert connection.execute("SELECT state, failed_stage, error FROM shorts").fetchall() == [
+                ("ready", None, None)]
+        migrate(dsn, SHORT_UPLOADS_MIGRATION)

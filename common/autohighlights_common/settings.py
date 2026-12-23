@@ -778,6 +778,10 @@ class MetadataSettings(Section):
         return {RANKED_PLAYLIST: self.ranked, PRIVATE_PLAYLIST: self.private}
 
 
+def _times(slots: list[str]) -> tuple[time, ...]:
+    return tuple(sorted(time.fromisoformat(slot) for slot in slots))
+
+
 class UploaderSettings(Section):
     timezone: Text
     slots: Annotated[list[str], Field(min_length=1)]
@@ -792,6 +796,11 @@ class UploaderSettings(Section):
     upload_retries: NonNegativeInt
     thumbnail_tries: PositiveInt
     thumbnail_retry_seconds: NonNegativeInt
+    # The videos and shorts uploaded in any 24 hours, together: YouTube refuses more from the channel.
+    max_uploads_in_24_hours: PositiveInt
+    # The shorts' own publish times and notifications. The rest above is the same for both.
+    shorts_slots: Annotated[list[str], Field(min_length=1)]
+    shorts_notify_subscribers: bool
 
     @field_validator("timezone")
     @classmethod
@@ -802,7 +811,7 @@ class UploaderSettings(Section):
             raise ValueError(f"unknown time zone {zone!r}. Use an IANA name such as America/Bogota") from None
         return zone
 
-    @field_validator("slots")
+    @field_validator("slots", "shorts_slots")
     @classmethod
     def valid_slots(cls, slots: list[str]) -> list[str]:
         for slot in slots:
@@ -822,8 +831,13 @@ class UploaderSettings(Section):
 
     @property
     def slot_times(self) -> tuple[time, ...]:
-        """The slots as times of day, earliest first."""
-        return tuple(sorted(time.fromisoformat(slot) for slot in self.slots))
+        """The videos' slots as times of day, earliest first."""
+        return _times(self.slots)
+
+    @property
+    def shorts_slot_times(self) -> tuple[time, ...]:
+        """The shorts' slots as times of day, earliest first."""
+        return _times(self.shorts_slots)
 
     @property
     def lead(self) -> timedelta:
@@ -880,6 +894,7 @@ class UploaderJobSettings(JobSettings):
     ENV = "UPLOADER_SETTINGS"
     channel: ChannelSettings
     uploader: UploaderSettings
+    shorts: ShortsSettings
 
 
 # Every job that reads settings, in the order of the pipeline.

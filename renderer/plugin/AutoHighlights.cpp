@@ -10,8 +10,9 @@
 //   autohighlights_director
 //       Let the replay's automatic director camera choose what to show, with a clean picture: no scoreboard, boost
 //       meter, name tags or replay controls. The view is applied again whenever the game changes it.
-//   autohighlights_speed "<factor>"
-//       Play the replay at this speed, from 0.1 to 1, until autohighlights_exit.
+//   autohighlights_speed "<factor>" ["<from seconds>"]
+//       Play the replay at this speed, from 0.1 to 1, until autohighlights_exit. With a time of the replay's clock, the
+//       speed changes once the replay gets there, unless it jumps first.
 //   autohighlights_seek "<replay frame>"
 //       Close the logs, pause the replay and jump to a frame, forwards or backwards, until autohighlights_release.
 //   autohighlights_seek_time "<seconds>"
@@ -120,6 +121,12 @@ struct ReplayView
 };
 
 // Where a jump goes: a replay frame, or a time of the replay's clock.
+struct SpeedChange {
+    float factor;
+    // The time of the replay's clock it starts on.
+    float fromSeconds;
+};
+
 struct SeekTarget
 {
     std::optional<int> frame;
@@ -298,7 +305,8 @@ private:
     void Load(const std::string& path);
     void View(const std::string& playerKey);
     void Director();
-    void Speed(const std::string& factor);
+    void Speed(const std::string& factor, const std::string& from);
+    void ApplySpeedChange();
     void Seek(const char* command, SeekTarget target);
     void Release(const std::string& token, const std::string& end);
     void PauseAtEnd();
@@ -335,6 +343,7 @@ private:
     bool holdPending_ = false;
     std::optional<SeekTarget> pendingSeek_;
     const char* seekCommand_ = kSeekCommand;
+    std::optional<SpeedChange> speedChange_;
     // The time of the replay's clock to pause on.
     std::optional<float> endSeconds_;
     std::string lastEvent_ = "idle";
@@ -369,8 +378,9 @@ void AutoHighlights::onLoad()
 
     cvarManager->registerNotifier(kSpeedCommand, [this](std::vector<std::string> args) {
         const std::string factor = args.size() > 1 ? args[1] : "";
-        gameWrapper->Execute([this, factor](GameWrapper*) { Speed(factor); });
-    }, "Set the replay's speed, from 0.1 to 1: autohighlights_speed \"<factor>\"", PERMISSION_ALL);
+        const std::string from = args.size() > 2 ? args[2] : "";
+        gameWrapper->Execute([this, factor, from](GameWrapper*) { Speed(factor, from); });
+    }, "Set the replay's speed, from 0.1 to 1: autohighlights_speed \"<factor>\" [\"<from seconds>\"]", PERMISSION_ALL);
 
     cvarManager->registerNotifier(kSeekCommand, [this](std::vector<std::string> args) {
         const std::string frame = args.size() > 1 ? args[1] : "";
@@ -462,6 +472,7 @@ void AutoHighlights::Load(const std::string& path)
     requestedFile_ = path;
     holdPending_ = false;
     pendingSeek_.reset();
+    speedChange_.reset();
     endSeconds_.reset();
     StopLogs();
     view_.reset();
@@ -568,11 +579,17 @@ void AutoHighlights::EnforceView()
     ++viewReapplied_;
 }
 
-void AutoHighlights::Speed(const std::string& factor)
+void AutoHighlights::Speed(const std::string& factor, const std::string& from)
 {
+    speedChange_.reset();
     const auto speed = ParseNumber<float>(factor);
     if (!speed || !(*speed >= kMinSpeed && *speed <= kNormalSpeed)) {
         SetEvent(kSpeedCommand, "error: invalid speed");
+        return;
+    }
+    const auto seconds = ParseNumber<float>(from);
+    if (!from.empty() && !(seconds && *seconds >= 0)) {
+        SetEvent(kSpeedCommand, "error: invalid time");
         return;
     }
     auto viewer = Viewer();
@@ -580,14 +597,30 @@ void AutoHighlights::Speed(const std::string& factor)
         SetEvent(kSpeedCommand, "error: not in replay");
         return;
     }
+    if (seconds) {
+        speedChange_ = SpeedChange{*speed, *seconds};
+        SetEvent(kSpeedCommand, "speed_scheduled");
+        return;
+    }
     viewer.SetSlomo(*speed);
     SetEvent(kSpeedCommand, "speed_requested");
+}
+
+void AutoHighlights::ApplySpeedChange()
+{
+    if (!speedChange_) return;
+    auto viewer = Viewer();
+    auto server = viewer ? gameWrapper->GetGameEventAsReplay() : ReplayServerWrapper(0, 0, 0);
+    if (!server || server.GetReplayTimeElapsed() < speedChange_->fromSeconds) return;
+    viewer.SetSlomo(speedChange_->factor);
+    speedChange_.reset();
 }
 
 void AutoHighlights::Seek(const char* command, SeekTarget target)
 {
     StopLogs();
     pendingSeek_.reset();
+    speedChange_.reset();
     endSeconds_.reset();
     auto viewer = Viewer();
     auto server = viewer ? gameWrapper->GetGameEventAsReplay() : ReplayServerWrapper(0, 0, 0);
@@ -674,6 +707,7 @@ void AutoHighlights::Exit()
 {
     holdPending_ = false;
     pendingSeek_.reset();
+    speedChange_.reset();
     endSeconds_.reset();
     StopLogs();
     view_.reset();
@@ -691,6 +725,7 @@ void AutoHighlights::OnTick()
 {
     ApplyPendingHold();
     FinishPendingSeek();
+    ApplySpeedChange();
     PauseAtEnd();
     EnforceView();
     WriteLogSamples();

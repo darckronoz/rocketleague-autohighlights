@@ -71,10 +71,19 @@ def test_sets_the_speed_and_the_director_camera(game):
     assert rocket_league.sent == ['autohighlights_speed "0.5"', "autohighlights_director"]
 
 
+def test_schedules_a_speed(game):
+    rocket_league = game({"last_event": "sought"}, {"last_event": "speed_scheduled"})
+
+    rocket_league.schedule_speed(0.5, 99)
+
+    assert rocket_league.sent == ['autohighlights_speed "0.5" "99.000"']
+
+
 @pytest.mark.parametrize(("command", "message"), [
     (lambda game: game.seek(2000), "did not jump to frame 2000"),
     (lambda game: game.seek_time(73), "did not jump to 73.0 s"),
     (lambda game: game.set_speed(0.5), "Could not set the replay's speed to 0.5"),
+    (lambda game: game.schedule_speed(0.5, 99), "Could not set the replay's speed to 0.5"),
     (lambda game: game.director(), "Could not use the director camera"),
 ])
 @pytest.mark.parametrize("status", [{"last_event": "error: not in replay"}, {"view": {"player": "x", "ok": True}}])

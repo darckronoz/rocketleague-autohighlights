@@ -16,25 +16,33 @@ from video_log import FrameTick, FrameTime, frame_time, read_frame_log
 
 # How much longer than it should a segment may take to play before it counts as stuck.
 SEGMENT_MARGIN_SECONDS = 30
+NORMAL_SPEED = 1.0
+SLOW_SPEED = 0.5
 
 
 @dataclass(frozen=True)
 class Segment:
-    """A part of a replay, in seconds of the replay's clock, and the speed to play it at."""
+    """A part of a replay, in seconds of the replay's clock. It plays at normal speed, and in slow motion from
+    `slow_from` on, if given."""
 
     start: float
     end: float
-    speed: float = 1.0
+    slow_from: float | None = None
 
     @property
     def max_seconds(self) -> float:
-        return (self.end - self.start) / self.speed + SEGMENT_MARGIN_SECONDS
+        slow = 0.0 if self.slow_from is None else self.end - self.slow_from
+        return self.end - self.start - slow + slow / SLOW_SPEED + SEGMENT_MARGIN_SECONDS
 
 
-def goal_segment(goal_seconds: float, before: float, after: float, replay_start: float, speed: float = 1.0) -> Segment:
+def goal_segment(goal_seconds: float, before: float, after: float, replay_start: float,
+                 slow_before: float | None = None) -> Segment:
     """The part of a replay around a goal at `goal_seconds` of its clock, from `before` seconds before it, or from the
-    replay's start if it has less, to `after` seconds after it."""
-    return Segment(max(goal_seconds - before, replay_start), goal_seconds + after, speed)
+    replay's start if it has less, to `after` seconds after it. With `slow_before`, it is in slow motion from that many
+    seconds before the goal."""
+    start = max(goal_seconds - before, replay_start)
+    slow_from = None if slow_before is None else max(goal_seconds - slow_before, start)
+    return Segment(start, goal_seconds + after, slow_from)
 
 
 @dataclass(frozen=True)
@@ -83,7 +91,10 @@ def record_segment(rocket_league: RocketLeague, obs: ObsRecorder, segment: Segme
     rocket_league.seek_time(segment.start)
     # A jump resets the game's camera, so the view is set after it.
     show()
-    rocket_league.set_speed(segment.speed)
+    # The segment before may have left the replay in slow motion.
+    rocket_league.set_speed(NORMAL_SPEED)
+    if segment.slow_from is not None:
+        rocket_league.schedule_speed(SLOW_SPEED, segment.slow_from)
     game_window.focus()
     obs.wait_for_capture()
 

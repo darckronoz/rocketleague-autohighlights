@@ -215,10 +215,17 @@ class RocketLeague:
 
     def set_speed(self, factor: float) -> None:
         """Play the replay at this speed, from 0.1 to 1 (normal), until it is left."""
-        self.send(f'{SPEED_COMMAND} "{factor}"')
-        status = wait_for_status(
-            lambda s: is_error(s) or abs(s.get("speed", 0) - factor) < SPEED_TOLERANCE, SPEED_TIMEOUT_SECONDS
-        )
+        self._speed(f'{SPEED_COMMAND} "{factor}"', factor,
+                    lambda s: abs(s.get("speed", 0) - factor) < SPEED_TOLERANCE)
+
+    def schedule_speed(self, factor: float, from_seconds: float) -> None:
+        """set_speed() once the replay gets to a time of its clock. A jump or another speed cancels it."""
+        self._speed(f'{SPEED_COMMAND} "{factor}" "{from_seconds:.3f}"', factor,
+                    lambda s: s["last_event"] == "speed_scheduled")
+
+    def _speed(self, command: str, factor: float, done: Callable[[dict], bool]) -> None:
+        self.send(command)
+        status = wait_for_status(lambda s: is_error(s) or done(s), SPEED_TIMEOUT_SECONDS)
         if status is None or is_error(status):
             raise ReplayFailed(f"Could not set the replay's speed to {factor}. Last status: {status or read_status()}")
 

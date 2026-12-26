@@ -1,6 +1,6 @@
 """Record goals of a replay as segments, and measure it, for the study of issue #44. Never touches the DB.
 
-study_segments.py <output folder> <replay file> <goal number>[,<goal number>...] [player|director|both]
+study_segments.py <output folder> <replay file> <goal number>[,<goal number>...] [<way>,...]
 """
 
 import json
@@ -21,8 +21,8 @@ from obs import ObsRecorder
 from segments import goal_segment, record_segment
 
 SETTINGS_FILE = Path(__file__).resolve().parent.parent / "settings.toml"
-# Name: seconds before the goal, after it, and the speed.
-WAYS = {"player": (27.0, 2.9, 1.0), "director": (12.0, 2.9, 0.5)}
+# Name: seconds before the goal, after it, and before it in slow motion.
+WAYS = {"player": (27.0, 2.9, None), "replay3": (3.0, 2.9, 1.0), "replay5": (5.0, 2.9, 1.0)}
 
 
 def timed(times: dict[str, float], name: str, step: Callable):
@@ -35,7 +35,7 @@ def timed(times: dict[str, float], name: str, step: Callable):
 def main() -> None:
     out, replay_file = Path(sys.argv[1]), Path(sys.argv[2])
     numbers = [int(number) for number in sys.argv[3].split(",")]
-    way = sys.argv[4] if len(sys.argv) > 4 else "both"
+    ways = sys.argv[4].split(",") if len(sys.argv) > 4 else list(WAYS)
     settings = RendererSettings(**tomllib.loads(SETTINGS_FILE.read_text(encoding="utf-8"))["renderer"])
     out.mkdir(parents=True, exist_ok=True)
     if shutil.disk_usage(out).free < settings.min_free_disk_bytes:
@@ -55,10 +55,10 @@ def main() -> None:
                 goal = replay.goals.goals[number - 1]
                 scorer = match_scorer(goal, replay.players, replay.goals.uncertain_teams()).player
                 goal_seconds = rocket_league.seek(goal.frame)
-                for name in WAYS if way == "both" else (way,):
-                    before, after, speed = WAYS[name]
-                    segment = goal_segment(goal_seconds, before, after, replay.start_seconds, speed)
-                    show = rocket_league.director if name == "director" else lambda: rocket_league.view(scorer)
+                for name in ways:
+                    before, after, slow_before = WAYS[name]
+                    segment = goal_segment(goal_seconds, before, after, replay.start_seconds, slow_before)
+                    show = (lambda: rocket_league.view(scorer)) if name == "player" else rocket_league.director
                     started = time.monotonic()
                     clip = record_segment(rocket_league, obs, segment, goal.frame, show, settings)
                     total = time.monotonic() - started

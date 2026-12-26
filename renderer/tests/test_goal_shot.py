@@ -51,6 +51,11 @@ def test_the_last_touch_before_the_goal_counts():
     assert shot(*states, goal_frame=3) == GoalShot(3, Surface.AIR, 900, 0)
 
 
+@pytest.mark.parametrize("counter", ["last_touch_frame", "touches"])
+def test_a_touch_only_one_counter_has_counts(counter):
+    assert shot(GROUND, touched(GROUND), touched(AIR), touched(AIR) | {counter: 2}) == GoalShot(3, Surface.AIR, 900, 0)
+
+
 def test_counts_a_reset_the_scorer_touched_the_ball_after():
     assert shot(GROUND, AIR, RESET, touched(RESET), touched(AIR), touched(AIR), touched(AIR, 2)).resets == 1
 

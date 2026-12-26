@@ -15,7 +15,7 @@ On each run it:
 5. Follows that pro in player view, using their own camera settings and ball cam, as they played.
    - The replay controls and name tags are hidden.
    - The scoreboard, the clock and the pro's boost meter stay.
-6. Brings Rocket League to the foreground, starts recording and resumes the replay. From then on, the plugin logs every player's boost, the followed pro's car, the ball and the camera, and the replay frame shown, on every frame the game draws.
+6. Brings Rocket League to the foreground, starts recording and resumes the replay. From then on, the plugin logs every player's boost, the followed pro's car, the ball and the camera, the replay frame shown, and [every player's car](#how-a-goal-was-scored), on every frame the game draws.
 7. When the replay ends, it stops recording and saves the video as `<folders.renders>/<ballchasing_id>.mp4`: at the size and frame rate of `[renderer]` in `settings.toml` (2560x1440 at 60 fps in the example), H.264, with game sound. Then it goes back to the main menu.
    - Next to the video it saves the boost log as `<ballchasing_id>.boost.csv`, with the players in `replay_players` order. The editor draws its HUD from it. See the editor's [boost timeline](../editor/README.md#boost-timeline).
    - It also saves the POV log as `<ballchasing_id>.pov.csv`. The metadata job picks the thumbnail's moment from it. See its [POV timeline](../metadata/README.md#pov-timeline).
@@ -94,6 +94,28 @@ The file is UTF-8 JSON:
 | `timing` | How the replay played: the frames log's ticks, the first and last recorded replay frame, the largest gap between game frames, frame skips, backward jumps, the longest pause, and how long the log ran before and after the stop |
 | `recorded_player_goals` | The goals `credited` to the followed pro, or null if the capture is incomplete, and the goals `ballchasing` counts for them. The renderer warns if they differ |
 
+## Segments
+
+`segments.py` records only a part of a replay, such as a goal, without playing the rest. The job doesn't use it yet: it is for the "Top 20 goals" videos. The study of [#44](https://github.com/darckronoz/rocketleague-autohighlights/issues/44) tested it on four matches.
+
+`goal_segment` gives the part around a goal, and `record_segment` jumps to it, sets the view and the speed, records it and leaves the replay paused, ready for the next one of the same match. The view is a player's (`RocketLeague.view`) or the game's director camera, with no HUD (`RocketLeague.director`). What to know:
+
+- **Times are the replay's own clock** (`replay_seconds` in the plugin's status), never frames. Replays have from about 22 to 119 frames per second, whatever `record_fps` says.
+- **The clock skips ahead about 8 s after a goal**, over the goal replay the players saw. The game shows its `REPLAY` overlay 3.01 s after the goal, so a segment should end before that.
+- **The plugin pauses the replay on the segment's end.** The video goes on for a moment with a still picture (`Clip.still_seconds`), to trim. A replay that got to its end can't jump anymore, so the plugin also pauses before its last frame.
+- **A jump** takes about 0.5 s, forwards or backwards. The game can't finish it while the replay is paused, and it resets the camera.
+- **The director camera** often shows other cars than the scorer's.
+
+## How a goal was scored
+
+While a replay plays, the plugin also logs every player's car in `autohighlights_cars.csv`. The job doesn't save it yet. `goal_shot.py` tells from it, for the scorer's last touch before a goal, what the car was on (the ground, a wall or nothing), its height, and the flip resets since it was last on the arena:
+
+- **A reset** is 3 or more wheels on something while none is on the arena, with the ball next to the car. It counts if the scorer touches the ball again after it, or flips into it.
+- **A touch** is when either of the game's two counters goes up. Each misses some, and some replays have only one.
+- The log must be of a replay played at normal speed.
+
+The game's own flags for jumps and flips don't change in a replay, so they are of no use.
+
 ## Setup
 
 Once per PC:
@@ -165,7 +187,7 @@ To check OBS, it switches OBS to the `autohighlights` profile and scene collecti
 
 ## Tests
 
-Finding the player in a replay, the timing of the boost, POV and frames logs, and the goal events have unit tests:
+Finding the player in a replay, the timing of the boost, POV and frames logs, the goal events, the commands to the game, the segments and how a goal was scored have unit tests:
 
 ```powershell
 .venv-win\Scripts\pip install -r requirements-dev.txt

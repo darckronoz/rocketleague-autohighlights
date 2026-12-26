@@ -7,11 +7,12 @@ import math
 from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import StrEnum
+from typing import Self
 
 from errors import CaptureProblem
 
 LOG_COLUMNS = ["unix_seconds", "frame", "ball_x", "ball_y", "ball_z"]
-CAR_FIELDS = ["x", "y", "z", "on_wall", "wheels", "world_wheels", "dodging", "last_touch_frame"]
+CAR_FIELDS = ["x", "y", "z", "on_wall", "wheels", "world_wheels", "dodging", "last_touch_frame", "touches"]
 # With this many wheels on something, the game gives the car its flip back.
 RESET_WHEELS = 3
 # The wheels can only be on the ball if the car's center is this near the ball's, in Unreal units: the ball's radius is
@@ -32,7 +33,8 @@ class Surface(StrEnum):
 @dataclass(frozen=True)
 class CarSample:
     """A player's car on one frame the game drew. `wheels` is how many wheels are on anything, the ball included,
-    `world_wheels` how many are on the arena, and `last_touch_frame` goes up while the car touches the ball."""
+    `world_wheels` how many are on the arena. `last_touch_frame` goes up while the car touches the ball, and `touches`
+    with each touch, a few frames later. Each misses some touches, and `touches` stays at 0 in some replays."""
 
     unix_seconds: float
     frame: int
@@ -44,12 +46,16 @@ class CarSample:
     world_wheels: int
     dodging: bool
     last_touch_frame: int
+    touches: int
 
     @property
     def surface(self) -> Surface:
         if not self.world_wheels:
             return Surface.AIR
         return Surface.WALL if self.on_wall else Surface.GROUND
+
+    def touched_since(self, before: Self) -> bool:
+        return self.last_touch_frame > before.last_touch_frame or self.touches > before.touches
 
     @property
     def wheels_on_ball(self) -> bool:
@@ -91,13 +97,13 @@ def read_cars_log(log: str, player_key: str) -> list[CarSample]:
 def parse_sample(values: Sequence[str]) -> CarSample | None:
     """The sample in the values of LOG_COLUMNS and CAR_FIELDS, or None if the car is out of play."""
     seconds, frame, *ball = values[:len(LOG_COLUMNS)]
-    *location, on_wall, wheels, world_wheels, dodging, last_touch = values[len(LOG_COLUMNS):]
+    *location, on_wall, wheels, world_wheels, dodging, last_touch, touches = values[len(LOG_COLUMNS):]
     if not any(location):
         return None
     center = [float(value) for value in location]
     distance = math.dist(center, [float(value) for value in ball]) if any(ball) else None
     return CarSample(float(seconds), int(frame), center[2], distance, on_wall == "1", int(wheels), int(world_wheels),
-                     dodging == "1", int(last_touch))
+                     dodging == "1", int(last_touch), int(touches))
 
 
 def reset_times(samples: Sequence[CarSample]) -> list[float]:
@@ -118,7 +124,7 @@ def goal_shot(samples: Sequence[CarSample], goal_frame: int) -> GoalShot:
     before it in the samples, as when they start too late."""
     before = [sample for sample in samples if sample.frame <= goal_frame]
     touch = next((index for index in range(len(before) - 1, 0, -1)
-                  if before[index].last_touch_frame > before[index - 1].last_touch_frame), None)
+                  if before[index].touched_since(before[index - 1])), None)
     if touch is None:
         raise CaptureProblem(f"The cars log has no touch by the scorer before the goal at frame {goal_frame}.")
     hit = before[touch]

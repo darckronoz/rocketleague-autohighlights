@@ -315,7 +315,7 @@ For developers: `--job <name>` runs one job once, with the settings of `settings
 .venv-win\Scripts\python run_pipeline.py --job shorts_upload    # uploads the oldest ready short to YouTube
 ```
 
-The jobs are `scraper`, `downloader`, `renderer`, `editor`, `metadata`, `uploader` and `cleaner`, then `shorts`, `shorts_metadata` and `shorts_upload`, the editor, the metadata job and the uploader for the shorts only, which need `shorts.enabled`, and `top`: the renderer for the clips of a "Top 20 goals" video (see the [renderer](../renderer/README.md#tops)). A job takes the first match or video in line for it, as in a run. The scraper needs `--count N`, how many videos to find the replays of. `--videos` doesn't go with `--job`.
+The jobs are `scraper`, `downloader`, `renderer`, `editor`, `metadata`, `uploader` and `cleaner`, then `shorts`, `shorts_metadata` and `shorts_upload` (the editor, the metadata job and the uploader for the shorts only, which need `shorts.enabled`), and `top` (the renderer for the clips of a "Top 20 goals" video, see [its README](../renderer/README.md#tops)). A job takes the first match or video in line for it, as in a run. The scraper needs `--count N`, how many videos to find the replays of. `--videos` doesn't go with `--job`.
 
 ## UI
 

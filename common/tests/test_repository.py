@@ -1,24 +1,17 @@
 """The repository on a real Postgres. Skipped unless REPOSITORY_TEST_DSN says how to reach a server, such as a
 throwaway container (see README.md). The tests make a database of their own there and drop it at the end."""
 
-import os
 import re
-from collections.abc import Iterator
-from contextlib import contextmanager
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 from uuid import uuid4
 
 import psycopg
 import pytest
-from psycopg import sql
-from psycopg.conninfo import conninfo_to_dict, make_conninfo
 
 from autohighlights_common.highlights import (
     CaptureState,
     FrameTimeStatus,
-    GoalCapture,
     GoalScore,
     HighlightRepository,
     MatchGoals,
@@ -26,7 +19,6 @@ from autohighlights_common.highlights import (
     PendingShortUpload,
     ProcessingShort,
     ReplayEvent,
-    ReplayPlayer,
     ScorerMatch,
     Short,
     ShortCounts,
@@ -50,29 +42,41 @@ from autohighlights_common.matches import (
     MatchFile,
     MatchFolder,
     MatchPlayer,
-    MatchStats,
     MatchStatus,
     Player,
-    PlayerStats,
     ProPlayer,
-    Replay,
 )
 from autohighlights_common.repository import MatchRepository
 from autohighlights_common.settings import EditorJobSettings
 from autohighlights_common.testing import example_settings
 from autohighlights_common.videos import VideoQueue, VideoStatus
 
-DSN = os.getenv("REPOSITORY_TEST_DSN")
-MIGRATIONS = Path(__file__).resolve().parents[2] / "db" / "migrations"
+from builders import (
+    DSN,
+    MIGRATIONS,
+    NOW,
+    PLAYLIST,
+    POTATO,
+    TOM,
+    capture,
+    goal,
+    migrate,
+    new_database,
+    render,
+    replay,
+    save,
+    stats,
+    table_columns,
+    upload,
+    video,
+)
+
 SHORTS_MIGRATION = MIGRATIONS / "20261221180000_add_shorts.sql"
 ONE_SHORT_PER_MATCH_MIGRATION = MIGRATIONS / "20261222180000_one_short_per_match.sql"
 SHORT_UPLOADS_MIGRATION = MIGRATIONS / "20261223000000_add_short_uploads.sql"
 GOAL_SCORES_MIGRATION = MIGRATIONS / "20261226220000_add_goal_scores.sql"
+TOPS_MIGRATION = MIGRATIONS / "20261226230000_add_tops.sql"
 PLAYER_ACCOUNTS_MIGRATION = MIGRATIONS / "20261222200000_add_player_accounts.sql"
-NOW = datetime(2026, 12, 16, 12, tzinfo=timezone.utc)
-SEASON, PLAYLIST = 24, "ranked-doubles"
-TOM = ProPlayer("tom", "steam", "1", "blue", on_winning_team=True)
-POTATO = ProPlayer("Potato", "steam", "2", "orange")
 # A pro of no listed player.
 STRANGER = ProPlayer("stranger", "steam", "9", "orange")
 # What the scraper takes, with tom and Potato listed.
@@ -80,101 +84,9 @@ ELIGIBLE = Eligibility((TOM.account_id, POTATO.account_id), (PLAYLIST, PRIVATE_P
                        120)
 # The accounts of a private match, 2 on each team.
 FOUR = tuple(sorted(f"steam:{number}" for number in range(1, 5)))
-TOM_IN_REPLAY = ReplayPlayer("Steam|1|0", "tom", "blue", "steam", "1", "")
 SHORTS = example_settings(EditorJobSettings).shorts
 
 pytestmark = pytest.mark.skipif(not DSN, reason="REPOSITORY_TEST_DSN is not set")
-
-
-@contextmanager
-def new_database() -> Iterator[str]:
-    """A new, empty database on the test server, as its DSN. It is dropped at the end."""
-    name = f"autohighlights_test_{uuid4().hex}"
-    with psycopg.connect(DSN, autocommit=True) as server:
-        server.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))
-        try:
-            yield make_conninfo(DSN, dbname=name)
-        finally:
-            server.execute(sql.SQL("DROP DATABASE {} WITH (FORCE)").format(sql.Identifier(name)))
-
-
-def migrate(dsn: str, *migrations: Path, down: bool = False) -> None:
-    """Apply each migration's up section, or its down section, as dbmate does."""
-    with psycopg.connect(dsn) as connection:
-        for migration in migrations:
-            up, rollback = migration.read_text(encoding="utf-8").split("-- migrate:down")
-            connection.execute(rollback if down else up)
-
-
-@pytest.fixture(scope="module")
-def database() -> Iterator[dict]:
-    """A new database with every migration applied, as connection settings."""
-    with new_database() as dsn:
-        migrate(dsn, *sorted(MIGRATIONS.glob("*.sql")))
-        settings = conninfo_to_dict(dsn)
-        yield {"host": settings["host"], "port": int(settings.get("port", 5432)), "dbname": settings["dbname"],
-               "user": settings["user"], "password": settings["password"]}
-
-
-@pytest.fixture
-def matches(database) -> Iterator[MatchRepository]:
-    with MatchRepository(**database) as repository:
-        repository._connection.execute("TRUNCATE matches, videos, match_files, video_files, replay_events, shorts, "
-                                       "short_plays RESTART IDENTITY")
-        yield repository
-
-
-@pytest.fixture
-def highlights(database, matches) -> Iterator[HighlightRepository]:
-    with HighlightRepository(**database) as repository:
-        yield repository
-
-
-def replay(*pros: ProPlayer, hours_ago: float = 1, seconds: int = 300, game: str | None = None,
-           season: int = SEASON, playlist: str = PLAYLIST, accounts: tuple[str, ...] | None = None) -> Replay:
-    replay_id = str(uuid4())
-    return Replay(replay_id, f"https://example/{replay_id}", pros or (TOM,), playlist, season,
-                  NOW - timedelta(hours=hours_ago), seconds, game or replay_id, accounts)
-
-
-def upload(game: Replay, seconds_later: int, seconds: int | None = None,
-           accounts: tuple[str, ...] | None = None) -> Replay:
-    """Another replay of the game's players, with IDs of its own, played `seconds_later`."""
-    replay_id = str(uuid4())
-    return replace(game, ballchasing_id=replay_id, download_url=f"https://example/{replay_id}",
-                   rocket_league_id=replay_id, played_at=game.played_at + timedelta(seconds=seconds_later),
-                   duration_seconds=seconds or game.duration_seconds, player_accounts=accounts or game.player_accounts)
-
-
-def save(matches: MatchRepository, *replays: Replay) -> list[int]:
-    for each in replays:
-        assert matches.save_replay(each)
-    return [matches._connection.execute("SELECT id FROM matches WHERE ballchasing_id = %s",
-                                        (each.ballchasing_id,)).fetchone()[0] for each in replays]
-
-
-def video(matches: MatchRepository, count: int = 2, player: ProPlayer = TOM) -> tuple[int, list[int]]:
-    ids = save(matches, *(replay(player) for _ in range(count)))
-    return matches.create_video(player, ids), ids
-
-
-def stats(score: int, goals: int = 0) -> MatchStats:
-    return MatchStats(False, (PlayerStats("steam", "1", "blue", score=score, goals=goals),))
-
-
-def goal(order: int, **changes) -> ReplayEvent:
-    """A goal of tom's, timed on the video, with `changes`."""
-    return replace(ReplayEvent(order, 300 * order, "tom", "blue", ScorerMatch.RESOLVED, TOM_IN_REPLAY, True,
-                               FrameTimeStatus.OK, -300.0 + 60 * order), **changes)
-
-
-def capture(*events: ReplayEvent, token: str | None = None, problem: str | None = None) -> GoalCapture:
-    return GoalCapture(token or uuid4().hex, 1, events, problem)
-
-
-def render(matches: MatchRepository, match_id: int, score: int = 0, goals: GoalCapture | None = None) -> str | None:
-    matches.mark_downloaded(match_id, stats(score))
-    return matches.mark_rendered(match_id, [MatchPlayer("tom", "blue", pov=True)], goals or capture())
 
 
 def edited_video(matches: MatchRepository) -> int:
@@ -1060,15 +972,10 @@ def test_a_play_s_match_is_always_its_short_s(matches, highlights):
         )
 
 
-def table_columns(dsn: str, table: str) -> set[str]:
-    with psycopg.connect(dsn) as connection:
-        return {name for (name,) in connection.execute(
-            "SELECT column_name FROM information_schema.columns WHERE table_name = %s", (table,)).fetchall()}
-
-
 def test_the_shorts_migrations_roll_back_and_apply_again():
     with new_database() as dsn:
         migrate(dsn, *sorted(MIGRATIONS.glob("*.sql")))
+        migrate(dsn, TOPS_MIGRATION, down=True)
         migrate(dsn, SHORT_UPLOADS_MIGRATION, down=True)
         migrate(dsn, ONE_SHORT_PER_MATCH_MIGRATION, down=True)
         assert {"video_id", "match_id"} & table_columns(dsn, "shorts") == {"video_id"}

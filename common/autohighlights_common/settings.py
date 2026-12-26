@@ -31,6 +31,8 @@ MAX_CAPTION_LENGTH = 2000
 MAX_SHORT_HASHTAGS = 4
 # A hashtag: # and then letters, digits or underscores.
 HASHTAG = re.compile(r"#\w+")
+# The fewest chapters YouTube splits a video into, as its help said in December 2026. A top has one per goal.
+MIN_CHAPTERS = 3
 # The longest player name a short's fallback caption is checked for: the longest name Steam allows.
 LONGEST_PLAYER_NAME = 32
 # The most goals a short's titles are checked for: two digits.
@@ -399,6 +401,13 @@ class ShortsSettings(Section):
                              f"{SHORTEST_PLAY_HEADROOM_SECONDS} s under max_seconds ({self.max_seconds})")
         check_aspect_ratio(self.width, self.height, 9, 16, "The short's size", "720x1280 or 1080x1920")
         return self
+
+
+class TopSettings(Section):
+    """The "Top 20 goals" videos, made of the best goals of the uploaded videos."""
+
+    # How many goals a top has. It is picked once this many wait for one.
+    goals: Annotated[int, Field(ge=MIN_CHAPTERS)]
 
 
 class MomentRules(Section):

@@ -25,6 +25,7 @@ from autohighlights_common.settings import (
     ScraperSettings,
     Section,
     ShortsSettings,
+    TopSettings,
     UploaderSettings,
     error_details,
     utf16_length,
@@ -150,6 +151,7 @@ class Settings(Section):
     editor: EditorSettings
     metadata: MetadataSettings
     uploader: UploaderSettings
+    top: TopSettings
     shorts: ShortsSettings
 
     @model_validator(mode="after")

@@ -262,6 +262,7 @@ class RendererSettings(Section):
     min_free_disk_gb: PositiveInt
     sound_check_seconds: PositiveInt
     max_replay_minutes: PositiveInt
+    min_aerial_height: Annotated[float, Field(ge=0)]
 
     @model_validator(mode="after")
     def video_is_16_by_9(self) -> Self:

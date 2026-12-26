@@ -24,10 +24,14 @@ STATUS_FILE = BAKKESMOD_DIR / "data" / "autohighlights_status.json"
 BOOST_LOG_FILE = BAKKESMOD_DIR / "data" / "autohighlights_boost.csv"
 POV_LOG_FILE = BAKKESMOD_DIR / "data" / "autohighlights_pov.csv"
 FRAMES_LOG_FILE = BAKKESMOD_DIR / "data" / "autohighlights_frames.csv"
+CARS_LOG_FILE = BAKKESMOD_DIR / "data" / "autohighlights_cars.csv"
 PLUGIN_NAME = "autohighlights"
-PLUGIN_VERSION = "1.4.1"
+PLUGIN_VERSION = "1.5.0"
 LOAD_COMMAND = "autohighlights_load"
 VIEW_COMMAND = "autohighlights_view"
+DIRECTOR_COMMAND = "autohighlights_director"
+SPEED_COMMAND = "autohighlights_speed"
+SEEK_COMMAND = "autohighlights_seek"
 RELEASE_COMMAND = "autohighlights_release"
 EXIT_COMMAND = "autohighlights_exit"
 DEFAULT_RCON_PORT = 9002
@@ -38,7 +42,11 @@ PLUGIN_READY_TIMEOUT_SECONDS = 15
 EXIT_TIMEOUT_SECONDS = 30
 LOAD_TIMEOUT_SECONDS = 60
 VIEW_TIMEOUT_SECONDS = 10
+SPEED_TIMEOUT_SECONDS = 10
+SEEK_TIMEOUT_SECONDS = 30
 RELEASE_TIMEOUT_SECONDS = 10
+SEEK_TOLERANCE_FRAMES = 5
+SPEED_TOLERANCE = 0.001
 END_MARGIN_FRAMES = 2
 NEAR_END_RATIO = 0.95
 END_STALL_SECONDS = 3
@@ -191,8 +199,37 @@ class RocketLeague:
             last = status or read_status()
             raise ReplayFailed(f"Could not follow {player.describe()} in the replay. Last status: {last}")
 
+    def director(self) -> None:
+        """Show the replay from the automatic director camera, with no HUD."""
+        self.send(DIRECTOR_COMMAND)
+        status = wait_for_status(
+            lambda s: is_error(s) or (s["view"] is not None and not s["view"]["player"] and s["view"]["ok"]),
+            VIEW_TIMEOUT_SECONDS,
+        )
+        if status is None or is_error(status):
+            raise ReplayFailed(f"Could not use the director camera. Last status: {status or read_status()}")
+
+    def set_speed(self, factor: float) -> None:
+        """Play the replay at this speed, from 0.1 to 1 (normal), until it is left."""
+        self.send(f'{SPEED_COMMAND} "{factor}"')
+        status = wait_for_status(
+            lambda s: is_error(s) or abs(s.get("speed", 0) - factor) < SPEED_TOLERANCE, SPEED_TIMEOUT_SECONDS
+        )
+        if status is None or is_error(status):
+            raise ReplayFailed(f"Could not set the replay's speed to {factor}. Last status: {status or read_status()}")
+
+    def seek(self, frame: int) -> None:
+        """Pause the replay on a frame, before or after the one it shows, until release(). This closes the logs."""
+        self.send(f'{SEEK_COMMAND} "{frame}"')
+        status = wait_for_status(
+            lambda s: is_error(s) or (s["last_event"] == "sought" and abs(s["frame"] - frame) <= SEEK_TOLERANCE_FRAMES),
+            SEEK_TIMEOUT_SECONDS,
+        )
+        if status is None or is_error(status):
+            raise ReplayFailed(f"The replay did not jump to frame {frame}. Last status: {status or read_status()}")
+
     def release(self, token: str) -> None:
-        """Resume the replay that load() left paused. The plugin writes `token`, letters and digits only, into the
+        """Resume the replay that load() or seek() left paused. The plugin writes `token`, letters and digits only, into the
         frames log, so the log of this attempt can't be mistaken for an older one."""
         self.send(f'{RELEASE_COMMAND} "{token}"')
         status = wait_for_status(
@@ -207,6 +244,9 @@ class RocketLeague:
     def pov_log(self) -> str:
         return read_log(POV_LOG_FILE, "POV")
 
+    def cars_log(self) -> str:
+        return read_log(CARS_LOG_FILE, "cars")
+
     def frames_log(self) -> str | None:
         """The frames log, or None if there is none. Unlike the other logs, the render doesn't need it: without it,
         the match only gives no shorts."""
@@ -216,8 +256,13 @@ class RocketLeague:
             return None
 
     def wait_for_end(self, check: Callable[[], None], max_seconds: int) -> tuple[float, ...]:
-        """Block until the replay finishes playing, calling `check` on every poll. Returns the game's frame rate
-        from each status written during playback. A replay still playing after `max_seconds` counts as stuck.
+        """wait_for_frame() until the replay finishes playing."""
+        return self.wait_for_frame(None, check, max_seconds)
+
+    def wait_for_frame(self, end_frame: int | None, check: Callable[[], None], max_seconds: int) -> tuple[float, ...]:
+        """Block until the replay has shown `end_frame`, or finishes playing, calling `check` on every poll. Returns
+        the game's frame rate from each status written during playback. A replay still playing after `max_seconds`
+        counts as stuck.
 
         The last frames sometimes stop advancing short of num_frames, so a stall near the end also counts
         as the end. A stall earlier means playback is stuck.
@@ -241,7 +286,7 @@ class RocketLeague:
             frame, total = status["frame"], status["num_frames"]
             if not status["in_replay"]:
                 raise ReplayFailed(f"Rocket League left the replay at frame {last_frame}.")
-            if total > 0 and frame >= total - END_MARGIN_FRAMES:
+            if total > 0 and frame >= total - END_MARGIN_FRAMES or end_frame is not None and frame >= end_frame:
                 return tuple(game_fps.values())
 
             if status["view"] and status["view"]["ok"]:
@@ -249,7 +294,7 @@ class RocketLeague:
             else:
                 view_lost_since = view_lost_since or now
                 if now - view_lost_since >= VIEW_LOST_SECONDS:
-                    raise ReplayFailed(f"Lost the pro's view at frame {frame} of {total}: {status['view']}")
+                    raise ReplayFailed(f"Lost the view at frame {frame} of {total}: {status['view']}")
 
             if frame != last_frame:
                 last_frame, last_change = frame, now

@@ -89,9 +89,10 @@ def record_segment(rocket_league: RocketLeague, obs: ObsRecorder, segment: Segme
     seconds = obs.recorded_seconds()
     # The logs are timed back from here, where the video ends.
     stopped_at = time.time()
-    video = obs.stop()
-    frames = obs.frame_stats() - frames_before
-    # Any jump closes the logs.
+    recording = obs.request_stop()
+    # Any jump closes the logs. It can't wait for OBS: a replay that gets to its end can't jump anymore.
     rocket_league.seek(goal_frame)
+    video = obs.finish(recording)
+    frames = obs.frame_stats() - frames_before
     ticks = read_frame_log(rocket_league.frames_log(), token, stopped_at)
     return Clip(video, seconds, frame_time(ticks, goal_frame, stopped_at), ticks, stopped_at, frames, game_fps)

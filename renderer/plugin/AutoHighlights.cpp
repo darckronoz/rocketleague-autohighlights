@@ -43,7 +43,8 @@
 //       frame shown on each game frame.
 //   autohighlights_cars.csv: the replay frame shown, the ball, and every player's car, with the kCarsLogHeader columns
 //       and then the kCarsLogFields of each player, named "<player key>:<field>". Units and empty fields are as in
-//       autohighlights_pov.csv.
+//       autohighlights_pov.csv. wheels is how many wheels are on anything, the ball included, and world_wheels how many
+//       are on the arena. last_touch_frame is the game's own count of frames when the car last touched the ball.
 
 #include <bakkesmod/plugin/bakkesmodplugin.h>
 #include <bakkesmod/wrappers/includes.h>
@@ -90,8 +91,7 @@ constexpr const char* kPovLogHeader =
     "camera_x,camera_y,camera_z,camera_pitch,camera_yaw,camera_roll,camera_fov";
 constexpr const char* kCarsLogHeader = "unix_seconds,frame,ball_x,ball_y,ball_z";
 constexpr const char* kCarsLogFields[] = {
-    "x", "y", "z", "pitch", "yaw", "roll", "on_ground", "on_wall", "wheels", "world_wheels", "jumped", "double_jumped",
-    "has_flip", "dodging", "last_touch_frame", "touches",
+    "x", "y", "z", "on_wall", "wheels", "world_wheels", "dodging", "last_touch_frame",
 };
 constexpr int kCarFields = 8;
 constexpr int kBallFields = 3;
@@ -894,12 +894,9 @@ void AutoHighlights::WriteCarsSample(const std::vector<PriWrapper>& pris, Replay
         }
         auto dodge = car.GetDodgeComponent();
         WriteVector(out, car.GetLocation());
-        WriteRotator(out, car.GetRotation());
-        out << ',' << (car.IsOnGround() ? 1 : 0) << ',' << (car.IsOnWall() ? 1 : 0)
+        out << ',' << (car.IsOnWall() ? 1 : 0)
             << ',' << car.GetNumWheelContacts() << ',' << car.GetNumWheelWorldContacts()
-            << ',' << (car.GetbJumped() ? 1 : 0) << ',' << (car.GetbDoubleJumped() ? 1 : 0)
-            << ',' << (car.HasFlip() ? 1 : 0) << ',' << (dodge && dodge.GetbActive() ? 1 : 0)
-            << ',' << car.GetLastBallTouchFrame() << ',' << PriWrapper(*pri).GetBallTouches();
+            << ',' << (dodge && dodge.GetbActive() ? 1 : 0) << ',' << car.GetLastBallTouchFrame();
     }
     out << '\n';
 }

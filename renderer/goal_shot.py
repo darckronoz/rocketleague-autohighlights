@@ -11,7 +11,7 @@ from enum import StrEnum
 from errors import CaptureProblem
 
 LOG_COLUMNS = ["unix_seconds", "frame", "ball_x", "ball_y", "ball_z"]
-CAR_FIELDS = ["x", "y", "z", "on_wall", "wheels", "world_wheels", "touches"]
+CAR_FIELDS = ["x", "y", "z", "on_wall", "wheels", "world_wheels", "dodging", "last_touch_frame"]
 # With this many wheels on something, the game gives the car its flip back.
 RESET_WHEELS = 3
 # The wheels can only be on the ball if the car's center is this near the ball's, in Unreal units: the ball's radius is
@@ -19,8 +19,8 @@ RESET_WHEELS = 3
 MAX_BALL_DISTANCE = 200.0
 # The wheels may lose and find the ball again as it rolls over them. Contacts nearer than this are the same one.
 SAME_CONTACT_SECONDS = 0.25
-# The game counts a touch some frames after it happens: past this, a touch isn't the one that gave the reset.
-TOUCH_DELAY_SECONDS = 0.15
+# A touch this soon after the wheels leave the ball is still the one that gave the reset, unless the car flips into it.
+SAME_TOUCH_SECONDS = 0.15
 
 
 class Surface(StrEnum):
@@ -31,8 +31,8 @@ class Surface(StrEnum):
 
 @dataclass(frozen=True)
 class CarSample:
-    """A player's car on one frame the game drew. `touches` is how many times they have touched the ball in the match,
-    `wheels` how many wheels are on anything, the ball included, and `world_wheels` how many are on the arena."""
+    """A player's car on one frame the game drew. `wheels` is how many wheels are on anything, the ball included,
+    `world_wheels` how many are on the arena, and `last_touch_frame` goes up while the car touches the ball."""
 
     unix_seconds: float
     frame: int
@@ -42,7 +42,8 @@ class CarSample:
     on_wall: bool
     wheels: int
     world_wheels: int
-    touches: int
+    dodging: bool
+    last_touch_frame: int
 
     @property
     def surface(self) -> Surface:
@@ -90,13 +91,13 @@ def read_cars_log(log: str, player_key: str) -> list[CarSample]:
 def parse_sample(values: Sequence[str]) -> CarSample | None:
     """The sample in the values of LOG_COLUMNS and CAR_FIELDS, or None if the car is out of play."""
     seconds, frame, *ball = values[:len(LOG_COLUMNS)]
-    *location, on_wall, wheels, world_wheels, touches = values[len(LOG_COLUMNS):]
+    *location, on_wall, wheels, world_wheels, dodging, last_touch = values[len(LOG_COLUMNS):]
     if not any(location):
         return None
     center = [float(value) for value in location]
     distance = math.dist(center, [float(value) for value in ball]) if any(ball) else None
     return CarSample(float(seconds), int(frame), center[2], distance, on_wall == "1", int(wheels), int(world_wheels),
-                     int(touches))
+                     dodging == "1", int(last_touch))
 
 
 def reset_times(samples: Sequence[CarSample]) -> list[float]:
@@ -117,11 +118,17 @@ def goal_shot(samples: Sequence[CarSample], goal_frame: int) -> GoalShot:
     before it in the samples, as when they start too late."""
     before = [sample for sample in samples if sample.frame <= goal_frame]
     touch = next((index for index in range(len(before) - 1, 0, -1)
-                  if before[index].touches > before[index - 1].touches), None)
+                  if before[index].last_touch_frame > before[index - 1].last_touch_frame), None)
     if touch is None:
         raise CaptureProblem(f"The cars log has no touch by the scorer before the goal at frame {goal_frame}.")
     hit = before[touch]
     takeoff = next((index for index in range(touch, -1, -1) if before[index].world_wheels), -1) + 1
-    # A reset the scorer didn't touch the ball after is no part of the shot.
-    resets = [end for end in reset_times(before[takeoff:touch + 1]) if hit.unix_seconds - end > TOUCH_DELAY_SECONDS]
+    flight = before[takeoff:touch + 1]
+
+    def used(reset_end: float) -> bool:
+        """Whether the last touch came after the reset, not with it."""
+        return hit.unix_seconds - reset_end > SAME_TOUCH_SECONDS or any(
+            sample.dodging for sample in flight if sample.unix_seconds > reset_end)
+
+    resets = [end for end in reset_times(flight) if used(end)]
     return GoalShot(hit.frame, hit.surface, round(hit.height, 1), len(resets))

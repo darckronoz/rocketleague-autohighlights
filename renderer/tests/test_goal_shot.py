@@ -35,7 +35,7 @@ def shot(*states: dict, goal_frame: int = GOAL_FRAME) -> GoalShot:
 
 
 def touched(state: dict, touches: int = 1) -> dict:
-    return state | {"touches": touches}
+    return state | {"last_touch_frame": touches}
 
 
 @pytest.mark.parametrize(("state", "surface", "height"), [
@@ -67,6 +67,10 @@ def test_wheels_that_lose_the_ball_for_a_moment_are_one_reset():
 
 def test_a_reset_from_the_last_touch_itself_doesnt_count():
     assert shot(GROUND, AIR, AIR, RESET, touched(RESET), touched(AIR)).resets == 0
+
+
+def test_a_reset_flipped_into_the_ball_at_once_counts():
+    assert shot(GROUND, AIR, RESET, touched(RESET), touched(AIR, 2) | {"dodging": 1}).resets == 1
 
 
 def test_a_reset_before_landing_doesnt_count():

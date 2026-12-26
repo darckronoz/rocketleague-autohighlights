@@ -1,5 +1,6 @@
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
+from uuid import UUID
 
 import pytest
 
@@ -14,6 +15,7 @@ from autohighlights_common.highlights import (
 from autohighlights_common.matches import Player
 from autohighlights_common.tops import TopGoal, best_goals_first, popularity_of
 
+REPLAY_ID = UUID(int=1)
 NOW = datetime(2026, 12, 26, 12, tzinfo=timezone.utc)
 ZEN = Player("Zen", "steam", "11")
 DARK = Player("Dark", "epic", "ABcd")
@@ -29,7 +31,8 @@ def event(event_id: int = 1, order: int = 1, points: int = 1, height: float = 10
 
 
 def top_goal(popularity: int | None = 1, hours_ago: float = 0, **changes) -> TopGoal:
-    return TopGoal(event(**changes), 1, NOW - timedelta(hours=hours_ago), popularity)
+    return TopGoal(event(**changes), 1, REPLAY_ID, "https://example/replay", NOW - timedelta(hours=hours_ago),
+                   popularity)
 
 
 @pytest.mark.parametrize("better, worse", [
@@ -73,4 +76,4 @@ def test_the_recorded_player_is_told_by_their_video_when_the_game_gives_no_id():
 @pytest.mark.parametrize("change", [{"score": None}, {"id": None}])
 def test_a_top_only_takes_saved_goals_with_a_score(change):
     with pytest.raises(ValueError, match="only has saved goals"):
-        TopGoal(replace(event(), **change), 1, NOW, 1)
+        TopGoal(replace(event(), **change), 1, REPLAY_ID, "https://example/replay", NOW, 1)

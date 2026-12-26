@@ -2,8 +2,10 @@
 tables store them."""
 
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
+from enum import StrEnum
+from uuid import UUID
 
 from autohighlights_common.database import Database
 from autohighlights_common.highlights import EVENT_COLUMNS, EventType, ReplayEvent, to_event
@@ -30,13 +32,41 @@ USABLE_GOALS = f"""
 """
 
 
+# The columns `_to_goal` reads after a goal's popularity.
+GOAL_COLUMNS = f"matches.id, matches.ballchasing_id, matches.download_url, matches.played_at, {EVENT_COLUMNS}"
+
+
+class ClipView(StrEnum):
+    """The clips a top shows of each goal, in the order they play."""
+
+    # From the scorer's view, at normal speed.
+    PLAYER = "player"
+    # From the director camera, in slow motion around the goal.
+    REPLAY = "replay"
+
+
+@dataclass(frozen=True)
+class TopClip:
+    """A clip of a goal, as recorded: its file and, from the scorer's view, its boost log, as names in folders.renders.
+    What to show of it goes from `start_to_end` to `stop_to_end`, with the goal at `goal_to_end`, all in seconds counted
+    back from the end of the file."""
+
+    video: str
+    boost: str | None
+    start_to_end: float
+    goal_to_end: float
+    stop_to_end: float
+
+
 @dataclass(frozen=True)
 class TopGoal:
-    """A goal of a top. `popularity` is its scorer's position in the scraper's list of players when it was picked, from
-    1, or None if they weren't in it."""
+    """A goal of a top, and its match's replay: its ballchasing ID and where to download it. `popularity` is its
+    scorer's position in the scraper's list of players when it was picked, from 1, or None if they weren't in it."""
 
     event: ReplayEvent
     match_id: int
+    ballchasing_id: UUID
+    download_url: str
     played_at: datetime
     popularity: int | None
 
@@ -145,6 +175,55 @@ class TopRepository(Database):
         if dropped != 1:
             raise LookupError(f"Goal {event_id} is not in an unfinished top {top_id}.")
 
+    def drop_match_goals(self, top_id: int, match_id: int, reason: str) -> int:
+        """`drop_goal` with every goal of the match the top still has, as when its replay is gone. Returns how many
+        there were."""
+        return self._connection.execute(
+            """
+            UPDATE top_goals SET drop_reason = %s FROM tops, replay_events
+            WHERE tops.id = top_goals.top_id AND tops.uploaded_at IS NULL AND tops.id = %s
+              AND replay_events.id = top_goals.event_id AND replay_events.match_id = %s
+              AND top_goals.drop_reason IS NULL
+            """,
+            (reason, top_id, match_id),
+        ).rowcount
+
+    def add_render_attempt(self, event_id: int) -> int:
+        """Count a failed try at recording a top's goal and return how many there have been. Raises LookupError if the
+        goal is in no top."""
+        row = self._connection.execute(
+            "UPDATE top_goals SET render_attempts = render_attempts + 1 WHERE event_id = %s RETURNING render_attempts",
+            (event_id,),
+        ).fetchone()
+        if row is None:
+            raise LookupError(f"Goal {event_id} is in no top.")
+        return row[0]
+
+    def save_clip(self, event_id: int, view: ClipView, clip: TopClip) -> None:
+        """Save a clip of a top's goal, in place of the one it had, if any."""
+        self._connection.execute(
+            """
+            INSERT INTO top_clips (event_id, view, video, boost, start_to_end, goal_to_end, stop_to_end)
+            VALUES (%s, %s, %s, %s, %s, %s, %s)
+            ON CONFLICT (event_id, view) DO UPDATE
+            SET video = excluded.video, boost = excluded.boost, start_to_end = excluded.start_to_end,
+                goal_to_end = excluded.goal_to_end, stop_to_end = excluded.stop_to_end, created_at = now()
+            """,
+            (event_id, view.value, clip.video, clip.boost, clip.start_to_end, clip.goal_to_end, clip.stop_to_end),
+        )
+
+    def clips(self, top_id: int) -> dict[tuple[int, ClipView], TopClip]:
+        """The clips recorded of the top's goals, dropped or not, by the goal's event ID and the view."""
+        rows = self._connection.execute(
+            """
+            SELECT top_clips.event_id, view, video, boost, start_to_end, goal_to_end, stop_to_end
+            FROM top_clips JOIN top_goals ON top_goals.event_id = top_clips.event_id
+            WHERE top_goals.top_id = %s
+            """,
+            (top_id,),
+        ).fetchall()
+        return {(event_id, ClipView(view)): TopClip(*clip) for event_id, view, *clip in rows}
+
     def mark_uploaded(self, top_id: int) -> None:
         """Record that YouTube has the top, so the next one can be picked. Raises LookupError unless it is
         unfinished."""
@@ -156,18 +235,16 @@ class TopRepository(Database):
 
     def _usable_goals(self, listed: Sequence[Player]) -> list[TopGoal]:
         rows = self._connection.execute(
-            f"SELECT matches.id, matches.played_at, videos.player, {EVENT_COLUMNS} {USABLE_GOALS}",
+            f"SELECT videos.player, {GOAL_COLUMNS} {USABLE_GOALS}",
         ).fetchall()
-        goals = [(match_id, played_at, Player.from_dict(player), to_event(*event))
-                 for match_id, played_at, player, *event in rows]
-        return [TopGoal(event, match_id, played_at, popularity_of(event, recorded, listed))
-                for match_id, played_at, recorded, event in goals]
+        goals = [(Player.from_dict(player), _to_goal(None, *goal)) for player, *goal in rows]
+        return [replace(goal, popularity=popularity_of(goal.event, recorded, listed)) for recorded, goal in goals]
 
     def _goals_of(self, top_id: int) -> list[TopGoal]:
         """The top's goals that weren't dropped."""
         rows = self._connection.execute(
             f"""
-            SELECT matches.id, matches.played_at, top_goals.popularity, {EVENT_COLUMNS}
+            SELECT top_goals.popularity, {GOAL_COLUMNS}
             FROM top_goals
             JOIN replay_events ON replay_events.id = top_goals.event_id
             JOIN matches ON matches.id = replay_events.match_id
@@ -175,10 +252,14 @@ class TopRepository(Database):
             """,
             (top_id,),
         ).fetchall()
-        return [TopGoal(to_event(*event), match_id, played_at, popularity)
-                for match_id, played_at, popularity, *event in rows]
+        return [_to_goal(*row) for row in rows]
 
     def _add_goals(self, top_id: int, goals: Iterable[TopGoal]) -> None:
         with self._connection.cursor() as cursor:
             cursor.executemany("INSERT INTO top_goals (top_id, event_id, popularity) VALUES (%s, %s, %s)",
                                [(top_id, goal.event.id, goal.popularity) for goal in goals])
+
+
+def _to_goal(popularity: int | None, match_id: int, ballchasing_id: UUID, download_url: str, played_at: datetime,
+             *event) -> TopGoal:
+    return TopGoal(to_event(*event), match_id, ballchasing_id, download_url, played_at, popularity)

@@ -2,6 +2,7 @@
 
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from uuid import uuid4
 
 import psycopg
@@ -9,12 +10,13 @@ import pytest
 
 from autohighlights_common.highlights import GoalScore, ReplayEvent, ReplayPlayer, ShotSurface
 from autohighlights_common.repository import MatchRepository
-from autohighlights_common.tops import Top, TopRepository
+from autohighlights_common.tops import ClipView, Top, TopClip, TopRepository
 from autohighlights_common.videos import VideoStatus
 
 from builders import DSN, MIGRATIONS, POTATO, TOM, capture, goal, migrate, new_database, render, table_columns, video
 
 TOPS_MIGRATION = MIGRATIONS / "20261226230000_add_tops.sql"
+TOP_CLIPS_MIGRATION = MIGRATIONS / "20261226235500_add_top_clips.sql"
 LISTED = (TOM, POTATO)
 UNLISTED = ReplayPlayer("Steam|9|0", "stranger", "orange", "steam", "9", "")
 
@@ -135,6 +137,64 @@ def test_a_dropped_goal_s_place_goes_to_the_next_one(matches, tops):
         tops.drop_goal(top.id + 1, top.goals[0].event.id, "Another top.")
 
 
+def test_every_goal_of_a_match_whose_replay_is_gone_is_dropped(matches, tops):
+    _, gone = uploaded(matches, *numbered(3))
+    _, kept = uploaded(matches, *numbered(3))
+    top = tops.next_top(2, LISTED)
+
+    assert tops.drop_match_goals(top.id, gone, "Its replay is gone.") == 3
+
+    assert {each.match_id for each in (*tops.next_top(2, LISTED).goals, *tops.next_top(2, LISTED).replacements)} == {
+        kept}
+    assert tops.drop_match_goals(top.id, gone, "Again.") == 0
+
+
+def test_a_goal_says_where_its_replay_is(matches, tops):
+    _, match_id = uploaded(matches, *numbered(1))
+    replay_id, url = matches._connection.execute("SELECT ballchasing_id, download_url FROM matches").fetchone()
+
+    goal = tops.next_top(1, LISTED).goals[0]
+
+    assert (goal.match_id, goal.ballchasing_id, goal.download_url) == (match_id, replay_id, url)
+
+
+PLAYER_CLIP = TopClip("a.mp4", "a.boost.csv", -30.5, -3.4, -0.5)
+REPLAY_CLIP = TopClip("b.mp4", None, -10.3, -6.3, -0.5)
+
+
+def test_the_clips_of_a_goal_are_kept_by_view_and_change_nothing_else(matches, tops):
+    uploaded(matches, *numbered(3))
+    top = tops.next_top(2, LISTED)
+    rows = [matches._connection.execute(f"SELECT * FROM {table}").fetchall() for table in ("matches", "videos")]
+    first, second = (each.event.id for each in top.goals)
+    tops.save_clip(first, ClipView.PLAYER, PLAYER_CLIP)
+    tops.save_clip(first, ClipView.REPLAY, replace(REPLAY_CLIP, video="old.mp4"))
+    tops.save_clip(first, ClipView.REPLAY, REPLAY_CLIP)
+    tops.save_clip(second, ClipView.REPLAY, REPLAY_CLIP)
+    assert [tops.add_render_attempt(second), tops.add_render_attempt(second)] == [1, 2]
+    tops.drop_goal(top.id, second, "It never played.")
+
+    assert tops.clips(top.id) == {(first, ClipView.PLAYER): PLAYER_CLIP, (first, ClipView.REPLAY): REPLAY_CLIP,
+                                  (second, ClipView.REPLAY): REPLAY_CLIP}
+    assert tops.clips(top.id + 1) == {}
+    assert rows == [matches._connection.execute(f"SELECT * FROM {table}").fetchall() for table in ("matches", "videos")]
+    with pytest.raises(LookupError):
+        tops.add_render_attempt(first + 1000)
+
+
+@pytest.mark.parametrize("view, clip", [
+    (ClipView.PLAYER, replace(PLAYER_CLIP, boost=None)), (ClipView.REPLAY, replace(REPLAY_CLIP, boost="b.csv")),
+    (ClipView.REPLAY, replace(REPLAY_CLIP, video="../b.mp4")), (ClipView.REPLAY, replace(REPLAY_CLIP, stop_to_end=0.1)),
+    (ClipView.REPLAY, replace(REPLAY_CLIP, start_to_end=-6)), (ClipView.REPLAY, replace(REPLAY_CLIP, goal_to_end=-0.5)),
+])
+def test_the_db_refuses_a_clip_that_cant_be_shown(matches, tops, view, clip):
+    uploaded(matches, *numbered(1))
+    goal = tops.next_top(1, LISTED).goals[0]
+
+    with pytest.raises(psycopg.errors.CheckViolation, match="top_clips_"):
+        tops.save_clip(goal.event.id, view, clip)
+
+
 def test_a_top_without_replacements_takes_only_the_goals_it_needs_from_newer_videos(matches, tops):
     uploaded(matches, *numbered(3))
     top = tops.next_top(3, LISTED)
@@ -217,6 +277,8 @@ def test_the_tops_migration_only_rolls_back_while_no_top_is_on_youtube():
         migrate(dsn, *sorted(MIGRATIONS.glob("*.sql")))
         with psycopg.connect(dsn) as connection:
             connection.execute("INSERT INTO tops (number, goal_count, uploaded_at) VALUES (1, 20, now())")
+        migrate(dsn, TOP_CLIPS_MIGRATION, down=True)
+        assert "render_attempts" not in table_columns(dsn, "top_goals")
         with pytest.raises(psycopg.errors.RaiseException, match="tops that are on YouTube"):
             migrate(dsn, TOPS_MIGRATION, down=True)
 
@@ -224,5 +286,5 @@ def test_the_tops_migration_only_rolls_back_while_no_top_is_on_youtube():
             connection.execute("UPDATE tops SET uploaded_at = NULL")
         migrate(dsn, TOPS_MIGRATION, down=True)
         assert not table_columns(dsn, "tops") | table_columns(dsn, "top_goals")
-        migrate(dsn, TOPS_MIGRATION)
-        assert table_columns(dsn, "top_goals")
+        migrate(dsn, TOPS_MIGRATION, TOP_CLIPS_MIGRATION)
+        assert "render_attempts" in table_columns(dsn, "top_goals") and table_columns(dsn, "top_clips")

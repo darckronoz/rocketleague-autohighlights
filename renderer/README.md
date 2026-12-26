@@ -77,7 +77,7 @@ Zero goals in a 0-0 match is a complete capture.
 
 The renderer also saves the capture in the DB, in the transaction that marks the match `rendered`, from what it got of the goals, not by reading the file back (see the [DB](../db/README.md#goals-and-shorts)):
 - the attempt's token as the match's `render_token`, the file's version as `events_version`, and the problem, if any, as `goal_capture_problem`
-- each goal of a complete capture as a row of `replay_events`
+- each goal of a complete capture as a row of `replay_events`, with its [points](#how-a-goal-was-scored)
 
 If the DB refuses the goals, the match is still `rendered`: the renderer saves none of them, and their problem starts with `Saving the goals failed:`. It prints it as a `Warning:`. The render and the full video go on.
 
@@ -109,11 +109,26 @@ The file is UTF-8 JSON:
 
 ## How a goal was scored
 
-While a replay plays, the plugin also logs every player's car in `autohighlights_cars.csv`. The job doesn't save it yet. `goal_shot.py` tells from it, for the scorer's last touch before a goal, what the car was on (the ground, a wall or nothing), its height, and the flip resets since it was last on the arena:
+Each goal gets points, for the "Top 20 goals" videos. While a replay plays, the plugin also logs every player's car in `autohighlights_cars.csv`. `goal_shot.py` tells from it, for the scorer's last touch since the previous goal, what the car was on (the ground, a wall or nothing), its height, and the flip resets since it was last on the arena:
 
 - **A reset** is 3 or more wheels on something while none is on the arena, with the ball next to the car. It counts if the scorer touches the ball again after it, or flips into it.
 - **A touch** is when either of the game's two counters goes up. Each misses some, and some replays have only one.
-- The log must be of a replay played at normal speed.
+- The log must be of a replay played at normal speed. It isn't kept: a match's is about 21 MB.
+
+| The last touch | Points |
+|---|---|
+| On the ground, or on a wall at any height | 1 |
+| In the air, lower than `min_aerial_height` (300 units in the example) | 1 |
+| In the air, from that height | 2 |
+| In the air after flip resets, at any height | 2, and 1 more for each reset |
+
+The job saves them with each goal in `replay_events`, never in the events file (see the [DB](../db/README.md#each-matchs-goals)). A goal has a problem instead of points, and can't be in a top, if:
+- its scorer isn't known (see [goal events](#goal-events))
+- the log has no touch of theirs since the previous goal
+- the log is missing, malformed, or ends before the recording did, as one left from an earlier render does
+- anything else went wrong scoring the goals, with its traceback on stderr
+
+The job prints it as a `Warning:`. The goals, their times, the shorts and the full video aren't affected.
 
 The game's own flags for jumps and flips don't change in a replay, so they are of no use.
 

@@ -63,6 +63,8 @@ The renderer saves what it got of the goals in the transaction that marks the ma
 - The scorer: `scorer_name` and `scorer_team` as the replay lists them, `scorer_match` (`resolved`, `ambiguous`, `not_found` or `uncertain_team`), and `scorer`, the replay player credited, only when resolved.
 - `by_recorded_player`: the followed pro scored it. Only a resolved goal can be theirs.
 - `time_status` (`ok`, `outside_span` or `unavailable`), `seconds_to_end`, when it shows in the render counted back from its end, only when `ok`, and `time_reason`, only when not.
+- `points`, for the "Top 20 goals" videos, and where they come from: `shot_surface` (`ground`, `wall` or `air`), `shot_height` and `shot_resets`, at the scorer's last touch (see [how a goal was scored](../renderer/README.md#how-a-goal-was-scored)). All four are set, or none.
+- `score_problem`: why a goal has no points. A goal saved before 2026-12-26 has neither: it was never scored.
 
 A render's goals are saved once: `(match_id, render_token, event_type, event_order)` is unique, so a retry never adds a goal twice. The rows of earlier renders stay, because a finished short may use them, and the shorts only read those of the match's current `render_token`. The cleaner never deletes them: they stay for later highlights. No row is marked as used, so a goal can feed a short and later another compilation.
 

@@ -100,6 +100,9 @@ min_free_disk_gb = 20
 sound_check_seconds = 15
 # A replay still playing after this long counts as stuck.
 max_replay_minutes = 30
+# For the "Top 20 goals" videos: a goal hit in the air is an aerial from this high (a car on the ground is about
+# 17 high, the crossbar 643). With a flip reset it is one at any height. The goals already saved keep their points.
+min_aerial_height = 300.0
 
 # The edit: the boost HUD over the gameplay, the intro and the end card.
 [editor]

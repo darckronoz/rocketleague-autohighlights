@@ -2,11 +2,11 @@
 
 import unicodedata
 from collections import Counter
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from typing import Self
 
-from autohighlights_common.highlights import GoalCapture, ReplayEvent, ReplayPlayer, ScorerMatch
+from autohighlights_common.highlights import GoalCapture, GoalScore, ReplayEvent, ReplayPlayer, ScorerMatch
 
 from errors import CaptureProblem
 from video_log import FrameTime, TimingDiagnostics, frame_time, read_frame_log, timing_diagnostics
@@ -183,8 +183,11 @@ def events_document(attempt: Attempt, recorded: ReplayPlayer, capture: Capture,
     }
 
 
-def goal_capture(capture: Capture, token: str) -> GoalCapture:
-    """`capture` as the DB saves it, for the render attempt released with `token`."""
+def goal_capture(capture: Capture, token: str,
+                 scores: Mapping[int, GoalScore | CaptureProblem] | None = None) -> GoalCapture:
+    """`capture` as the DB saves it, for the render attempt released with `token`. `scores` has each goal's score, or
+    why it has none, by its order."""
+    scores = scores or {}
     return GoalCapture(token, EVENTS_VERSION, tuple(
         ReplayEvent(
             order=event.order,
@@ -197,6 +200,9 @@ def goal_capture(capture: Capture, token: str) -> GoalCapture:
             time_status=event.time.status,
             seconds_to_end=event.time.seconds_to_end,
             time_reason=event.time.reason,
+            score=score if isinstance(score, GoalScore) else None,
+            score_problem=str(score) if isinstance(score, CaptureProblem) else None,
         )
         for event in capture.goals
+        for score in (scores.get(event.order),)
     ), capture.problem)

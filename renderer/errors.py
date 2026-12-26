@@ -14,5 +14,5 @@ class ReplayRejected(Exception):
 
 
 class CaptureProblem(Exception):
-    """The replay's goals, or when they happen in the video, can't be trusted. The render is fine and the full video goes
-    on, but the match gives no shorts."""
+    """The replay's goals, when they happen in the video, or how one was scored can't be trusted. The render is fine and
+    the full video goes on, but the match gives no shorts, or the goal has no points."""

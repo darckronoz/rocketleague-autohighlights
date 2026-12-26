@@ -19,6 +19,7 @@ from autohighlights_common.highlights import (
     CaptureState,
     FrameTimeStatus,
     GoalCapture,
+    GoalScore,
     HighlightRepository,
     MatchGoals,
     PackagedShort,
@@ -38,6 +39,7 @@ from autohighlights_common.highlights import (
     ShortSources,
     ShortStage,
     ShortState,
+    ShotSurface,
     SkipReason,
     SourcePlay,
 )
@@ -65,6 +67,7 @@ MIGRATIONS = Path(__file__).resolve().parents[2] / "db" / "migrations"
 SHORTS_MIGRATION = MIGRATIONS / "20261221180000_add_shorts.sql"
 ONE_SHORT_PER_MATCH_MIGRATION = MIGRATIONS / "20261222180000_one_short_per_match.sql"
 SHORT_UPLOADS_MIGRATION = MIGRATIONS / "20261223000000_add_short_uploads.sql"
+GOAL_SCORES_MIGRATION = MIGRATIONS / "20261226220000_add_goal_scores.sql"
 PLAYER_ACCOUNTS_MIGRATION = MIGRATIONS / "20261222200000_add_player_accounts.sql"
 NOW = datetime(2026, 12, 16, 12, tzinfo=timezone.utc)
 SEASON, PLAYLIST = 24, "ranked-doubles"
@@ -546,6 +549,53 @@ def test_a_complete_capture_saves_every_goal_with_its_credit_and_its_time(matche
     match_goals = highlights.match_goals(match_id)
     assert (match_goals.match_id, match_goals.state, match_goals.problem) == (match_id, CaptureState.COMPLETE, None)
     assert saved(match_goals.goals) == list(goals)
+
+
+def test_each_goal_keeps_its_score_or_why_it_has_none(matches, highlights):
+    _, (match_id, _) = video(matches)
+    goals = [goal(1, score=GoalScore(ShotSurface.AIR, 864.2, 2, 4)),
+             goal(2, score=GoalScore(ShotSurface.WALL, 700.0, 0, 1)),
+             goal(3, score_problem="The cars log ends before the recording did."), goal(4)]
+
+    assert render(matches, match_id, goals=capture(*goals)) is None
+
+    assert saved(highlights.match_goals(match_id).goals) == goals
+
+
+@pytest.mark.parametrize("change", [
+    "points = NULL", "shot_surface = NULL", "shot_height = NULL", "shot_resets = NULL", "points = 0",
+    "shot_resets = -1", "shot_surface = 'ceiling'", "shot_height = 'NaN'", "shot_height = 'Infinity'",
+    "score_problem = 'why'", "scorer_match = 'not_found', scorer = NULL, by_recorded_player = false",
+])
+def test_a_goal_s_score_is_whole_and_its_scorer_known(matches, change):
+    _, (match_id, _) = video(matches)
+    render(matches, match_id, goals=capture(goal(1, score=GoalScore(ShotSurface.AIR, 864.2, 1, 3))))
+
+    with pytest.raises(psycopg.errors.CheckViolation, match="replay_events_"):
+        matches._connection.execute(f"UPDATE replay_events SET {change}")
+
+
+def test_the_goal_scores_migration_keeps_the_goals_either_way():
+    with new_database() as dsn:
+        migrate(dsn, *sorted(set(MIGRATIONS.glob("*.sql")) - {GOAL_SCORES_MIGRATION}))
+        with psycopg.connect(dsn) as connection:
+            connection.execute("INSERT INTO matches (ballchasing_id, download_url, pro_players) "
+                               "VALUES (%s, 'https://example/replay', '[]')", (uuid4(),))
+            connection.execute("INSERT INTO replay_events (match_id, render_token, event_type, event_order, frame, "
+                               "scorer_name, scorer_team, scorer_match, by_recorded_player, time_status, "
+                               "seconds_to_end) VALUES (1, %s, 'goal', 1, 300, 'tom', 'blue', 'not_found', false, "
+                               "'ok', -40)", (uuid4().hex,))
+        columns = table_columns(dsn, "replay_events")
+
+        migrate(dsn, GOAL_SCORES_MIGRATION)
+        with psycopg.connect(dsn) as connection:
+            assert connection.execute("SELECT count(*), count(points), count(score_problem) FROM replay_events"
+                                      ).fetchone() == (1, 0, 0)
+
+        migrate(dsn, GOAL_SCORES_MIGRATION, down=True)
+        assert table_columns(dsn, "replay_events") == columns
+        with psycopg.connect(dsn) as connection:
+            assert connection.execute("SELECT count(*) FROM replay_events").fetchone() == (1,)
 
 
 def test_a_match_without_goals_is_a_complete_capture(matches, highlights):

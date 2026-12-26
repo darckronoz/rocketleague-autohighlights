@@ -1,6 +1,7 @@
 """The goals of each rendered match, which the renderer gets from the game, and the shorts made of them, as the
 `replay_events`, `shorts` and `short_plays` tables, and the goal capture columns of `matches`, store them."""
 
+import math
 import secrets
 from collections.abc import Collection, Iterator, Sequence
 from contextlib import contextmanager
@@ -25,7 +26,9 @@ if TYPE_CHECKING:
 EVENT_COLUMNS = ("replay_events.id, replay_events.event_type, replay_events.event_order, replay_events.frame, "
                  "replay_events.scorer_name, replay_events.scorer_team, replay_events.scorer_match, "
                  "replay_events.scorer, replay_events.by_recorded_player, replay_events.time_status, "
-                 "replay_events.seconds_to_end, replay_events.time_reason")
+                 "replay_events.seconds_to_end, replay_events.time_reason, replay_events.shot_surface, "
+                 "replay_events.shot_height, replay_events.shot_resets, replay_events.points, "
+                 "replay_events.score_problem")
 # The columns `_to_short` reads.
 SHORT_COLUMNS = ("id, match_id, short_key, state, settings, layout, skip_reason, attempts, failed_stage, error, "
                  "video_path, width, height, fps, duration_seconds, size_bytes, metadata")
@@ -55,6 +58,14 @@ class FrameTimeStatus(StrEnum):
     OUTSIDE_SPAN = "outside_span"
     # In the video, but when exactly can't be told.
     UNAVAILABLE = "unavailable"
+
+
+class ShotSurface(StrEnum):
+    """What the scorer's car was on when they hit the ball."""
+
+    GROUND = "ground"
+    WALL = "wall"
+    AIR = "air"
 
 
 class EventType(StrEnum):
@@ -153,11 +164,27 @@ class ReplayPlayer(JsonbEntry):
 
 
 @dataclass(frozen=True)
+class GoalScore:
+    """How a goal was scored, by the scorer's last touch before it, and its points for the "Top 20 goals" videos: what
+    their car was on, how high its center was, in Unreal units, and how many flip resets they had got in that flight."""
+
+    surface: ShotSurface
+    height: float
+    resets: int
+    points: int
+
+    def __post_init__(self) -> None:
+        if not math.isfinite(self.height) or self.resets < 0 or self.points < 1:
+            raise ValueError(f"Not a goal's score: {self}.")
+
+
+@dataclass(frozen=True)
 class ReplayEvent:
     """A goal of a render, numbered from 1 in the order they were scored. The scorer is the name and team the replay
     lists, how they were found among its players, and the player when found. `seconds_to_end` is when it shows in the
-    render, counted back from its end, only when `time_status` is OK, and `time_reason` says why it isn't. `id` is its
-    row's, once saved."""
+    render, counted back from its end, only when `time_status` is OK, and `time_reason` says why it isn't. `score` is how
+    it was scored, or `score_problem` why that can't be told. A goal saved before goals were scored has neither. `id` is
+    its row's, once saved."""
 
     order: int
     frame: int
@@ -169,6 +196,8 @@ class ReplayEvent:
     time_status: FrameTimeStatus
     seconds_to_end: float | None = None
     time_reason: str | None = None
+    score: GoalScore | None = None
+    score_problem: str | None = None
     event_type: EventType = EventType.GOAL
     id: int | None = None
 
@@ -368,14 +397,16 @@ def save_capture(connection: psycopg.Connection, match_id: int, capture: GoalCap
                     """
                     INSERT INTO replay_events (match_id, render_token, event_type, event_order, frame, scorer_name,
                                                scorer_team, scorer_match, scorer, by_recorded_player, time_status,
-                                               seconds_to_end, time_reason)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                                               seconds_to_end, time_reason, shot_surface, shot_height,
+                                               shot_resets, points, score_problem)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                     ON CONFLICT (match_id, render_token, event_type, event_order) DO NOTHING
                     """,
                     [(match_id, capture.token, event.event_type.value, event.order, event.frame, event.scorer_name,
                       event.scorer_team, event.scorer_match.value,
                       Jsonb(event.scorer.to_dict()) if event.scorer else None, event.by_recorded_player,
-                      event.time_status.value, event.seconds_to_end, event.time_reason)
+                      event.time_status.value, event.seconds_to_end, event.time_reason, *_score_values(event.score),
+                      event.score_problem)
                      for event in capture.events],
                 )
         except (psycopg.IntegrityError, psycopg.DataError) as error:
@@ -752,12 +783,21 @@ def _to_short_progress(row: tuple) -> ShortProgress:
                          ShortStage(failed_stage) if failed_stage else None, error)
 
 
+def _score_values(score: GoalScore | None) -> tuple:
+    """A goal's shot_surface, shot_height, shot_resets and points."""
+    return (score.surface.value, score.height, score.resets, score.points) if score else (None,) * 4
+
+
 def _to_event(event_id: int, event_type: str, order: int, frame: int, scorer_name: str, scorer_team: str,
               scorer_match: str, scorer: dict | None, by_recorded_player: bool, time_status: str,
-              seconds_to_end: float | None, time_reason: str | None) -> ReplayEvent:
+              seconds_to_end: float | None, time_reason: str | None, shot_surface: str | None,
+              shot_height: float | None, shot_resets: int | None, points: int | None,
+              score_problem: str | None) -> ReplayEvent:
+    score = GoalScore(ShotSurface(shot_surface), shot_height, shot_resets, points) if points is not None else None
     return ReplayEvent(order, frame, scorer_name, scorer_team, ScorerMatch(scorer_match),
                        ReplayPlayer.from_dict(scorer) if scorer else None, by_recorded_player,
-                       FrameTimeStatus(time_status), seconds_to_end, time_reason, EventType(event_type), event_id)
+                       FrameTimeStatus(time_status), seconds_to_end, time_reason, score, score_problem,
+                       EventType(event_type), event_id)
 
 
 def _to_match_goals(match_id: int, status: str, token: str | None, problem: str | None,

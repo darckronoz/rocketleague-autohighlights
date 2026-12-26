@@ -57,14 +57,14 @@ def job_step(job: str, description: str, *command: str, **env: str) -> Step:
                         *command)
 
 
-def renderer_step(description: str, *args: str) -> Step:
-    """One run of the renderer, with the Windows Python of its own virtual environment, as its README runs it. `args`
-    are added to its command line."""
+def renderer_step(description: str, *args: str, name: str = "renderer", script: str = "render_replay.py") -> Step:
+    """One run of the renderer's `script`, with the Windows Python of its own virtual environment, as its README runs
+    it. `args` are added to its command line."""
     folder = REPO_DIR / "renderer"
     python = folder / ".venv-win" / "Scripts" / "python.exe"
     # Its output is a pipe: -u sends each line as it is printed, and -X utf8 prints player names in any script instead
     # of failing on those that the console's code page lacks.
-    return Step("renderer", description, folder, (str(python), "-X", "utf8", "-u", "render_replay.py", *args))
+    return Step(name, description, folder, (str(python), "-X", "utf8", "-u", script, *args))
 
 
 def run_step(step: Step, log: logging.Logger) -> StepResult:

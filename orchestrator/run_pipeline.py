@@ -96,8 +96,11 @@ STAGES = (
 PROCESSING_CHECK = job_step("uploader", "Checking which uploads YouTube finished processing")
 CLEAN = job_step("cleaner", "Cleaning the files that are no longer needed")
 SCRAPER = "scraper"
+TOP = "top"
+TOP_SCRIPT = "render_top.py"
 # The step of one run of each job for --job, as the pipeline runs it, and of its check. The scraper's takes --count.
-# The last three do only a job's part of the shorts: in a run, the edit stage makes the shorts.
+# The shorts' three do only a job's part of the shorts: in a run, the edit stage makes the shorts. The top's records the
+# clips of a "Top 20 goals" video, which no run does yet.
 JOB_STEPS = {
     stage.step.name: replace(stage.step, description=f"{stage.step.description} the next {stage.queue.noun}")
     for stage in STAGES
@@ -106,11 +109,13 @@ JOB_STEPS = {
     SHORTS: shorts_step(SHORTS, "Making the shorts of the next video"),
     SHORTS_METADATA: shorts_step(SHORTS_METADATA, "Packaging the next short"),
     SHORTS_UPLOAD: shorts_step(SHORTS_UPLOAD, "Uploading the next short"),
+    TOP: renderer_step("Recording the clips of the next top", name=TOP, script=TOP_SCRIPT),
 }
 JOB_CHECKS = {step.name: step for step in CHECKS} | {
     SHORTS: shorts_step(SHORTS, "Checking the editor for the shorts only", CHECK),
     SHORTS_METADATA: shorts_step(SHORTS_METADATA, "Checking the metadata job for the shorts only", CHECK),
     SHORTS_UPLOAD: shorts_step(SHORTS_UPLOAD, "Checking the uploader for the shorts only", CHECK),
+    TOP: renderer_step("Checking the renderer for the tops", CHECK, name=TOP, script=TOP_SCRIPT),
 }
 JOBS = tuple(JOB_CHECKS)
 

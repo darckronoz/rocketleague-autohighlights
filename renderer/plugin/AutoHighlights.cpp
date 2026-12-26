@@ -7,19 +7,32 @@
 //       Follow a player (a key from the status file's players) in player view, which uses that player's own
 //       camera settings and ball cam. The replay controls and name tags are hidden; the scoreboard and the
 //       player's boost meter stay. The view is applied again whenever the game changes it.
-//   autohighlights_release "<attempt token>"
+//   autohighlights_director
+//       Let the replay's automatic director camera choose what to show, with a clean picture: no scoreboard, boost
+//       meter, name tags or replay controls. The view is applied again whenever the game changes it.
+//   autohighlights_speed "<factor>" ["<from seconds>"]
+//       Play the replay at this speed, from 0.1 to 1, until autohighlights_exit. With a time of the replay's clock, the
+//       speed changes once the replay gets there, unless it jumps first.
+//   autohighlights_seek "<replay frame>"
+//       Close the logs, pause the replay and jump to a frame, forwards or backwards, until autohighlights_release.
+//   autohighlights_seek_time "<seconds>"
+//       The same, to a time of the replay's clock, as replay_seconds in the status file.
+//   autohighlights_release "<attempt token>" ["<end seconds>"]
 //       Resume the paused replay, and start the logs. The token, 1 to 64 letters and digits, is written into the frames
-//       log, so the caller can tell its own log from an older one.
+//       log, so the caller can tell its own log from an older one. With an end, a time of the replay's clock, the replay
+//       pauses there, or just before its last frame: a replay that has finished can't jump anymore. The logs go on.
 //   autohighlights_exit
 //       Leave the replay and go back to the main menu. This closes the logs.
 //
 // Every 0.5 s it writes bakkesmod/data/autohighlights_status.json so the renderer can follow the replay.
 // load_count increases with every autohighlights_load, so a caller can tell its own result from older ones.
 // game_fps is how many frames the game drew per second over the last 0.5 s.
+// replay_seconds is the replay's clock at the frame shown, or -1. It runs with the play, and skips ahead over what the
+// replay doesn't have, as after each goal. A replay has no fixed number of frames per second, whatever record_fps says.
 // goals lists the replay's goals as its header has them: the replay frame each was scored on, and the scorer's name and
 // team. team_scores is the final score. Both are null while no replay is loaded.
 //
-// From autohighlights_release until autohighlights_exit, it writes three logs in bakkesmod/data, with one row per game
+// From autohighlights_release until autohighlights_seek or autohighlights_exit, it writes four logs in bakkesmod/data, with one row per game
 // frame that starts with the unix time:
 //   autohighlights_boost.csv: a header "unix_seconds,<player key>,..." with the players at the release. Then each
 //       player's boost from 0 to 100, or -1 while their car is out of play: demolished (a replay hides the car until
@@ -30,6 +43,11 @@
 //       ball's while there is no ball in play, as after a goal.
 //   autohighlights_frames.csv: a first row "attempt,<attempt token>", the header "unix_seconds,frame", then the replay
 //       frame shown on each game frame.
+//   autohighlights_cars.csv: the replay frame shown, the ball, and every player's car, with the kCarsLogHeader columns
+//       and then the kCarsLogFields of each player, named "<player key>:<field>". Units and empty fields are as in
+//       autohighlights_pov.csv. wheels is how many wheels are on anything, the ball included, and world_wheels how many
+//       are on the arena. last_touch_frame is the game's own count of frames when the car last touched the ball,
+//       and touches how many times the player has touched it. Each misses some touches, and some replays have no touches.
 
 #include <bakkesmod/plugin/bakkesmodplugin.h>
 #include <bakkesmod/wrappers/includes.h>
@@ -37,23 +55,30 @@
 
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
+#include <iterator>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <system_error>
 #include <vector>
 
-#define AUTOHIGHLIGHTS_VERSION "1.4.1"
+#define AUTOHIGHLIGHTS_VERSION "1.5.0"
 
 namespace {
 
 constexpr const char* kLoadCommand = "autohighlights_load";
 constexpr const char* kViewCommand = "autohighlights_view";
+constexpr const char* kDirectorCommand = "autohighlights_director";
+constexpr const char* kSpeedCommand = "autohighlights_speed";
+constexpr const char* kSeekCommand = "autohighlights_seek";
+constexpr const char* kSeekTimeCommand = "autohighlights_seek_time";
 constexpr const char* kReleaseCommand = "autohighlights_release";
 constexpr const char* kExitCommand = "autohighlights_exit";
 constexpr const char* kTickEvent = "Function Engine.GameViewportClient.Tick";
@@ -61,19 +86,52 @@ constexpr const char* kStatusFileName = "autohighlights_status.json";
 constexpr const char* kBoostLogFileName = "autohighlights_boost.csv";
 constexpr const char* kPovLogFileName = "autohighlights_pov.csv";
 constexpr const char* kFramesLogFileName = "autohighlights_frames.csv";
+constexpr const char* kCarsLogFileName = "autohighlights_cars.csv";
 constexpr const char* kFramesLogHeader = "unix_seconds,frame";
 constexpr size_t kMaxTokenLength = 64;
 constexpr const char* kPovLogHeader =
     "unix_seconds,car_x,car_y,car_z,car_pitch,car_yaw,car_roll,car_on_ground,car_on_wall,ball_x,ball_y,ball_z,"
     "camera_x,camera_y,camera_z,camera_pitch,camera_yaw,camera_roll,camera_fov";
+constexpr const char* kCarsLogHeader = "unix_seconds,frame,ball_x,ball_y,ball_z";
+constexpr const char* kCarsLogFields[] = {
+    "x", "y", "z", "on_wall", "wheels", "world_wheels", "dodging", "last_touch_frame", "touches",
+};
 constexpr int kCarFields = 8;
 constexpr int kBallFields = 3;
 constexpr int kCameraFields = 7;
 constexpr int kOutOfPlay = -1;
 constexpr const char* kPlayerCameraMode = "PlayerView";
+constexpr const char* kDirectorCameraMode = "Camera_Director";
+constexpr const char* kDirectorFocus = "AutoCam";
+constexpr float kNormalSpeed = 1.0f;
+constexpr float kMinSpeed = 0.1f;
+constexpr int kSeekToleranceFrames = 5;
+constexpr float kSeekToleranceSeconds = 0.25f;
+constexpr int kEndMarginFrames = 3;
 // The replay viewer names a followed player's focus "Player_<player key>".
 constexpr const char* kPlayerFocusPrefix = "Player_";
 constexpr auto kStatusInterval = std::chrono::milliseconds(500);
+
+// What the replay viewer must show.
+struct ReplayView
+{
+    std::string cameraMode;
+    std::string focus;
+    bool showMatchInfo;
+};
+
+// Where a jump goes: a replay frame, or a time of the replay's clock.
+struct SpeedChange {
+    float factor;
+    // The time of the replay's clock it starts on.
+    float fromSeconds;
+};
+
+struct SeekTarget
+{
+    std::optional<int> frame;
+    std::optional<float> seconds;
+};
 
 struct ReplayPlayer
 {
@@ -146,6 +204,17 @@ bool ValidToken(const std::string& token)
         && std::all_of(token.begin(), token.end(), [](char c) { return std::isalnum(static_cast<unsigned char>(c)); });
 }
 
+// The whole of `text` as a number, or nothing if it isn't one.
+template <typename Number>
+std::optional<Number> ParseNumber(const std::string& text)
+{
+    Number number{};
+    const auto end = text.data() + text.size();
+    const auto [parsed, error] = std::from_chars(text.data(), end, number);
+    if (error != std::errc{} || parsed != end) return std::nullopt;
+    return number;
+}
+
 std::string PlayerKey(PriWrapper pri)
 {
     return pri.GetUniqueIdWrapper().GetIdString();
@@ -180,6 +249,16 @@ void WriteRotator(std::ostream& out, const Rotator& rotator)
 void WriteEmpty(std::ostream& out, int fields)
 {
     for (int i = 0; i < fields; ++i) out << ',';
+}
+
+void WriteBall(std::ostream& out, ReplayServerWrapper server)
+{
+    auto ball = server ? server.GetBall() : BallWrapper(0);
+    if (ball && !ball.GetbHidden()) {
+        WriteVector(out, ball.GetLocation());
+    } else {
+        WriteEmpty(out, kBallFields);
+    }
 }
 
 // A CSV log in BakkesMod's data folder. The old file is deleted first, so a log that cannot be written leaves no file
@@ -225,10 +304,16 @@ public:
 private:
     void Load(const std::string& path);
     void View(const std::string& playerKey);
-    void Release(const std::string& token);
+    void Director();
+    void Speed(const std::string& factor, const std::string& from);
+    void ApplySpeedChange();
+    void Seek(const char* command, SeekTarget target);
+    void Release(const std::string& token, const std::string& end);
+    void PauseAtEnd();
     void Exit();
     void OnTick();
     void ApplyPendingHold();
+    void FinishPendingSeek();
     void EnforceView();
     void ApplyView(ReplayViewerDataWrapper viewer);
     bool ViewApplied(ReplayViewerDataWrapper viewer) const;
@@ -240,19 +325,31 @@ private:
     void WriteBoostSample(const std::vector<PriWrapper>& pris);
     void WritePovSample(const std::vector<PriWrapper>& pris, ReplayServerWrapper server);
     void WriteFrameSample(ReplayServerWrapper server);
+    void OpenLog(CsvLog& log, const char* fileName);
+    void WriteCarsHeader();
+    void WriteCarsSample(const std::vector<PriWrapper>& pris, ReplayServerWrapper server);
     void StopLogs();
     ReplayViewerDataWrapper Viewer();
     std::vector<PriWrapper> PlayerPris();
     std::vector<ReplayPlayer> Players();
 
+    // The players at the release, in the order of their columns in the boost and cars logs.
+    std::vector<std::string> logKeys_;
     CsvLog boostLog_;
-    std::vector<std::string> boostLogKeys_;
     CsvLog povLog_;
     CsvLog framesLog_;
+    CsvLog carsLog_;
     int loadCount_ = 0;
     bool holdPending_ = false;
+    std::optional<SeekTarget> pendingSeek_;
+    const char* seekCommand_ = kSeekCommand;
+    std::optional<SpeedChange> speedChange_;
+    // The time of the replay's clock to pause on.
+    std::optional<float> endSeconds_;
     std::string lastEvent_ = "idle";
     std::string requestedFile_;
+    std::optional<ReplayView> view_;
+    // The followed player, or empty with the director camera.
     std::string viewKey_;
     int viewReapplied_ = 0;
     int ticks_ = 0;
@@ -275,10 +372,33 @@ void AutoHighlights::onLoad()
         gameWrapper->Execute([this, key](GameWrapper*) { View(key); });
     }, "Follow a player in player view with a minimal HUD: autohighlights_view \"<player key>\"", PERMISSION_ALL);
 
+    cvarManager->registerNotifier(kDirectorCommand, [this](std::vector<std::string>) {
+        gameWrapper->Execute([this](GameWrapper*) { Director(); });
+    }, "Show the replay from the automatic director camera with no HUD", PERMISSION_ALL);
+
+    cvarManager->registerNotifier(kSpeedCommand, [this](std::vector<std::string> args) {
+        const std::string factor = args.size() > 1 ? args[1] : "";
+        const std::string from = args.size() > 2 ? args[2] : "";
+        gameWrapper->Execute([this, factor, from](GameWrapper*) { Speed(factor, from); });
+    }, "Set the replay's speed, from 0.1 to 1: autohighlights_speed \"<factor>\" [\"<from seconds>\"]", PERMISSION_ALL);
+
+    cvarManager->registerNotifier(kSeekCommand, [this](std::vector<std::string> args) {
+        const std::string frame = args.size() > 1 ? args[1] : "";
+        gameWrapper->Execute([this, frame](GameWrapper*) { Seek(kSeekCommand, {ParseNumber<int>(frame), std::nullopt}); });
+    }, "Pause the replay on a frame: autohighlights_seek \"<replay frame>\"", PERMISSION_ALL);
+
+    cvarManager->registerNotifier(kSeekTimeCommand, [this](std::vector<std::string> args) {
+        const std::string seconds = args.size() > 1 ? args[1] : "";
+        gameWrapper->Execute([this, seconds](GameWrapper*) {
+            Seek(kSeekTimeCommand, {std::nullopt, ParseNumber<float>(seconds)});
+        });
+    }, "Pause the replay on a time of its clock: autohighlights_seek_time \"<seconds>\"", PERMISSION_ALL);
+
     cvarManager->registerNotifier(kReleaseCommand, [this](std::vector<std::string> args) {
         const std::string token = args.size() > 1 ? args[1] : "";
-        gameWrapper->Execute([this, token](GameWrapper*) { Release(token); });
-    }, "Resume a replay paused by autohighlights_load: autohighlights_release \"<attempt token>\"", PERMISSION_ALL);
+        const std::string end = args.size() > 2 ? args[2] : "";
+        gameWrapper->Execute([this, token, end](GameWrapper*) { Release(token, end); });
+    }, "Resume a paused replay: autohighlights_release \"<attempt token>\" [\"<end seconds>\"]", PERMISSION_ALL);
 
     cvarManager->registerNotifier(kExitCommand, [this](std::vector<std::string>) {
         gameWrapper->Execute([this](GameWrapper*) { Exit(); });
@@ -351,7 +471,11 @@ void AutoHighlights::Load(const std::string& path)
     ++loadCount_;
     requestedFile_ = path;
     holdPending_ = false;
+    pendingSeek_.reset();
+    speedChange_.reset();
+    endSeconds_.reset();
     StopLogs();
+    view_.reset();
     viewKey_.clear();
     viewReapplied_ = 0;
     std::error_code ec;
@@ -399,44 +523,172 @@ void AutoHighlights::View(const std::string& playerKey)
         return;
     }
     viewKey_ = playerKey;
+    view_ = ReplayView{kPlayerCameraMode, kPlayerFocusPrefix + playerKey, true};
     viewReapplied_ = 0;
     ApplyView(viewer);
     SetEvent(kViewCommand, "view_requested");
 }
 
+void AutoHighlights::Director()
+{
+    auto viewer = Viewer();
+    if (!viewer) {
+        SetEvent(kDirectorCommand, "error: not in replay");
+        return;
+    }
+    // The viewer takes any name as its camera mode, even one that doesn't exist.
+    const auto modes = viewer.GetCameraModes();
+    if (std::none_of(modes.begin(), modes.end(), [](const auto& mode) { return mode.name == kDirectorCameraMode; })) {
+        SetEvent(kDirectorCommand, "error: no director camera");
+        return;
+    }
+    viewKey_.clear();
+    view_ = ReplayView{kDirectorCameraMode, kDirectorFocus, false};
+    viewReapplied_ = 0;
+    ApplyView(viewer);
+    SetEvent(kDirectorCommand, "director_requested");
+}
+
 // The focus must be set before the camera mode: player view without a player focus falls back to the fly camera.
 void AutoHighlights::ApplyView(ReplayViewerDataWrapper viewer)
 {
-    viewer.SetFocusActorString(kPlayerFocusPrefix + viewKey_);
-    viewer.SetCameraMode(kPlayerCameraMode);
+    viewer.SetFocusActorString(view_->focus);
+    viewer.SetCameraMode(view_->cameraMode);
     viewer.SetShowReplayHUD(0);
     viewer.SetShowPlayerNames(0);
-    viewer.SetShowMatchInfoHUD(1);
+    viewer.SetShowMatchInfoHUD(view_->showMatchInfo);
 }
 
 bool AutoHighlights::ViewApplied(ReplayViewerDataWrapper viewer) const
 {
-    return !viewKey_.empty()
-        && viewer.GetCameraMode() == kPlayerCameraMode
-        && viewer.GetFocusActorString() == kPlayerFocusPrefix + viewKey_
+    return view_
+        && viewer.GetCameraMode() == view_->cameraMode
+        && viewer.GetFocusActorString() == view_->focus
         && !viewer.GetbShowReplayHUD()
         && !viewer.GetbShowPlayerNames()
-        && viewer.GetbShowMatchInfoHUD();
+        && (viewer.GetbShowMatchInfoHUD() != 0) == view_->showMatchInfo;
 }
 
 // Only re-applies when something changed it: setting the camera mode again restarts its blend.
 void AutoHighlights::EnforceView()
 {
-    if (viewKey_.empty()) return;
+    if (!view_) return;
     auto viewer = Viewer();
     if (!viewer || ViewApplied(viewer)) return;
     ApplyView(viewer);
     ++viewReapplied_;
 }
 
-void AutoHighlights::Release(const std::string& token)
+void AutoHighlights::Speed(const std::string& factor, const std::string& from)
+{
+    speedChange_.reset();
+    const auto speed = ParseNumber<float>(factor);
+    if (!speed || !(*speed >= kMinSpeed && *speed <= kNormalSpeed)) {
+        SetEvent(kSpeedCommand, "error: invalid speed");
+        return;
+    }
+    const auto seconds = ParseNumber<float>(from);
+    if (!from.empty() && !(seconds && *seconds >= 0)) {
+        SetEvent(kSpeedCommand, "error: invalid time");
+        return;
+    }
+    auto viewer = Viewer();
+    if (!viewer) {
+        SetEvent(kSpeedCommand, "error: not in replay");
+        return;
+    }
+    if (seconds) {
+        speedChange_ = SpeedChange{*speed, *seconds};
+        SetEvent(kSpeedCommand, "speed_scheduled");
+        return;
+    }
+    viewer.SetSlomo(*speed);
+    SetEvent(kSpeedCommand, "speed_requested");
+}
+
+void AutoHighlights::ApplySpeedChange()
+{
+    if (!speedChange_) return;
+    auto viewer = Viewer();
+    auto server = viewer ? gameWrapper->GetGameEventAsReplay() : ReplayServerWrapper(0, 0, 0);
+    if (!server || server.GetReplayTimeElapsed() < speedChange_->fromSeconds) return;
+    viewer.SetSlomo(speedChange_->factor);
+    speedChange_.reset();
+}
+
+void AutoHighlights::Seek(const char* command, SeekTarget target)
+{
+    StopLogs();
+    pendingSeek_.reset();
+    speedChange_.reset();
+    endSeconds_.reset();
+    auto viewer = Viewer();
+    auto server = viewer ? gameWrapper->GetGameEventAsReplay() : ReplayServerWrapper(0, 0, 0);
+    auto replay = server ? server.GetReplay() : ReplayWrapper(0);
+    if (!replay) {
+        SetEvent(command, "error: not in replay");
+        return;
+    }
+    const bool validFrame = target.frame && *target.frame >= 0 && *target.frame < replay.GetNumFrames();
+    const bool validTime = target.seconds && *target.seconds >= 0;
+    if (!validFrame && !validTime) {
+        SetEvent(command, "error: invalid target");
+        return;
+    }
+    holdPending_ = false;
+    // A paused replay never finishes the jump, so FinishPendingSeek pauses it once it has.
+    viewer.SetPausedForScrub(0);
+    if (validFrame) {
+        server.SkipToFrame(*target.frame);
+    } else {
+        server.SkipToTime(*target.seconds);
+    }
+    pendingSeek_ = target;
+    seekCommand_ = command;
+    SetEvent(command, "seek_requested");
+}
+
+// The game takes some time to jump. Meanwhile there is no replay, and then no cars for a few frames.
+void AutoHighlights::FinishPendingSeek()
+{
+    if (!pendingSeek_) return;
+    auto viewer = Viewer();
+    auto server = viewer ? gameWrapper->GetGameEventAsReplay() : ReplayServerWrapper(0, 0, 0);
+    if (!server) return;
+    const bool arrived = pendingSeek_->frame
+        ? std::abs(server.GetCurrentReplayFrame() - *pendingSeek_->frame) <= kSeekToleranceFrames
+        : std::abs(server.GetReplayTimeElapsed() - *pendingSeek_->seconds) <= kSeekToleranceSeconds;
+    if (!arrived) return;
+    const auto pris = PlayerPris();
+    if (std::none_of(pris.begin(), pris.end(), [](PriWrapper pri) { return static_cast<bool>(pri.GetCar()); })) return;
+    viewer.SetPausedForScrub(1);
+    pendingSeek_.reset();
+    SetEvent(seekCommand_, "sought");
+}
+
+void AutoHighlights::PauseAtEnd()
+{
+    if (!endSeconds_) return;
+    auto viewer = Viewer();
+    auto server = viewer ? gameWrapper->GetGameEventAsReplay() : ReplayServerWrapper(0, 0, 0);
+    auto replay = server ? server.GetReplay() : ReplayWrapper(0);
+    if (!replay) return;
+    if (server.GetReplayTimeElapsed() < *endSeconds_
+        && server.GetCurrentReplayFrame() < replay.GetNumFrames() - kEndMarginFrames) return;
+    viewer.SetPausedForScrub(1);
+    endSeconds_.reset();
+    SetEvent(kReleaseCommand, "ended");
+}
+
+void AutoHighlights::Release(const std::string& token, const std::string& end)
 {
     holdPending_ = false;
+    pendingSeek_.reset();
+    endSeconds_ = ParseNumber<float>(end);
+    if (!end.empty() && !endSeconds_) {
+        SetEvent(kReleaseCommand, "error: invalid end");
+        return;
+    }
     if (!ValidToken(token)) {
         SetEvent(kReleaseCommand, "error: invalid attempt token");
         return;
@@ -454,8 +706,13 @@ void AutoHighlights::Release(const std::string& token)
 void AutoHighlights::Exit()
 {
     holdPending_ = false;
+    pendingSeek_.reset();
+    speedChange_.reset();
+    endSeconds_.reset();
     StopLogs();
+    view_.reset();
     viewKey_.clear();
+    if (auto viewer = Viewer()) viewer.SetSlomo(kNormalSpeed);
     if (!gameWrapper->IsInReplay()) {
         SetEvent(kExitCommand, "exited");
         return;
@@ -467,6 +724,9 @@ void AutoHighlights::Exit()
 void AutoHighlights::OnTick()
 {
     ApplyPendingHold();
+    FinishPendingSeek();
+    ApplySpeedChange();
+    PauseAtEnd();
     EnforceView();
     WriteLogSamples();
     ++ticks_;
@@ -486,11 +746,13 @@ void AutoHighlights::WriteStatus()
     int frame = -1;
     int numFrames = -1;
     float recordFps = 0;
+    float replaySeconds = -1;
     bool fileCorrupted = false;
     ReplayWrapper replay(0);
     if (inReplay) {
         if (auto server = gameWrapper->GetGameEventAsReplay()) {
             frame = server.GetCurrentReplayFrame();
+            replaySeconds = server.GetReplayTimeElapsed();
             replay = server.GetReplay();
             if (replay) {
                 numFrames = replay.GetNumFrames();
@@ -509,6 +771,7 @@ void AutoHighlights::WriteStatus()
          << ", \"requested_file\": " << JsonString(requestedFile_)
          << ", \"in_replay\": " << JsonBool(inReplay)
          << ", \"frame\": " << frame
+         << ", \"replay_seconds\": " << replaySeconds
          << ", \"num_frames\": " << numFrames
          << ", \"record_fps\": " << recordFps
          << ", \"file_corrupted\": " << JsonBool(fileCorrupted)
@@ -532,7 +795,14 @@ void AutoHighlights::WriteStatus()
 
     if (auto viewer = Viewer()) {
         json << ", \"paused\": " << JsonBool(viewer.GetbPausedForScrub() != 0)
-             << ", \"view\": {\"player\": " << JsonString(viewKey_)
+             << ", \"speed\": " << viewer.GetSlomo()
+             << ", \"pending_skip\": " << viewer.GetPendingSkipToFrame()
+             << ", \"camera_modes\": [";
+        const auto modes = viewer.GetCameraModes();
+        for (size_t i = 0; i < modes.size(); ++i) {
+            json << (i ? ", " : "") << JsonString(modes[i].name);
+        }
+        json << "], \"view\": {\"player\": " << JsonString(viewKey_)
              << ", \"camera_mode\": " << JsonString(viewer.GetCameraMode())
              << ", \"focus\": " << JsonString(viewer.GetFocusActorString())
              << ", \"ok\": " << JsonBool(ViewApplied(viewer))
@@ -579,38 +849,46 @@ void AutoHighlights::WriteGoals(std::ostream& json, ReplayWrapper replay)
 void AutoHighlights::StartLogs(const std::string& token)
 {
     StopLogs();
-    const auto folder = gameWrapper->GetDataFolder();
-    if (boostLog_.Open(folder / kBoostLogFileName)) {
-        auto& out = boostLog_.Out();
-        out << "unix_seconds";
-        for (auto pri : PlayerPris()) {
-            boostLogKeys_.push_back(PlayerKey(pri));
-            out << ',' << boostLogKeys_.back();
-        }
-        out << '\n';
-    } else {
-        cvarManager->log("Could not write " + (folder / kBoostLogFileName).string());
+    for (auto pri : PlayerPris()) logKeys_.push_back(PlayerKey(pri));
+    OpenLog(boostLog_, kBoostLogFileName);
+    OpenLog(povLog_, kPovLogFileName);
+    OpenLog(framesLog_, kFramesLogFileName);
+    OpenLog(carsLog_, kCarsLogFileName);
+    if (boostLog_.IsOpen()) {
+        boostLog_.Out() << "unix_seconds";
+        for (const auto& key : logKeys_) boostLog_.Out() << ',' << key;
+        boostLog_.Out() << '\n';
     }
-    if (povLog_.Open(folder / kPovLogFileName)) {
-        povLog_.Out() << kPovLogHeader << '\n';
-    } else {
-        cvarManager->log("Could not write " + (folder / kPovLogFileName).string());
+    if (povLog_.IsOpen()) povLog_.Out() << kPovLogHeader << '\n';
+    if (framesLog_.IsOpen()) framesLog_.Out() << "attempt," << token << '\n' << kFramesLogHeader << '\n';
+    if (carsLog_.IsOpen()) WriteCarsHeader();
+}
+
+void AutoHighlights::OpenLog(CsvLog& log, const char* fileName)
+{
+    const auto path = gameWrapper->GetDataFolder() / fileName;
+    if (!log.Open(path)) cvarManager->log("Could not write " + path.string());
+}
+
+void AutoHighlights::WriteCarsHeader()
+{
+    auto& out = carsLog_.Out();
+    out << kCarsLogHeader;
+    for (const auto& key : logKeys_) {
+        for (const auto* field : kCarsLogFields) out << ',' << key << ':' << field;
     }
-    if (framesLog_.Open(folder / kFramesLogFileName)) {
-        framesLog_.Out() << "attempt," << token << '\n' << kFramesLogHeader << '\n';
-    } else {
-        cvarManager->log("Could not write " + (folder / kFramesLogFileName).string());
-    }
+    out << '\n';
 }
 
 void AutoHighlights::WriteLogSamples()
 {
-    if (!boostLog_.IsOpen() && !povLog_.IsOpen() && !framesLog_.IsOpen()) return;
+    if (!boostLog_.IsOpen() && !povLog_.IsOpen() && !framesLog_.IsOpen() && !carsLog_.IsOpen()) return;
     const auto pris = PlayerPris();
     auto server = gameWrapper->IsInReplay() ? gameWrapper->GetGameEventAsReplay() : ReplayServerWrapper(0, 0, 0);
     WriteBoostSample(pris);
     WritePovSample(pris, server);
     WriteFrameSample(server);
+    WriteCarsSample(pris, server);
 }
 
 void AutoHighlights::WriteBoostSample(const std::vector<PriWrapper>& pris)
@@ -618,7 +896,7 @@ void AutoHighlights::WriteBoostSample(const std::vector<PriWrapper>& pris)
     if (!boostLog_.IsOpen()) return;
     auto& out = boostLog_.Out();
     out << UnixTimeSeconds();
-    for (const auto& key : boostLogKeys_) {
+    for (const auto& key : logKeys_) {
         const auto pri = std::find_if(pris.begin(), pris.end(), [&](PriWrapper p) { return PlayerKey(p) == key; });
         out << ',' << (pri == pris.end() ? kOutOfPlay : BoostPercent(*pri));
     }
@@ -646,12 +924,7 @@ void AutoHighlights::WritePovSample(const std::vector<PriWrapper>& pris, ReplayS
         WriteEmpty(out, kCarFields);
     }
 
-    auto ball = server ? server.GetBall() : BallWrapper(0);
-    if (ball && !ball.GetbHidden()) {
-        WriteVector(out, ball.GetLocation());
-    } else {
-        WriteEmpty(out, kBallFields);
-    }
+    WriteBall(out, server);
 
     if (auto camera = gameWrapper->GetCamera()) {
         const POV pov = camera.GetPOV();
@@ -671,10 +944,34 @@ void AutoHighlights::WriteFrameSample(ReplayServerWrapper server)
     framesLog_.Out() << UnixTimeSeconds() << ',' << server.GetCurrentReplayFrame() << '\n';
 }
 
+void AutoHighlights::WriteCarsSample(const std::vector<PriWrapper>& pris, ReplayServerWrapper server)
+{
+    if (!carsLog_.IsOpen() || !server) return;
+    auto& out = carsLog_.Out();
+    out << UnixTimeSeconds() << ',' << server.GetCurrentReplayFrame();
+    WriteBall(out, server);
+    for (const auto& key : logKeys_) {
+        const auto pri = std::find_if(pris.begin(), pris.end(), [&](PriWrapper p) { return PlayerKey(p) == key; });
+        auto car = pri == pris.end() ? CarWrapper(0) : PriWrapper(*pri).GetCar();
+        if (!InPlay(car)) {
+            WriteEmpty(out, static_cast<int>(std::size(kCarsLogFields)));
+            continue;
+        }
+        auto dodge = car.GetDodgeComponent();
+        WriteVector(out, car.GetLocation());
+        out << ',' << (car.IsOnWall() ? 1 : 0)
+            << ',' << car.GetNumWheelContacts() << ',' << car.GetNumWheelWorldContacts()
+            << ',' << (dodge && dodge.GetbActive() ? 1 : 0) << ',' << car.GetLastBallTouchFrame()
+            << ',' << PriWrapper(*pri).GetBallTouches();
+    }
+    out << '\n';
+}
+
 void AutoHighlights::StopLogs()
 {
     boostLog_.Close();
-    boostLogKeys_.clear();
     povLog_.Close();
     framesLog_.Close();
+    carsLog_.Close();
+    logKeys_.clear();
 }

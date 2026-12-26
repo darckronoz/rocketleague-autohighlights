@@ -170,10 +170,9 @@ def test_the_video_must_be_16_by_9_with_even_sides(width, height):
         f"The video size {width}x{height} must be 16:9 with even sides, such as 1280x720 or 2560x1440"]
 
 
-def test_the_renderer_settings_give_bytes_and_seconds():
+def test_the_renderer_settings_give_the_longest_replay_in_seconds():
     renderer = RendererSettings.model_validate(EXAMPLE["renderer"])
 
-    assert renderer.min_free_disk_bytes == 20 * 1024**3
     assert renderer.max_replay_seconds == 30 * 60
 
 
@@ -566,8 +565,15 @@ def test_the_short_must_be_9_by_16_with_even_sides(width, height):
 
 
 def test_a_top_has_enough_goals_for_youtube_s_chapters():
-    assert TopSettings(goals=3).goals == 3
-    assert problems(TopSettings, {"goals": 2}) == ["goals: Input should be greater than or equal to 3"]
+    assert TopSettings.model_validate(example("top") | {"goals": 3}).goals == 3
+    assert problems(TopSettings, example("top") | {"goals": 2}) == [
+        "goals: Input should be greater than or equal to 3"]
+
+
+def test_a_top_s_slow_motion_starts_within_its_replay():
+    TopSettings.model_validate(example("top") | {"slow_seconds_before": 3.0})
+    assert problems(TopSettings, example("top") | {"slow_seconds_before": 3.5}) == [
+        "slow_seconds_before (3.5) must not be more than replay_seconds_before (3)"]
 
 
 def test_the_ball_may_not_be_nearer_than_it_may_be_far():

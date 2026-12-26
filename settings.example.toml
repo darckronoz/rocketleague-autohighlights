@@ -494,6 +494,12 @@ shorts_notify_subscribers = false
 # takes all those waiting, and the ones that don't make it never enter a later top. A top already picked keeps its
 # number of goals.
 goals = 20
+# Each goal shows first from its scorer's view, from this long before it, or from the last kickoff if that was later. From
+# 5 to 60.
+seconds_before = 27.0
+# Then its replay, from this long before it, up to 8, and in slow motion, at half speed, from slow_seconds_before on.
+replay_seconds_before = 3.0
+slow_seconds_before = 1.0
 
 # The vertical shorts for YouTube Shorts, Instagram Reels and TikTok: one per match of a video, made of the goals its
 # player scored in that match, or of a single goal. A match where they scored none gets no short.

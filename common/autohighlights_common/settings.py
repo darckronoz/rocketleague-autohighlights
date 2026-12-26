@@ -272,10 +272,6 @@ class RendererSettings(Section):
         return self
 
     @property
-    def min_free_disk_bytes(self) -> int:
-        return self.min_free_disk_gb * 1024**3
-
-    @property
     def max_replay_seconds(self) -> int:
         return self.max_replay_minutes * 60
 
@@ -408,6 +404,18 @@ class TopSettings(Section):
 
     # How many goals a top has. It is picked once this many wait for one.
     goals: Annotated[int, Field(ge=MIN_CHAPTERS)]
+    # How much play each clip shows before its goal: the one from the scorer's view, then the replay, which is in slow
+    # motion from `slow_seconds_before` on. The replay is recorded from 12 s before, so the camera has time to settle.
+    seconds_before: Annotated[float, Field(ge=5, le=60)]
+    replay_seconds_before: Annotated[float, Field(gt=0, le=8)]
+    slow_seconds_before: Annotated[float, Field(ge=0)]
+
+    @model_validator(mode="after")
+    def slow_motion_is_in_the_replay(self) -> Self:
+        if self.slow_seconds_before > self.replay_seconds_before:
+            raise ValueError(f"slow_seconds_before ({self.slow_seconds_before:g}) must not be more than "
+                             f"replay_seconds_before ({self.replay_seconds_before:g})")
+        return self
 
 
 class MomentRules(Section):
@@ -879,7 +887,10 @@ class ScraperJobSettings(JobSettings):
 
 class RendererJobSettings(JobSettings):
     ENV = "RENDERER_SETTINGS"
+    # For the tops: the players it lists, the most popular first.
+    scraper: ScraperSettings
     renderer: RendererSettings
+    top: TopSettings
 
 
 class EditorJobSettings(JobSettings):

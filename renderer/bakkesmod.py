@@ -32,6 +32,7 @@ VIEW_COMMAND = "autohighlights_view"
 DIRECTOR_COMMAND = "autohighlights_director"
 SPEED_COMMAND = "autohighlights_speed"
 SEEK_COMMAND = "autohighlights_seek"
+SEEK_TIME_COMMAND = "autohighlights_seek_time"
 RELEASE_COMMAND = "autohighlights_release"
 EXIT_COMMAND = "autohighlights_exit"
 DEFAULT_RCON_PORT = 9002
@@ -46,6 +47,7 @@ SPEED_TIMEOUT_SECONDS = 10
 SEEK_TIMEOUT_SECONDS = 30
 RELEASE_TIMEOUT_SECONDS = 10
 SEEK_TOLERANCE_FRAMES = 5
+SEEK_TOLERANCE_SECONDS = 0.25
 SPEED_TOLERANCE = 0.001
 END_MARGIN_FRAMES = 2
 NEAR_END_RATIO = 0.95
@@ -106,12 +108,13 @@ def read_log(path: Path, what: str) -> str:
 @dataclass(frozen=True)
 class LoadedReplay:
     """The replay the plugin loaded: its players, its goals, or None if the plugin could not read them, how many frames
-    it has and how many it recorded a second."""
+    it has, how many it says it recorded a second, which it may not have kept to, and its clock on its first frame."""
 
     players: tuple[ReplayPlayer, ...]
     goals: ReplayGoals | None
     num_frames: int
     record_fps: float
+    start_seconds: float
 
 
 class RocketLeague:
@@ -186,7 +189,8 @@ class RocketLeague:
         if status["file_corrupted"]:
             raise ReplayRejected("Rocket League reports the replay file as corrupted.")
         return LoadedReplay(tuple(ReplayPlayer.from_status(player) for player in status["players"]),
-                            ReplayGoals.from_status(status), status["num_frames"], status["record_fps"])
+                            ReplayGoals.from_status(status), status["num_frames"], status["record_fps"],
+                            status["replay_seconds"])
 
     def view(self, player: ReplayPlayer) -> None:
         """Follow the player in player view, with the HUD the plugin sets."""
@@ -218,15 +222,24 @@ class RocketLeague:
         if status is None or is_error(status):
             raise ReplayFailed(f"Could not set the replay's speed to {factor}. Last status: {status or read_status()}")
 
-    def seek(self, frame: int) -> None:
-        """Pause the replay on a frame, before or after the one it shows, until release(). This closes the logs."""
-        self.send(f'{SEEK_COMMAND} "{frame}"')
-        status = wait_for_status(
-            lambda s: is_error(s) or (s["last_event"] == "sought" and abs(s["frame"] - frame) <= SEEK_TOLERANCE_FRAMES),
-            SEEK_TIMEOUT_SECONDS,
-        )
+    def seek(self, frame: int) -> float:
+        """Pause the replay on a frame, before or after the one it shows, until release(), and return the replay's
+        clock there. This closes the logs."""
+        return self._seek(f'{SEEK_COMMAND} "{frame}"', f"frame {frame}",
+                          lambda s: abs(s["frame"] - frame) <= SEEK_TOLERANCE_FRAMES)
+
+    def seek_time(self, seconds: float) -> float:
+        """seek() to a time of the replay's clock."""
+        return self._seek(f'{SEEK_TIME_COMMAND} "{seconds:.3f}"', f"{seconds:.1f} s",
+                          lambda s: abs(s["replay_seconds"] - seconds) <= SEEK_TOLERANCE_SECONDS)
+
+    def _seek(self, command: str, target: str, arrived: Callable[[dict], bool]) -> float:
+        self.send(command)
+        status = wait_for_status(lambda s: is_error(s) or (s["last_event"] == "sought" and arrived(s)),
+                                 SEEK_TIMEOUT_SECONDS)
         if status is None or is_error(status):
-            raise ReplayFailed(f"The replay did not jump to frame {frame}. Last status: {status or read_status()}")
+            raise ReplayFailed(f"The replay did not jump to {target}. Last status: {status or read_status()}")
+        return status["replay_seconds"]
 
     def release(self, token: str) -> None:
         """Resume the replay that load() or seek() left paused. The plugin writes `token`, letters and digits only, into the
@@ -256,11 +269,12 @@ class RocketLeague:
             return None
 
     def wait_for_end(self, check: Callable[[], None], max_seconds: int) -> tuple[float, ...]:
-        """wait_for_frame() until the replay finishes playing."""
-        return self.wait_for_frame(None, check, max_seconds)
+        """wait_for_time() until the replay finishes playing."""
+        return self.wait_for_time(None, check, max_seconds)
 
-    def wait_for_frame(self, end_frame: int | None, check: Callable[[], None], max_seconds: int) -> tuple[float, ...]:
-        """Block until the replay has shown `end_frame`, or finishes playing, calling `check` on every poll. Returns
+    def wait_for_time(self, end_seconds: float | None, check: Callable[[], None],
+                      max_seconds: float) -> tuple[float, ...]:
+        """Block until the replay's clock gets to `end_seconds`, or it finishes playing, calling `check` on every poll. Returns
         the game's frame rate from each status written during playback. A replay still playing after `max_seconds`
         counts as stuck.
 
@@ -286,7 +300,8 @@ class RocketLeague:
             frame, total = status["frame"], status["num_frames"]
             if not status["in_replay"]:
                 raise ReplayFailed(f"Rocket League left the replay at frame {last_frame}.")
-            if total > 0 and frame >= total - END_MARGIN_FRAMES or end_frame is not None and frame >= end_frame:
+            if total > 0 and frame >= total - END_MARGIN_FRAMES or (
+                    end_seconds is not None and status["replay_seconds"] >= end_seconds):
                 return tuple(game_fps.values())
 
             if status["view"] and status["view"]["ok"]:
@@ -304,4 +319,4 @@ class RocketLeague:
                 return tuple(game_fps.values())
             if stalled >= STUCK_SECONDS:
                 raise ReplayFailed(f"Replay playback is stuck at frame {frame} of {total}.")
-        raise ReplayFailed(f"The replay did not end within {max_seconds // 60} minutes.")
+        raise ReplayFailed(f"The replay did not get to its end within {max_seconds:.0f} s.")

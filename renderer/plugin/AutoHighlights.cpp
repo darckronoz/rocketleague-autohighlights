@@ -14,6 +14,8 @@
 //       Play the replay at this speed, from 0.1 to 1, until autohighlights_exit.
 //   autohighlights_seek "<replay frame>"
 //       Close the logs, pause the replay and jump to a frame, forwards or backwards, until autohighlights_release.
+//   autohighlights_seek_time "<seconds>"
+//       The same, to a time of the replay's clock, as replay_seconds in the status file.
 //   autohighlights_release "<attempt token>"
 //       Resume the paused replay, and start the logs. The token, 1 to 64 letters and digits, is written into the frames
 //       log, so the caller can tell its own log from an older one.
@@ -23,6 +25,8 @@
 // Every 0.5 s it writes bakkesmod/data/autohighlights_status.json so the renderer can follow the replay.
 // load_count increases with every autohighlights_load, so a caller can tell its own result from older ones.
 // game_fps is how many frames the game drew per second over the last 0.5 s.
+// replay_seconds is the replay's clock at the frame shown, or -1. It runs with the play, and skips ahead over what the
+// replay doesn't have, as after each goal. A replay has no fixed number of frames per second, whatever record_fps says.
 // goals lists the replay's goals as its header has them: the replay frame each was scored on, and the scorer's name and
 // team. team_scores is the final score. Both are null while no replay is loaded.
 //
@@ -70,6 +74,7 @@ constexpr const char* kViewCommand = "autohighlights_view";
 constexpr const char* kDirectorCommand = "autohighlights_director";
 constexpr const char* kSpeedCommand = "autohighlights_speed";
 constexpr const char* kSeekCommand = "autohighlights_seek";
+constexpr const char* kSeekTimeCommand = "autohighlights_seek_time";
 constexpr const char* kReleaseCommand = "autohighlights_release";
 constexpr const char* kExitCommand = "autohighlights_exit";
 constexpr const char* kTickEvent = "Function Engine.GameViewportClient.Tick";
@@ -98,6 +103,7 @@ constexpr const char* kDirectorFocus = "AutoCam";
 constexpr float kNormalSpeed = 1.0f;
 constexpr float kMinSpeed = 0.1f;
 constexpr int kSeekToleranceFrames = 5;
+constexpr float kSeekToleranceSeconds = 0.25f;
 // The replay viewer names a followed player's focus "Player_<player key>".
 constexpr const char* kPlayerFocusPrefix = "Player_";
 constexpr auto kStatusInterval = std::chrono::milliseconds(500);
@@ -108,6 +114,13 @@ struct ReplayView
     std::string cameraMode;
     std::string focus;
     bool showMatchInfo;
+};
+
+// Where a jump goes: a replay frame, or a time of the replay's clock.
+struct SeekTarget
+{
+    std::optional<int> frame;
+    std::optional<float> seconds;
 };
 
 struct ReplayPlayer
@@ -283,7 +296,7 @@ private:
     void View(const std::string& playerKey);
     void Director();
     void Speed(const std::string& factor);
-    void Seek(const std::string& frame);
+    void Seek(const char* command, SeekTarget target);
     void Release(const std::string& token);
     void Exit();
     void OnTick();
@@ -316,7 +329,8 @@ private:
     CsvLog carsLog_;
     int loadCount_ = 0;
     bool holdPending_ = false;
-    std::optional<int> pendingSeek_;
+    std::optional<SeekTarget> pendingSeek_;
+    const char* seekCommand_ = kSeekCommand;
     std::string lastEvent_ = "idle";
     std::string requestedFile_;
     std::optional<ReplayView> view_;
@@ -354,8 +368,15 @@ void AutoHighlights::onLoad()
 
     cvarManager->registerNotifier(kSeekCommand, [this](std::vector<std::string> args) {
         const std::string frame = args.size() > 1 ? args[1] : "";
-        gameWrapper->Execute([this, frame](GameWrapper*) { Seek(frame); });
+        gameWrapper->Execute([this, frame](GameWrapper*) { Seek(kSeekCommand, {ParseNumber<int>(frame), std::nullopt}); });
     }, "Pause the replay on a frame: autohighlights_seek \"<replay frame>\"", PERMISSION_ALL);
+
+    cvarManager->registerNotifier(kSeekTimeCommand, [this](std::vector<std::string> args) {
+        const std::string seconds = args.size() > 1 ? args[1] : "";
+        gameWrapper->Execute([this, seconds](GameWrapper*) {
+            Seek(kSeekTimeCommand, {std::nullopt, ParseNumber<float>(seconds)});
+        });
+    }, "Pause the replay on a time of its clock: autohighlights_seek_time \"<seconds>\"", PERMISSION_ALL);
 
     cvarManager->registerNotifier(kReleaseCommand, [this](std::vector<std::string> args) {
         const std::string token = args.size() > 1 ? args[1] : "";
@@ -555,28 +576,34 @@ void AutoHighlights::Speed(const std::string& factor)
     SetEvent(kSpeedCommand, "speed_requested");
 }
 
-void AutoHighlights::Seek(const std::string& frame)
+void AutoHighlights::Seek(const char* command, SeekTarget target)
 {
     StopLogs();
     pendingSeek_.reset();
-    const auto target = ParseNumber<int>(frame);
     auto viewer = Viewer();
     auto server = viewer ? gameWrapper->GetGameEventAsReplay() : ReplayServerWrapper(0, 0, 0);
     auto replay = server ? server.GetReplay() : ReplayWrapper(0);
     if (!replay) {
-        SetEvent(kSeekCommand, "error: not in replay");
+        SetEvent(command, "error: not in replay");
         return;
     }
-    if (!target || *target < 0 || *target >= replay.GetNumFrames()) {
-        SetEvent(kSeekCommand, "error: invalid frame");
+    const bool validFrame = target.frame && *target.frame >= 0 && *target.frame < replay.GetNumFrames();
+    const bool validTime = target.seconds && *target.seconds >= 0;
+    if (!validFrame && !validTime) {
+        SetEvent(command, "error: invalid target");
         return;
     }
     holdPending_ = false;
     // A paused replay never finishes the jump, so FinishPendingSeek pauses it once it has.
     viewer.SetPausedForScrub(0);
-    server.SkipToFrame(*target);
+    if (validFrame) {
+        server.SkipToFrame(*target.frame);
+    } else {
+        server.SkipToTime(*target.seconds);
+    }
     pendingSeek_ = target;
-    SetEvent(kSeekCommand, "seek_requested");
+    seekCommand_ = command;
+    SetEvent(command, "seek_requested");
 }
 
 // The game takes some time to jump. Meanwhile there is no replay, and then no cars for a few frames.
@@ -585,12 +612,16 @@ void AutoHighlights::FinishPendingSeek()
     if (!pendingSeek_) return;
     auto viewer = Viewer();
     auto server = viewer ? gameWrapper->GetGameEventAsReplay() : ReplayServerWrapper(0, 0, 0);
-    if (!server || std::abs(server.GetCurrentReplayFrame() - *pendingSeek_) > kSeekToleranceFrames) return;
+    if (!server) return;
+    const bool arrived = pendingSeek_->frame
+        ? std::abs(server.GetCurrentReplayFrame() - *pendingSeek_->frame) <= kSeekToleranceFrames
+        : std::abs(server.GetReplayTimeElapsed() - *pendingSeek_->seconds) <= kSeekToleranceSeconds;
+    if (!arrived) return;
     const auto pris = PlayerPris();
     if (std::none_of(pris.begin(), pris.end(), [](PriWrapper pri) { return static_cast<bool>(pri.GetCar()); })) return;
     viewer.SetPausedForScrub(1);
     pendingSeek_.reset();
-    SetEvent(kSeekCommand, "sought");
+    SetEvent(seekCommand_, "sought");
 }
 
 void AutoHighlights::Release(const std::string& token)
@@ -650,11 +681,13 @@ void AutoHighlights::WriteStatus()
     int frame = -1;
     int numFrames = -1;
     float recordFps = 0;
+    float replaySeconds = -1;
     bool fileCorrupted = false;
     ReplayWrapper replay(0);
     if (inReplay) {
         if (auto server = gameWrapper->GetGameEventAsReplay()) {
             frame = server.GetCurrentReplayFrame();
+            replaySeconds = server.GetReplayTimeElapsed();
             replay = server.GetReplay();
             if (replay) {
                 numFrames = replay.GetNumFrames();
@@ -673,6 +706,7 @@ void AutoHighlights::WriteStatus()
          << ", \"requested_file\": " << JsonString(requestedFile_)
          << ", \"in_replay\": " << JsonBool(inReplay)
          << ", \"frame\": " << frame
+         << ", \"replay_seconds\": " << replaySeconds
          << ", \"num_frames\": " << numFrames
          << ", \"record_fps\": " << recordFps
          << ", \"file_corrupted\": " << JsonBool(fileCorrupted)

@@ -39,6 +39,7 @@ from events import EVENTS_SUFFIX, Attempt, Capture, capture_goals, events_docume
 from obs import FrameStats, ObsRecorder
 from players import match_players, require_player
 from pov import POV_SUFFIX, video_pov_csv
+from segments import playback_check
 
 PARTIAL_DIR_NAME = ".partial"
 VIDEO_SUFFIX = ".mp4"
@@ -131,17 +132,8 @@ def record(match: Match, replay_path: Path, renders_dir: Path, rocket_league: Ro
     token = uuid4().hex
     obs.start()
     with obs.audio_meter() as audio:
-        released_at = time.monotonic()
+        check = playback_check(audio, settings)
         rocket_league.release(token)
-
-        def check() -> None:
-            if not game_window.is_focused():
-                raise SetupError("Rocket League lost focus while recording, which mutes its sound. "
-                                 "Leave the PC alone while the renderer records.")
-            if not audio.heard and time.monotonic() - released_at > settings.sound_check_seconds:
-                raise SetupError(f"OBS got no game sound in the first {settings.sound_check_seconds} s. "
-                                 "Check Rocket League's master and effects volume.")
-
         game_fps = rocket_league.wait_for_end(check, settings.max_replay_seconds)
     seconds = obs.recorded_seconds()
     # The logs are timed back from here, where the video ends.

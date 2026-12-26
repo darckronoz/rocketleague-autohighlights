@@ -237,14 +237,7 @@ class ObsRecorder:
 
     def stop(self) -> Path:
         """Stop recording and return the file once OBS has finished writing it."""
-        return self.finish(self.request_stop())
-
-    def request_stop(self) -> Path:
-        """Ask OBS to stop recording, without waiting for it, and return the file for finish()."""
-        return Path(self._client.stop_record().output_path)
-
-    def finish(self, path: Path) -> Path:
-        """Return the file of the recording that was asked to stop, once OBS has finished writing it."""
+        path = Path(self._client.stop_record().output_path)
         self._wait_for_output(active=False)
         # OBS keeps writing (e.g. the MP4 index) for a moment after the output stops.
         deadline = time.monotonic() + FINALIZE_TIMEOUT_SECONDS

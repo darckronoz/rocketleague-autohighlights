@@ -83,11 +83,21 @@ def test_a_command_that_is_refused_or_never_done_fails_the_replay(game, command,
         command(game(status))
 
 
-def test_waits_until_the_replays_clock_gets_to_a_time(game):
-    rocket_league = game(*({"frame": 100 + second, "replay_seconds": 50 + second, "game_fps": second}
-                           for second in range(1, 9)))
+@pytest.mark.parametrize(("end", "command"), [(None, 'autohighlights_release "abc"'),
+                                              (53, 'autohighlights_release "abc" "53.000"')])
+def test_releases_the_replay_until_an_end(game, end, command):
+    rocket_league = game({"paused": False})
 
-    assert rocket_league.wait_for_time(53, lambda: None, 60) == (1, 2, 3)
+    rocket_league.release("abc", end)
+
+    assert rocket_league.sent == [command]
+
+
+def test_waits_until_the_replay_pauses_on_its_end(game):
+    rocket_league = game({"frame": 101, "game_fps": 1}, {"frame": 102, "game_fps": 2},
+                         {"frame": 103, "game_fps": 3, "last_event": "ended"})
+
+    assert rocket_league.wait_for_pause(lambda: None, 60) == (1, 2, 3)
 
 
 def test_waits_until_the_replay_ends(game):
@@ -96,6 +106,6 @@ def test_waits_until_the_replay_ends(game):
     assert len(rocket_league.wait_for_end(lambda: None, 60)) == 2
 
 
-def test_a_replay_that_stops_before_the_time_is_stuck(game):
+def test_a_replay_that_stops_before_its_end_is_stuck(game):
     with pytest.raises(ReplayFailed, match="stuck at frame 100 of 9000"):
-        game({}).wait_for_time(53, lambda: None, 60)
+        game({}).wait_for_pause(lambda: None, 60)

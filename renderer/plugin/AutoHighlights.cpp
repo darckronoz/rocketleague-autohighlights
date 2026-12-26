@@ -16,9 +16,10 @@
 //       Close the logs, pause the replay and jump to a frame, forwards or backwards, until autohighlights_release.
 //   autohighlights_seek_time "<seconds>"
 //       The same, to a time of the replay's clock, as replay_seconds in the status file.
-//   autohighlights_release "<attempt token>"
+//   autohighlights_release "<attempt token>" ["<end seconds>"]
 //       Resume the paused replay, and start the logs. The token, 1 to 64 letters and digits, is written into the frames
-//       log, so the caller can tell its own log from an older one.
+//       log, so the caller can tell its own log from an older one. With an end, a time of the replay's clock, the replay
+//       pauses there, or just before its last frame: a replay that has finished can't jump anymore. The logs go on.
 //   autohighlights_exit
 //       Leave the replay and go back to the main menu. This closes the logs.
 //
@@ -104,6 +105,7 @@ constexpr float kNormalSpeed = 1.0f;
 constexpr float kMinSpeed = 0.1f;
 constexpr int kSeekToleranceFrames = 5;
 constexpr float kSeekToleranceSeconds = 0.25f;
+constexpr int kEndMarginFrames = 3;
 // The replay viewer names a followed player's focus "Player_<player key>".
 constexpr const char* kPlayerFocusPrefix = "Player_";
 constexpr auto kStatusInterval = std::chrono::milliseconds(500);
@@ -297,7 +299,8 @@ private:
     void Director();
     void Speed(const std::string& factor);
     void Seek(const char* command, SeekTarget target);
-    void Release(const std::string& token);
+    void Release(const std::string& token, const std::string& end);
+    void PauseAtEnd();
     void Exit();
     void OnTick();
     void ApplyPendingHold();
@@ -331,6 +334,8 @@ private:
     bool holdPending_ = false;
     std::optional<SeekTarget> pendingSeek_;
     const char* seekCommand_ = kSeekCommand;
+    // The time of the replay's clock to pause on.
+    std::optional<float> endSeconds_;
     std::string lastEvent_ = "idle";
     std::string requestedFile_;
     std::optional<ReplayView> view_;
@@ -380,8 +385,9 @@ void AutoHighlights::onLoad()
 
     cvarManager->registerNotifier(kReleaseCommand, [this](std::vector<std::string> args) {
         const std::string token = args.size() > 1 ? args[1] : "";
-        gameWrapper->Execute([this, token](GameWrapper*) { Release(token); });
-    }, "Resume a replay paused by autohighlights_load: autohighlights_release \"<attempt token>\"", PERMISSION_ALL);
+        const std::string end = args.size() > 2 ? args[2] : "";
+        gameWrapper->Execute([this, token, end](GameWrapper*) { Release(token, end); });
+    }, "Resume a paused replay: autohighlights_release \"<attempt token>\" [\"<end seconds>\"]", PERMISSION_ALL);
 
     cvarManager->registerNotifier(kExitCommand, [this](std::vector<std::string>) {
         gameWrapper->Execute([this](GameWrapper*) { Exit(); });
@@ -455,6 +461,7 @@ void AutoHighlights::Load(const std::string& path)
     requestedFile_ = path;
     holdPending_ = false;
     pendingSeek_.reset();
+    endSeconds_.reset();
     StopLogs();
     view_.reset();
     viewKey_.clear();
@@ -580,6 +587,7 @@ void AutoHighlights::Seek(const char* command, SeekTarget target)
 {
     StopLogs();
     pendingSeek_.reset();
+    endSeconds_.reset();
     auto viewer = Viewer();
     auto server = viewer ? gameWrapper->GetGameEventAsReplay() : ReplayServerWrapper(0, 0, 0);
     auto replay = server ? server.GetReplay() : ReplayWrapper(0);
@@ -624,10 +632,29 @@ void AutoHighlights::FinishPendingSeek()
     SetEvent(seekCommand_, "sought");
 }
 
-void AutoHighlights::Release(const std::string& token)
+void AutoHighlights::PauseAtEnd()
+{
+    if (!endSeconds_) return;
+    auto viewer = Viewer();
+    auto server = viewer ? gameWrapper->GetGameEventAsReplay() : ReplayServerWrapper(0, 0, 0);
+    auto replay = server ? server.GetReplay() : ReplayWrapper(0);
+    if (!replay) return;
+    if (server.GetReplayTimeElapsed() < *endSeconds_
+        && server.GetCurrentReplayFrame() < replay.GetNumFrames() - kEndMarginFrames) return;
+    viewer.SetPausedForScrub(1);
+    endSeconds_.reset();
+    SetEvent(kReleaseCommand, "ended");
+}
+
+void AutoHighlights::Release(const std::string& token, const std::string& end)
 {
     holdPending_ = false;
     pendingSeek_.reset();
+    endSeconds_ = ParseNumber<float>(end);
+    if (!end.empty() && !endSeconds_) {
+        SetEvent(kReleaseCommand, "error: invalid end");
+        return;
+    }
     if (!ValidToken(token)) {
         SetEvent(kReleaseCommand, "error: invalid attempt token");
         return;
@@ -646,6 +673,7 @@ void AutoHighlights::Exit()
 {
     holdPending_ = false;
     pendingSeek_.reset();
+    endSeconds_.reset();
     StopLogs();
     view_.reset();
     viewKey_.clear();
@@ -662,6 +690,7 @@ void AutoHighlights::OnTick()
 {
     ApplyPendingHold();
     FinishPendingSeek();
+    PauseAtEnd();
     EnforceView();
     WriteLogSamples();
     ++ticks_;

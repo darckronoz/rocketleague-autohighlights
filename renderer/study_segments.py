@@ -22,7 +22,7 @@ from segments import goal_segment, record_segment
 
 SETTINGS_FILE = Path(__file__).resolve().parent.parent / "settings.toml"
 # Name: seconds before the goal, after it, and the speed.
-WAYS = {"player": (27.0, 3.0, 1.0), "director": (12.0, 3.0, 0.5)}
+WAYS = {"player": (27.0, 2.9, 1.0), "director": (12.0, 2.9, 0.5)}
 
 
 def timed(times: dict[str, float], name: str, step: Callable):
@@ -70,7 +70,7 @@ def main() -> None:
                         "clip": stem, "load": times["load"], "scorer": scorer.name, "scorer_key": scorer.key,
                         "goal_frame": goal.frame, "goal_replay_seconds": round(goal_seconds, 3),
                         "segment": asdict(segment), "video_seconds": clip.seconds,
-                        "overhead_seconds": round(total - clip.seconds, 2), "goal": asdict(clip.goal),
+                        "overhead_seconds": round(total - clip.seconds, 2), "goal": asdict(clip.goal), "still_seconds": clip.still_seconds,
                         "first_frame": clip.ticks[0].frame, "bytes": video.stat().st_size,
                         "frames": asdict(clip.frames),
                         "game_fps": [round(min(clip.game_fps)), round(sum(clip.game_fps) / len(clip.game_fps))],

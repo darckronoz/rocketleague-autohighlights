@@ -1,7 +1,7 @@
 """Record only a part of a replay, such as a goal, without playing the rest of it."""
 
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from uuid import uuid4
@@ -44,11 +44,20 @@ class Clip:
     seconds: float
     # When the segment's goal shows in the video.
     goal: FrameTime
+    # How long the video goes on after the segment's end, with the replay paused.
+    still_seconds: float
     # The replay frames shown, and when, and the unix time OBS was asked to stop recording, where the video ends.
     ticks: tuple[FrameTick, ...]
     stopped_at: float
     frames: FrameStats
     game_fps: tuple[float, ...]
+
+
+def still_seconds(ticks: Sequence[FrameTick], stopped_at: float) -> float:
+    """How long the replay had been paused on its last frame at `stopped_at`."""
+    last = ticks[-1].frame
+    paused_at = next(tick.unix_seconds for tick in ticks if tick.frame == last)
+    return round(max(stopped_at - paused_at, 0.0), 4)
 
 
 def playback_check(audio: AudioMeter, settings: RendererSettings) -> Callable[[], None]:
@@ -84,15 +93,15 @@ def record_segment(rocket_league: RocketLeague, obs: ObsRecorder, segment: Segme
     frames_before = obs.frame_stats()
     with obs.audio_meter() as audio:
         check = playback_check(audio, settings)
-        rocket_league.release(token)
-        game_fps = rocket_league.wait_for_time(segment.end, check, segment.max_seconds)
+        rocket_league.release(token, segment.end)
+        game_fps = rocket_league.wait_for_pause(check, segment.max_seconds)
     seconds = obs.recorded_seconds()
     # The logs are timed back from here, where the video ends.
     stopped_at = time.time()
-    recording = obs.request_stop()
-    # Any jump closes the logs. It can't wait for OBS: a replay that gets to its end can't jump anymore.
+    video = obs.stop()
+    # Any jump closes the logs.
     rocket_league.seek(goal_frame)
-    video = obs.finish(recording)
     frames = obs.frame_stats() - frames_before
     ticks = read_frame_log(rocket_league.frames_log(), token, stopped_at)
-    return Clip(video, seconds, frame_time(ticks, goal_frame, stopped_at), ticks, stopped_at, frames, game_fps)
+    return Clip(video, seconds, frame_time(ticks, goal_frame, stopped_at), still_seconds(ticks, stopped_at),
+                ticks, stopped_at, frames, game_fps)

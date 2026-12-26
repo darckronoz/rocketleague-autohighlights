@@ -241,10 +241,12 @@ class RocketLeague:
             raise ReplayFailed(f"The replay did not jump to {target}. Last status: {status or read_status()}")
         return status["replay_seconds"]
 
-    def release(self, token: str) -> None:
+    def release(self, token: str, end_seconds: float | None = None) -> None:
         """Resume the replay that load() or seek() left paused. The plugin writes `token`, letters and digits only, into the
-        frames log, so the log of this attempt can't be mistaken for an older one."""
-        self.send(f'{RELEASE_COMMAND} "{token}"')
+        frames log, so the log of this attempt can't be mistaken for an older one. With `end_seconds`, the replay
+        pauses on that time of its clock, or just before its last frame. See wait_for_pause()."""
+        end = "" if end_seconds is None else f' "{end_seconds:.3f}"'
+        self.send(f'{RELEASE_COMMAND} "{token}"{end}')
         status = wait_for_status(
             lambda s: is_error(s) or (s["last_event"] == "released" and not s["paused"]), RELEASE_TIMEOUT_SECONDS
         )
@@ -269,12 +271,16 @@ class RocketLeague:
             return None
 
     def wait_for_end(self, check: Callable[[], None], max_seconds: int) -> tuple[float, ...]:
-        """wait_for_time() until the replay finishes playing."""
-        return self.wait_for_time(None, check, max_seconds)
+        """Block until the replay finishes playing. See _wait()."""
+        return self._wait(lambda s: s["num_frames"] > 0 and s["frame"] >= s["num_frames"] - END_MARGIN_FRAMES, check,
+                          max_seconds)
 
-    def wait_for_time(self, end_seconds: float | None, check: Callable[[], None],
-                      max_seconds: float) -> tuple[float, ...]:
-        """Block until the replay's clock gets to `end_seconds`, or it finishes playing, calling `check` on every poll. Returns
+    def wait_for_pause(self, check: Callable[[], None], max_seconds: float) -> tuple[float, ...]:
+        """Block until the replay pauses on the end release() was given. See _wait()."""
+        return self._wait(lambda s: s["last_event"] == "ended", check, max_seconds)
+
+    def _wait(self, done: Callable[[dict], bool], check: Callable[[], None], max_seconds: float) -> tuple[float, ...]:
+        """Block until a status is `done`, calling `check` on every poll. Returns
         the game's frame rate from each status written during playback. A replay still playing after `max_seconds`
         counts as stuck.
 
@@ -300,8 +306,7 @@ class RocketLeague:
             frame, total = status["frame"], status["num_frames"]
             if not status["in_replay"]:
                 raise ReplayFailed(f"Rocket League left the replay at frame {last_frame}.")
-            if total > 0 and frame >= total - END_MARGIN_FRAMES or (
-                    end_seconds is not None and status["replay_seconds"] >= end_seconds):
+            if done(status):
                 return tuple(game_fps.values())
 
             if status["view"] and status["view"]["ok"]:

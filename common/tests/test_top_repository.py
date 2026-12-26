@@ -1,0 +1,228 @@
+"""The tops on a real Postgres (see conftest.py)."""
+
+from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
+from uuid import uuid4
+
+import psycopg
+import pytest
+
+from autohighlights_common.highlights import GoalScore, ReplayEvent, ReplayPlayer, ShotSurface
+from autohighlights_common.repository import MatchRepository
+from autohighlights_common.tops import Top, TopRepository
+from autohighlights_common.videos import VideoStatus
+
+from builders import DSN, MIGRATIONS, POTATO, TOM, capture, goal, migrate, new_database, render, table_columns, video
+
+TOPS_MIGRATION = MIGRATIONS / "20261226230000_add_tops.sql"
+LISTED = (TOM, POTATO)
+UNLISTED = ReplayPlayer("Steam|9|0", "stranger", "orange", "steam", "9", "")
+
+pytestmark = pytest.mark.skipif(not DSN, reason="REPOSITORY_TEST_DSN is not set")
+
+
+@pytest.fixture
+def tops(database, matches) -> Iterator[TopRepository]:
+    with TopRepository(**database) as repository:
+        yield repository
+
+
+def scored(order: int, points: int = 1, height: float = 100.0, **changes) -> ReplayEvent:
+    return goal(order, seconds_to_end=-40.0, score=GoalScore(ShotSurface.AIR, height, 0, points), **changes)
+
+
+def by_stranger(order: int, points: int = 1) -> ReplayEvent:
+    return scored(order, points, scorer_name="stranger", scorer_team="orange", scorer=UNLISTED,
+                  by_recorded_player=False)
+
+
+def put_on_youtube(matches: MatchRepository, video_id: int) -> None:
+    matches.update_video_status(video_id, VideoStatus.EDITED)
+    matches.set_youtube_video(video_id, uuid4().hex)
+    matches.mark_thumbnail_set(video_id)
+
+
+def uploaded(matches: MatchRepository, *goals: ReplayEvent) -> tuple[int, int]:
+    """A video YouTube has, of one match with `goals`: the video's ID and the match's."""
+    video_id, (match_id,) = video(matches, count=1)
+    assert render(matches, match_id, goals=capture(*goals)) is None
+    put_on_youtube(matches, video_id)
+    return video_id, match_id
+
+
+def numbered(count: int, **changes) -> list[ReplayEvent]:
+    """Goals from the best one, number 1."""
+    return [scored(order, height=1000.0 - order, **changes) for order in range(1, count + 1)]
+
+
+def orders(top: Top) -> tuple[list[int], list[int]]:
+    """The number each goal of the top has in its match, for those with a place and for the replacements."""
+    return [each.event.order for each in top.goals], [each.event.order for each in top.replacements]
+
+
+def test_a_top_is_due_from_20_goals(matches, tops):
+    uploaded(matches, *numbered(19))
+    assert (tops.count_usable_goals(), tops.next_top(20, LISTED)) == (19, None)
+
+    _, match_id = uploaded(matches, scored(1, points=2))
+
+    assert tops.count_usable_goals() == 20
+    top = tops.next_top(20, LISTED)
+    assert (top.number, top.goal_count, len(top.goals), top.replacements) == (1, 20, 20, ())
+    assert top.complete and top.goals[0].match_id == match_id
+    assert tops.count_usable_goals() == 0
+
+
+def test_players_not_listed_only_fill_the_places_left(matches, tops):
+    uploaded(matches, by_stranger(1, points=2), by_stranger(2, points=5), scored(3), scored(4, points=2))
+
+    top = tops.next_top(3, LISTED)
+
+    assert orders(top) == ([4, 3, 2], [1])
+    assert [each.popularity for each in top.goals] == [1, 1, None]
+
+
+def test_the_goals_without_points_or_of_an_earlier_render_never_count(matches, tops):
+    _, match_id = uploaded(matches, goal(1), goal(2, score_problem="The cars log is missing."), scored(3))
+    assert tops.count_usable_goals() == 1
+
+    render(matches, match_id, goals=capture(goal(1), goal(2), goal(3)))
+    assert tops.count_usable_goals() == 0
+
+    render(matches, match_id, goals=capture(problem="The frames log ends too soon."))
+    assert tops.count_usable_goals() == 0
+
+
+def test_the_goals_count_once_youtube_has_their_video_unless_it_fails(matches, tops):
+    video_id, (match_id,) = video(matches, count=1)
+    render(matches, match_id, goals=capture(scored(1)))
+    counts = [tops.count_usable_goals()]
+    for step in (
+        lambda: matches.update_video_status(video_id, VideoStatus.EDITED),
+        lambda: matches.set_youtube_video(video_id, "youtube"),
+        lambda: matches.mark_thumbnail_set(video_id),
+        lambda: matches.mark_uploaded(video_id),
+        lambda: matches.update_video_status(video_id, VideoStatus.CLEANED),
+        lambda: matches.mark_video_failed(video_id, "rejected"),
+    ):
+        step()
+        counts.append(tops.count_usable_goals())
+
+    assert counts == [0, 0, 0, 1, 1, 1, 0]
+
+
+def test_a_retry_never_changes_the_pick(matches, tops):
+    uploaded(matches, by_stranger(1), *(scored(order) for order in (2, 3, 4)))
+    top = tops.next_top(3, LISTED)
+
+    uploaded(matches, scored(1, points=9))
+
+    assert tops.next_top(1, ()) == tops.next_top(3, LISTED) == tops.unfinished_top() == top
+    assert tops.count_usable_goals() == 1
+
+
+def test_a_dropped_goal_s_place_goes_to_the_next_one(matches, tops):
+    uploaded(matches, *numbered(5))
+    top = tops.next_top(3, LISTED)
+    assert orders(top) == ([1, 2, 3], [4, 5])
+
+    tops.drop_goal(top.id, top.goals[1].event.id, "Its replay is gone.")
+
+    assert orders(tops.next_top(3, LISTED)) == ([1, 3, 4], [5])
+    with pytest.raises(LookupError):
+        tops.drop_goal(top.id, top.goals[1].event.id, "Again.")
+    with pytest.raises(LookupError):
+        tops.drop_goal(top.id + 1, top.goals[0].event.id, "Another top.")
+
+
+def test_a_top_without_replacements_takes_only_the_goals_it_needs_from_newer_videos(matches, tops):
+    uploaded(matches, *numbered(3))
+    top = tops.next_top(3, LISTED)
+    tops.drop_goal(top.id, top.goals[0].event.id, "Its replay is gone.")
+
+    short = tops.next_top(3, LISTED)
+    assert (orders(short), short.missing, short.complete) == (([2, 3], []), 1, False)
+
+    _, newer = uploaded(matches, scored(7), scored(8, points=4), scored(9, points=2))
+    filled = tops.next_top(3, LISTED)
+
+    assert (orders(filled), filled.id, filled.complete) == (([8, 2, 3], []), top.id, True)
+    assert filled.goals[0].match_id == newer
+    assert tops.count_usable_goals() == 2
+
+
+def test_the_next_top_waits_for_the_upload_and_never_takes_the_goals_left_out(matches, tops):
+    uploaded(matches, *numbered(5))
+    first = tops.next_top(3, LISTED)
+    _, newer = uploaded(matches, *numbered(3))
+    assert tops.next_top(3, LISTED) == first
+
+    tops.mark_uploaded(first.id)
+    second = tops.next_top(3, LISTED)
+
+    assert (first.number, second.number) == (1, 2)
+    assert {each.match_id for each in second.goals} == {newer} and second.replacements == ()
+    with pytest.raises(LookupError):
+        tops.mark_uploaded(first.id)
+    with pytest.raises(LookupError):
+        tops.drop_goal(first.id, first.goals[0].event.id, "Too late.")
+
+
+def test_a_match_rendered_again_never_brings_back_its_goals(matches, tops):
+    _, match_id = uploaded(matches, *numbered(3))
+    top = tops.next_top(2, LISTED)
+
+    render(matches, match_id, goals=capture(*numbered(4)))
+
+    assert tops.count_usable_goals() == 1
+    assert tops.next_top(2, LISTED) == top
+
+
+def test_an_unfinished_top_deleted_by_hand_gives_its_goals_and_its_number_back(matches, tops):
+    uploaded(matches, *numbered(3))
+    tops.next_top(3, LISTED)
+
+    matches._connection.execute("DELETE FROM tops WHERE uploaded_at IS NULL")
+
+    assert tops.count_usable_goals() == 3
+    assert tops.next_top(3, LISTED).number == 1
+
+
+def test_two_processes_that_pick_at_once_make_one_top(matches, tops, database):
+    uploaded(matches, *numbered(5))
+    with TopRepository(**database) as other, ThreadPoolExecutor(1) as pool:
+        with tops._connection.transaction():
+            picked = tops.next_top(3, LISTED)
+            waiting = pool.submit(other.next_top, 3, LISTED)
+            with pytest.raises(TimeoutError):
+                waiting.result(timeout=0.5)
+        assert waiting.result(timeout=10) == picked
+
+
+def test_the_db_takes_one_unfinished_top_and_each_goal_once(matches, tops):
+    uploaded(matches, *numbered(1))
+    top = tops.next_top(1, LISTED)
+
+    with pytest.raises(psycopg.errors.UniqueViolation, match="tops_unfinished_key"):
+        matches._connection.execute("INSERT INTO tops (number, goal_count) VALUES (2, 1)")
+    tops.mark_uploaded(top.id)
+    with pytest.raises(psycopg.errors.UniqueViolation, match="top_goals_pkey"):
+        matches._connection.execute(
+            "WITH next AS (INSERT INTO tops (number, goal_count) VALUES (2, 1) RETURNING id) "
+            "INSERT INTO top_goals (top_id, event_id) SELECT id, %s FROM next", (top.goals[0].event.id,))
+
+
+def test_the_tops_migration_only_rolls_back_while_no_top_is_on_youtube():
+    with new_database() as dsn:
+        migrate(dsn, *sorted(MIGRATIONS.glob("*.sql")))
+        with psycopg.connect(dsn) as connection:
+            connection.execute("INSERT INTO tops (number, goal_count, uploaded_at) VALUES (1, 20, now())")
+        with pytest.raises(psycopg.errors.RaiseException, match="tops that are on YouTube"):
+            migrate(dsn, TOPS_MIGRATION, down=True)
+
+        with psycopg.connect(dsn) as connection:
+            connection.execute("UPDATE tops SET uploaded_at = NULL")
+        migrate(dsn, TOPS_MIGRATION, down=True)
+        assert not table_columns(dsn, "tops") | table_columns(dsn, "top_goals")
+        migrate(dsn, TOPS_MIGRATION)
+        assert table_columns(dsn, "top_goals")

@@ -17,7 +17,7 @@ from uuid import uuid4
 import websocket
 from obsws_python.error import OBSSDKError
 
-from autohighlights_common.highlights import GoalCapture, ReplayPlayer, ScorerMatch
+from autohighlights_common.highlights import GoalCapture, GoalScore, ReplayPlayer, ScorerMatch
 from autohighlights_common.jobs import (
     ORCHESTRATOR_HINT,
     JobExit,
@@ -34,8 +34,9 @@ from autohighlights_common.settings import RendererJobSettings, RendererSettings
 import game_window
 from bakkesmod import PLUGIN_VERSION, LoadedReplay, RocketLeague
 from boost import BOOST_SUFFIX, video_boost_csv
-from errors import ReplayFailed, ReplayRejected, SetupError
+from errors import CaptureProblem, ReplayFailed, ReplayRejected, SetupError
 from events import EVENTS_SUFFIX, Attempt, Capture, capture_goals, events_document, goal_capture
+from goal_shot import score_goals
 from obs import FrameStats, ObsRecorder
 from players import match_players, require_player
 from pov import POV_SUFFIX, video_pov_csv
@@ -100,15 +101,33 @@ def events_json(attempt: Attempt, recorded: ReplayPlayer, capture: Capture, matc
                       indent=2)
 
 
+def goal_scores(capture: Capture, attempt: Attempt, rocket_league: RocketLeague,
+                min_aerial_height: float) -> dict[int, GoalScore | CaptureProblem]:
+    """The score of each goal of the capture, or why it has none, by its order. Never raises: whatever goes wrong with
+    the scores, the goals are fine, so an unexpected error only leaves them without points, with its traceback on
+    stderr."""
+    if not capture.goals:
+        return {}
+    try:
+        return score_goals(capture.goals, rocket_league.cars_log(), attempt.stopped_at, min_aerial_height)
+    except SetupError as error:
+        problem = CaptureProblem(str(error))
+    except Exception as error:
+        traceback.print_exc()
+        problem = CaptureProblem(f"Scoring the goals failed unexpectedly: {error!r}")
+    return {event.order: problem for event in capture.goals}
+
+
 def goal_events(match: Match, replay: LoadedReplay, recorded: ReplayPlayer, attempt: Attempt,
-                rocket_league: RocketLeague) -> tuple[Capture, str, GoalCapture]:
+                rocket_league: RocketLeague, min_aerial_height: float) -> tuple[Capture, str, GoalCapture]:
     """The replay's goals, credited and timed on the video, the events file that saves them, and the capture as the DB
-    saves it. Never raises: whatever goes wrong with them, the render is fine and the full video goes on, so an
-    unexpected error only becomes the capture's problem, with its traceback on stderr."""
+    saves it, with each goal's score. Never raises: whatever goes wrong with them, the render is fine and the full video
+    goes on, so an unexpected error only becomes the capture's problem, with its traceback on stderr."""
     try:
         capture = capture_goals(replay.goals, replay.players, recorded, rocket_league.frames_log(), attempt.token,
                                 attempt.stopped_at)
-        return capture, events_json(attempt, recorded, capture, match), goal_capture(capture, attempt.token)
+        scores = goal_scores(capture, attempt, rocket_league, min_aerial_height)
+        return capture, events_json(attempt, recorded, capture, match), goal_capture(capture, attempt.token, scores)
     except Exception as error:
         traceback.print_exc()
         capture = Capture(problem=f"Capturing the goals failed unexpectedly: {error!r}")
@@ -144,7 +163,7 @@ def record(match: Match, replay_path: Path, renders_dir: Path, rocket_league: Ro
     rocket_league.exit_replay()
     attempt = Attempt(match.id, str(match.ballchasing_id), replay_path.name, PLUGIN_VERSION, token,
                       replay.record_fps, replay.num_frames, stopped_at, seconds)
-    capture, events, goals = goal_events(match, replay, player, attempt, rocket_league)
+    capture, events, goals = goal_events(match, replay, player, attempt, rocket_league, settings.min_aerial_height)
     partial_boost = partial_dir / f"{match.ballchasing_id}{BOOST_SUFFIX}"
     partial_boost.write_text(video_boost_csv(rocket_league.boost_log(), replay.players, stopped_at), encoding="utf-8")
     partial_pov = partial_dir / f"{match.ballchasing_id}{POV_SUFFIX}"
@@ -265,6 +284,7 @@ def main() -> None:
               f"{result.frames.encode_skipped} of {result.frames.encoded} encoded frames")
         print_game_fps(result.game_fps, settings.fps)
         print_capture(result.capture, ballchasing_goals(match))
+        print_scores(result.goals)
         if goals_problem != result.capture.problem:
             print(f"Warning:  {goals_problem} This match gives no shorts; the full video goes on.")
         print(f"Run time: {time.monotonic() - started:.0f} s")
@@ -295,6 +315,15 @@ def print_capture(capture: Capture, ballchasing_goals: int | None) -> None:
     if ballchasing_goals is not None and ballchasing_goals != capture.recorded_player_goals:
         print(f"Warning:  ballchasing counts {ballchasing_goals} goals for the recorded player, the replay "
               f"{capture.recorded_player_goals}.")
+
+
+def print_scores(goals: GoalCapture) -> None:
+    for event in goals.events:
+        if score := event.score:
+            print(f"Points:   goal {event.order}, {score.points} ({score.surface}, {score.height:.0f} high, "
+                  f"{score.resets} resets)")
+        else:
+            print(f"Warning:  goal {event.order} has no points and can't be in a top: {event.score_problem}")
 
 
 if __name__ == "__main__":

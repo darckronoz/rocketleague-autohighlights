@@ -18,7 +18,7 @@ PostgreSQL database that tracks every replay and every video through the jobs. A
   - `pro_players`: the players ballchasing tags as pro, and those of the scraper's list in `settings.toml`, as `{name, platform, platform_id, team, mvp, on_winning_team}`. The renderer follows the video's player among them.
   - `player_accounts`: every player's account as `platform:id`, sorted, by which the scraper tells that private matches are of one matchup, and that two replays with other `rocket_league_id`s are of one game. Null for the matches saved before 2026-12-22, which keep what they were saved with, and for a replay with a player ballchasing lists without a platform ID. A private match has 6: the scraper saves no other.
 - The downloader stores the replay's stats from ballchasing in `replay_stats`: `overtime`, and `players` with each one's platform ID, team, goals, assists, saves, epic saves, shots, points, flip resets and demolitions.
-- The renderer counts its failed attempts in `render_attempts`. It stores every player of the replay in `replay_players`, as `{name, team, pov}` with the name the game shows, for the editor's intro, and what it got of the replay's goals (see [Goals and shorts](#goals-and-shorts)).
+- The renderer counts its failed attempts in `render_attempts`. It stores every player of the replay in `replay_players`, as `{name, team, pov}` with the name the game shows, for the editor's intro and boost HUD, which show the scraper's name for a listed player instead, and what it got of the replay's goals (see [Goals and shorts](#goals-and-shorts)).
 
 ## Videos
 

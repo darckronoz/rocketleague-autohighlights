@@ -47,7 +47,7 @@ The job projects the car and the ball through the camera to see where they show 
 
 ## The name
 
-The titles, descriptions, thumbnails and shorts give each player the name the scraper's list gives their account, in `players` of `[scraper]` in `settings.toml`: `Dark` for the player whose in-game name is `Mohammed`, say. A player who isn't listed keeps the name the game shows, the one the video's intro shows. The renderer stores each player's ballchasing account in `replay_players` for this. Of a match rendered before it did, only the video's player is known by their account.
+The titles, descriptions, thumbnails and shorts, and the video's intro and boost HUD, give each player the name the scraper's list gives their account, in `players` of `[scraper]` in `settings.toml`: `Dark` for the player whose in-game name is `Mohammed`, say. A player who isn't listed keeps the name the game shows. The renderer stores each player's ballchasing account in `replay_players` for this. Of a match rendered before it did, only the video's player is known by their account.
 
 `<` and `>` are dropped from a name, because YouTube does not allow them, and runs of spaces are squeezed. The list of matches and the shorts drop `#` too, so that a name never adds a hashtag.
 

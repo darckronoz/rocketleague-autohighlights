@@ -124,7 +124,7 @@ def frames(overlay) -> list[Path]:
 
 def test_page_query_lists_blue_then_orange_in_game_order_then_the_pov():
     assert page_query(PLAYERS) == [
-        ("blue", "TempoH"), ("blue", "Joyo"), ("orange", "Atow"), ("orange", "Arsenal✟"), ("pov", "Atow"),
+        ("blue", "TempoH"), ("blue", "Joyo"), ("orange", "Atow"), ("orange", "Arsenal✟"), ("pov", "2"),
     ]
 
 
@@ -159,6 +159,28 @@ def test_intro_shows_the_texts_and_language_given_with_the_header_of_its_playlis
         assert page.evaluate(TEXTS_OF, ".plate span") == ["VERSUS"]
         assert page.evaluate(TEXTS_OF, "#number span") == ["MATCH 2 OF 3"]
         assert page.evaluate(TEXTS_OF, "#about span") == [f"{shown} / WATCHING ATOW"]
+
+
+def test_only_the_pov_is_marked_when_another_player_has_their_name():
+    players = (MatchPlayer("Dark", "blue"), MatchPlayer("Zen", "orange"), MatchPlayer("Dark", "orange", pov=True))
+    marked = "selector => [...document.querySelectorAll(selector)].map(row => row.querySelector('.pov') !== null)"
+
+    with page_with(ENGLISH, "intro", intro_query(players, 1, 2, ENGLISH.ranked_header)) as page:
+        assert page.evaluate(marked, ".name") == [False, False, True]
+        assert page.evaluate(TEXTS_OF, "#about span") == ["2S RANKED / WATCHING DARK"]
+    with page_with(ENGLISH, "hud", page_query(players)) as page:
+        assert page.evaluate("[...document.querySelectorAll('.row')].map(row => row.classList.contains('pov'))") == [
+            False, False, True]
+
+
+def test_without_a_pov_no_player_is_marked():
+    players = (MatchPlayer("Dark", "blue"), MatchPlayer("Zen", "orange"))
+
+    with page_with(ENGLISH, "intro", intro_query(players, 1, 2, ENGLISH.ranked_header)) as page:
+        assert page.evaluate(TEXTS_OF, ".pov") == []
+        assert page.evaluate(TEXTS_OF, "#about span") == ["1S RANKED"]
+    with page_with(ENGLISH, "hud", page_query(players)) as page:
+        assert page.evaluate(TEXTS_OF, ".row.pov") == []
 
 
 def test_outro_shows_the_texts_given_with_the_top_rank_in_the_promise():

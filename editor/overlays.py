@@ -65,9 +65,11 @@ def display_order(players: Sequence[MatchPlayer]) -> list[int]:
 
 
 def page_query(players: Sequence[MatchPlayer]) -> list[tuple[str, str]]:
-    """A page's query: each player's name under their team, in display order, then the POV's name."""
-    return [(players[index].team, players[index].name) for index in display_order(players)] + [
-        ("pov", player.name) for player in players if player.pov
+    """A page's query: each player's name under their team, in display order, then the POV's position in that order, as
+    two players can have the same name."""
+    ordered = [players[index] for index in display_order(players)]
+    return [(player.team, player.name) for player in ordered] + [
+        ("pov", str(position)) for position, player in enumerate(ordered) if player.pov
     ]
 
 

@@ -50,8 +50,8 @@ language = "es"
 [scraper]
 # Who the videos can be about, as "name | platform:id", with the platform and ID as ballchasing shows them in the
 # player's page, such as ballchasing.com/player/steam/76561198144145654. The ID finds them, and the name is the one the
-# logs, titles, descriptions, thumbnails and shorts give them, even when they play under an alias. The platform is one
-# of steam, epic, ps4, xbox or switch.
+# logs, titles, descriptions, thumbnails, shorts, and the videos' intro and boost HUD give them, even when they play
+# under an alias. The platform is one of steam, epic, ps4, xbox or switch.
 players = [
     "Zen | steam:76561198144145654",
     "Dark | steam:76561198423103230",

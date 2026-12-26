@@ -21,6 +21,7 @@ from edit_video import MatchFailed, edit, find_renders
 
 SETTINGS = example_settings(EditorJobSettings)
 PLAYERS = (MatchPlayer("tom", "blue", pov=True), MatchPlayer("Rival", "orange"))
+PLAYER = Player("tom", "steam", "1")
 SECONDS = 5
 OUTRO_SECONDS = 5
 
@@ -30,7 +31,7 @@ def match(match_id: int, players: tuple[MatchPlayer, ...] = PLAYERS, playlist: s
 
 
 def video(*matches: Match) -> Video:
-    return Video(7, Player("tom", "steam", "1"), matches)
+    return Video(7, PLAYER, matches)
 
 
 def render(folder: Path, match_id: int, size: str = "320x180", fps: int = 30) -> None:
@@ -59,13 +60,39 @@ def test_a_video_has_every_match_in_order_and_one_outro(tmp_path, monkeypatch):
         render(tmp_path, match_id)
 
     private = [match(2, playlist=PRIVATE_PLAYLIST), match(1, playlist=PRIVATE_PLAYLIST)]
-    info = edit(find_renders(video(*private), tmp_path), tmp_path / "7.mp4", work_dir, SETTINGS)
+    info = edit(PLAYER, find_renders(video(*private), tmp_path), tmp_path / "7.mp4", work_dir, SETTINGS)
 
     assert info.seconds == pytest.approx(2 * SECONDS + OUTRO_SECONDS, abs=1 / 30)
     assert (tmp_path / "7.mp4").is_file()
     header = SETTINGS.editor.texts.private_header
     assert drawn == [("intro", "1", header), ("intro", "2", header), ("outro", None, None)]
     assert not list(work_dir.glob("overlays_*"))
+
+
+def test_the_intro_and_the_hud_show_the_listed_names_while_the_boost_has_the_game_s(tmp_path, monkeypatch):
+    drawn = {}
+
+    def spy_on(method, query_of):
+        original = getattr(edit_video.OverlayRenderer, method)
+
+        def spy(self, *args):
+            page, query = query_of(args)
+            drawn[page] = [(key, value) for key, value in query if key in ("blue", "orange", "pov")]
+            return original(self, *args)
+
+        monkeypatch.setattr(edit_video.OverlayRenderer, method, spy)
+
+    spy_on("render", lambda args: args[:2])
+    spy_on("render_hud", lambda args: ("hud", args[0]))
+    render(tmp_path, 1)
+    players = (PLAYERS[0], MatchPlayer("Rival", "orange", platform="steam", platform_id="2"))
+    scraper = SETTINGS.scraper.model_copy(update={"players": ["Dark | steam:1", "Zen | steam:2"]})
+
+    edit(PLAYER, find_renders(video(match(1, players)), tmp_path), tmp_path / "7.mp4", tmp_path,
+         SETTINGS.model_copy(update={"scraper": scraper}))
+
+    listed = [("blue", "Dark"), ("orange", "Zen"), ("pov", "0")]
+    assert drawn == {"intro": listed, "outro": [], "hud": listed}
 
 
 def test_renders_come_in_the_order_their_matches_play(tmp_path):
@@ -116,7 +143,7 @@ def test_a_match_without_players_or_boost_fails_itself(tmp_path):
     with pytest.raises(MatchFailed, match="players") as no_players:
         find_renders(video(match(1, players=()), match(2)), tmp_path)
     with pytest.raises(MatchFailed, match="boost") as no_boost:
-        edit(find_renders(video(match(1), match(2)), tmp_path), tmp_path / "7.mp4", tmp_path, SETTINGS)
+        edit(PLAYER, find_renders(video(match(1), match(2)), tmp_path), tmp_path / "7.mp4", tmp_path, SETTINGS)
 
     assert (no_players.value.match.id, no_boost.value.match.id) == (1, 2)
 

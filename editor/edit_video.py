@@ -22,7 +22,7 @@ from autohighlights_common.jobs import (
     parse_job_arguments,
     require_env,
 )
-from autohighlights_common.matches import PLAYLISTS, Match, MatchFolder
+from autohighlights_common.matches import PLAYLISTS, Match, MatchFolder, MatchPlayer, Player, shown_players
 from autohighlights_common.media import MediaError, VideoInfo, exit_unless_match_fault, probe
 from autohighlights_common.repository import MatchRepository
 from autohighlights_common.settings import EditorJobSettings, EditorSettings
@@ -104,31 +104,34 @@ def check_free_space(folder: Path, needed: int) -> None:
                                 f"Editing this video needs {needed / 1024**3:.1f} GB.")
 
 
-def edit_match(render: Render, number: int, total: int, overlays: OverlayRenderer, work_dir: Path,
-               settings: EditorSettings) -> Path:
-    """Write the video's part with match `number` of `total` in `work_dir`, and return it."""
+def edit_match(render: Render, shown: Sequence[MatchPlayer], number: int, total: int, overlays: OverlayRenderer,
+               work_dir: Path, settings: EditorSettings) -> Path:
+    """Write the video's part with match `number` of `total` in `work_dir`, and return it. The intro and the HUD show the
+    names of `shown`, the match's players in the same order. The boost timeline has the names the game shows."""
     players, info = render.match.players, render.info
     timeline = read_boost_timeline(render.boost, players, info.seconds, settings.min_demolished_seconds)
     frames_dir = work_dir / f"overlays_{number}"
     header = settings.texts.headers[render.match.playlist]
-    intro = overlays.render("intro", intro_query(players, number, total, header), info, frames_dir / "intro")
+    intro = overlays.render("intro", intro_query(shown, number, total, header), info, frames_dir / "intro")
     outro = overlays.render("outro", [], info, frames_dir / "outro") if number == total else None
-    hud = hud_stream(overlays.render_hud(page_query(players), info), timeline, players, info)
+    hud = hud_stream(overlays.render_hud(page_query(shown), info), timeline, players, info)
     part = work_dir / f"part_{number}.mov"
     add_overlays(render.video, info, hud, intro, outro, part, settings)
     shutil.rmtree(frames_dir)
     return part
 
 
-def edit(renders: Sequence[Render], dest: Path, work_dir: Path, settings: EditorJobSettings) -> VideoInfo:
-    """Write the whole video to `dest`, and return what it is like."""
+def edit(player: Player, renders: Sequence[Render], dest: Path, work_dir: Path,
+         settings: EditorJobSettings) -> VideoInfo:
+    """Write the whole video, which is about `player`, to `dest`, and return what it is like."""
     # The parts and the video joined from them take less than the renders. The HUD is never stored.
     check_free_space(work_dir, sum(render.video.stat().st_size for render in renders))
     parts = []
     with OverlayRenderer(settings.channel.language, settings.editor.texts) as overlays:
         for number, render in enumerate(renders, start=1):
+            shown = shown_players(player, render.match.players, settings.scraper.listed_names)
             with blaming(render.match):
-                parts.append(edit_match(render, number, len(renders), overlays, work_dir, settings.editor))
+                parts.append(edit_match(render, shown, number, len(renders), overlays, work_dir, settings.editor))
     joined = work_dir / dest.name
     join(parts, joined, settings.editor)
     info = probe(joined)
@@ -197,7 +200,7 @@ def make_video(video: Video, renders: Sequence[Render], edits_dir: Path, setting
     work_dir.mkdir(parents=True)
     dest = edits_dir / f"{video.id}{VIDEO_SUFFIX}"
     try:
-        edited = edit(renders, dest, work_dir, settings)
+        edited = edit(video.player, renders, dest, work_dir, settings)
     finally:
         shutil.rmtree(work_dir, ignore_errors=True)
     matches.add_video_files(video.id, MatchFolder.EDITS, [dest.name])

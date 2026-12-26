@@ -5,7 +5,7 @@ import math
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import UTC
 
-from autohighlights_common.matches import Account, MatchPlayer, pov_player, pov_shown_name, shown_name
+from autohighlights_common.matches import Account, MatchPlayer, pov_player, shown_players
 from autohighlights_common.settings import MetadataSettings, fill
 from autohighlights_common.videos import Video
 
@@ -26,20 +26,19 @@ def match_list(video: Video, starts: Sequence[float], listed_names: Mapping[Acco
     starts, in seconds."""
     lines = [settings.matches_heading]
     for number, (match, start) in enumerate(zip(video.matches, starts, strict=True), 1):
-        pov = pov_player(match.players)
+        shown = shown_players(video.player, match.players, listed_names)
+        pov = pov_player(shown)
         if pov is None:
             raise MetadataFailed(f"Match {number} has no POV player in replay_players, so its teams are unknown.")
         if match.played_at is None:
             raise MetadataFailed(f"Match {number} has no date in the DB.")
 
         def names(players: Iterable[MatchPlayer]) -> str:
-            return ", ".join(plain_name(pov_shown_name(video.player, match.players, listed_names) if player.pov
-                                        else shown_name(player.account, player.name, listed_names))
-                             for player in players)
+            return ", ".join(plain_name(player.name) for player in players)
 
-        team = [pov, *(player for player in match.players if player.team == pov.team and not player.pov)]
+        team = [pov, *(player for player in shown if player.team == pov.team and not player.pov)]
         played = match.played_at.astimezone(UTC)
         lines.append(fill(settings.match_line, start=timestamp(start), number=number, team=names(team),
-                          opponents=names(player for player in match.players if player.team != pov.team),
+                          opponents=names(player for player in shown if player.team != pov.team),
                           month=settings.months[played.month - 1], year=played.year))
     return "\n".join(lines)

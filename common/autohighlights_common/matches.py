@@ -1,7 +1,7 @@
 """The matches the pipeline tracks, each one a replay of ballchasing.com, as the `matches` table stores them."""
 
-from collections.abc import Iterable, Mapping
-from dataclasses import asdict, dataclass, fields
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import asdict, dataclass, fields, replace
 from datetime import datetime
 from enum import StrEnum
 from typing import Self
@@ -137,6 +137,14 @@ def pov_shown_name(player: Player, players: Iterable[MatchPlayer], listed_names:
     gives their account, else the one the game shows, else the one `player` has."""
     in_game = pov_player_name(players)
     return shown_name(player.account, player.name if in_game is None else in_game, listed_names)
+
+
+def shown_players(player: Player, players: Sequence[MatchPlayer],
+                  listed_names: Mapping[Account, str]) -> tuple[MatchPlayer, ...]:
+    """The `players` of a match that recorded `player`'s view, in the same order, each with the name the channel gives
+    them."""
+    return tuple(replace(each, name=pov_shown_name(player, players, listed_names) if each.pov
+                         else shown_name(each.account, each.name, listed_names)) for each in players)
 
 
 @dataclass(frozen=True)

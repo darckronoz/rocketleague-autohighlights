@@ -3,9 +3,9 @@
   Intro drawn over the kickoff: two see-through slabs slam together on a diagonal seam, the players' names come
   out of the seam, a "VS" is stamped on it, then everything collapses into the seam.
 
-  Query (repeat blue/orange once per player, in display order), which match of how many it is, and the texts (see
-  overlay.js):
-    blue=TempoH&blue=Joyo&orange=Atow&orange=Arsenal&pov=Atow&number=1&total=3
+  Query (repeat blue/orange once per player, in display order; pov is optional, the POV's position in that order, blue
+  first, from 0), which match of how many it is, and the texts (see overlay.js):
+    blue=TempoH&blue=Joyo&orange=Atow&orange=Arsenal&pov=2&number=1&total=3
 -->
 <html data-seconds="4.5">
 <head>
@@ -169,11 +169,13 @@
 
   const pov = query.get("pov");
   const teams = { blue: query.getAll("blue"), orange: query.getAll("orange") };
+  const povName = [...teams.blue, ...teams.orange][pov];
   const size = Math.max(teams.blue.length, teams.orange.length, 1);
 
   function buildTeam(team, tag, firstAt) {
     const box = document.getElementById(team);
     box.classList.toggle("three", size > 2);
+    const firstPosition = team === "blue" ? 0 : teams.blue.length;
     const lines = teams[team].map((name, i) => {
       const line = document.createElement("div");
       line.className = "name reveal";
@@ -181,7 +183,7 @@
       const text = document.createElement("b");
       text.textContent = name;
       line.appendChild(text);
-      if (name === pov) {
+      if (String(firstPosition + i) === pov) {
         const tag = document.createElement("i");
         tag.className = "pov";
         tag.textContent = query.get("pov_tag");
@@ -223,8 +225,8 @@
     .replaceAll("{total}", query.get("total"));
   const header = document.querySelector("#about span");
   header.textContent = query.get("header").replaceAll("{size}", size);
-  if (pov) header.insertAdjacentHTML("beforeend", " <em>/</em> ");
-  if (pov) header.append(query.get("pov_header").replaceAll("{name}", () => pov.toUpperCase()));
+  if (povName) header.insertAdjacentHTML("beforeend", " <em>/</em> ");
+  if (povName) header.append(query.get("pov_header").replaceAll("{name}", () => povName.toUpperCase()));
   fillBursts(7);
   whenFontsReady(() => {
     alongSeam("blue");

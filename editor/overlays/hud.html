@@ -3,9 +3,9 @@
   Boost HUD drawn over the gameplay: one see-through plate per team on each side of the game's scoreboard, with a row
   per player showing their name, their boost and a bar. The POV player's name and boost are gold.
 
-  Query (repeat blue/orange once per player, in display order; pov is optional; boost is optional, one per row in the
-  same order, blue first, and -1 shows a demolished player):
-    blue=TempoH&blue=Joyo&orange=Atow&orange=Arsenal&pov=Atow&boost=78&boost=21&boost=-1&boost=100
+  Query (repeat blue/orange once per player, in display order; pov is optional, the POV's position in that order, blue
+  first, from 0; boost is optional, one per row in the same order, and -1 shows a demolished player):
+    blue=TempoH&blue=Joyo&orange=Atow&orange=Arsenal&pov=2&boost=78&boost=21&boost=-1&boost=100
   and the texts (see overlay.js).
 
   setBoost(row, value) shows a row's boost. The editor draws every row at every value, and builds the HUD of each
@@ -54,10 +54,10 @@
   const DEMOLISHED = -1, KICKOFF_BOOST = 33, MIN_NAME_SIZE = 16, MIN_DEMOLISHED_SIZE = 10;
   const pov = query.get("pov");
 
-  function addRow(team, name) {
+  function addRow(team, name, position) {
     const row = document.createElement("div");
     row.className = "row";
-    row.classList.toggle("pov", name === pov);
+    row.classList.toggle("pov", String(position) === pov);
     row.innerHTML = '<span class="name"></span><b class="value"></b><i class="bar"><i></i></i>';
     row.querySelector(".name").textContent = name;
     document.getElementById(team).appendChild(row);
@@ -75,7 +75,8 @@
   }
 
   whenFontsReady(() => {
-    for (const team of ["blue", "orange"]) for (const name of query.getAll(team)) addRow(team, name);
+    const players = ["blue", "orange"].flatMap(team => query.getAll(team).map(name => [team, name]));
+    players.forEach(([team, name], position) => addRow(team, name, position));
     const boosts = query.getAll("boost").map(Number);
     document.querySelectorAll(".row").forEach((row, i) => {
       const name = row.querySelector(".name");

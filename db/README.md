@@ -1,6 +1,6 @@
 # DB
 
-PostgreSQL database that tracks every replay and every video through the jobs. A video joins 2 to 4 matches of one player, so there are two main tables: `matches`, one row per replay, and `videos`. The goals of each rendered match, and the short made of each match's, have tables of their own (see [Goals and shorts](#goals-and-shorts)).
+PostgreSQL database that tracks every replay and every video through the jobs. A video joins 2 to 4 matches of one player, so there are two main tables: `matches`, one row per replay, and `videos`. The goals of each rendered match, and the short made of each match's, have tables of their own (see [Goals and shorts](#goals-and-shorts)), and so do the videos made of the best goals (see [Tops](#tops)).
 
 ## Matches
 
@@ -66,7 +66,7 @@ The renderer saves what it got of the goals in the transaction that marks the ma
 - `points`, for the "Top 20 goals" videos, and where they come from: `shot_surface` (`ground`, `wall` or `air`), `shot_height` and `shot_resets`, at the scorer's last touch (see [how a goal was scored](../renderer/README.md#how-a-goal-was-scored)). All four are set, or none.
 - `score_problem`: why a goal has no points. A goal saved before 2026-12-26 has neither: it was never scored.
 
-A render's goals are saved once: `(match_id, render_token, event_type, event_order)` is unique, so a retry never adds a goal twice. The rows of earlier renders stay, because a finished short may use them, and the shorts only read those of the match's current `render_token`. The cleaner never deletes them: they stay for later highlights. No row is marked as used, so a goal can feed a short and later another compilation.
+A render's goals are saved once: `(match_id, render_token, event_type, event_order)` is unique, so a retry never adds a goal twice. The rows of earlier renders stay, because a finished short may use them, and the shorts only read those of the match's current `render_token`. The cleaner never deletes them: they stay for later highlights. A goal can feed a short and a top: only `top_goals` tells which ones a top used.
 
 ### Shorts
 
@@ -96,6 +96,32 @@ To upload a short that failed at the `upload` stage again, once its cause is fix
 `short_plays` lists each short's plays in `play_order`: the goal (`event_id`) and its `match_id`, which must be both the goal's and the short's, and where the play starts, scores and ends in that match's render, in seconds from its start.
 
 A finished short is never changed by a render: a match rendered again gets new goals, under its new token, and the short's plays keep pointing at the old ones. A short that still waits to be rendered fails instead, as its plays' times are those of the earlier render.
+
+## Tops
+
+A top is a "Top 20 goals" video, made of the best goals of the videos already uploaded. `top.goals` in `settings.toml` sets how many it has.
+
+A goal is usable once it has points and YouTube has its video, with its thumbnail, even while it processes it. It must be of its match's current `render_token`, and in no top yet. A video that failed gives none. Once there are enough usable goals, the next top takes them all: the best ones get its places, and the rest are its replacements. No later top takes any of them, not even once their match is rendered again.
+
+From the best goal to the worst:
+1. The goals of the players in `scraper.players`, before anyone else's.
+2. More `points`.
+3. The more popular scorer: the first one in `scraper.players`.
+4. The higher `shot_height`.
+5. The most recent, by the match's `played_at`, then the last one scored in the match.
+
+`tops` holds one row per top, and only one is unfinished at a time: the next one isn't picked until YouTube has it.
+- `number`: its number in the series, from 1.
+- `goal_count`: how many goals it has, as set when it was picked.
+- `uploaded_at`: when YouTube got it. Null while it is unfinished.
+
+`top_goals` holds every goal it took, with or without a place. The pick is saved once, so a retry never changes it.
+- `popularity`: the scorer's position in `scraper.players` when the goal was picked, or null if they weren't in it.
+- `drop_reason`: why the goal can't be used, such as its replay being gone. The next goal takes its place. With no replacement left, the top takes only as many as it needs of the best goals uploaded since, and waits if there are none.
+
+Places aren't stored: the goals that weren't dropped take them in the order above.
+
+To give up on the unfinished top, and make its goals usable again: `DELETE FROM tops WHERE uploaded_at IS NULL;`. The next one gets its number.
 
 ## Files
 

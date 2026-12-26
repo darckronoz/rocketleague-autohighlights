@@ -15,14 +15,14 @@ import psycopg
 from psycopg.types.json import Jsonb
 
 from autohighlights_common.database import Database
-from autohighlights_common.matches import JsonbEntry, MatchPlayer, MatchStatus, Player
+from autohighlights_common.matches import Account, JsonbEntry, MatchPlayer, MatchStatus, Player
 from autohighlights_common.videos import VideoStatus
 
 if TYPE_CHECKING:
     # Only for its type: the jobs that use the repository without settings, such as the cleaner, have no pydantic.
     from autohighlights_common.settings import ShortsSettings
 
-# The columns `_to_event` reads.
+# The columns `to_event` reads.
 EVENT_COLUMNS = ("replay_events.id, replay_events.event_type, replay_events.event_order, replay_events.frame, "
                  "replay_events.scorer_name, replay_events.scorer_team, replay_events.scorer_match, "
                  "replay_events.scorer, replay_events.by_recorded_player, replay_events.time_status, "
@@ -158,6 +158,14 @@ class ReplayPlayer(JsonbEntry):
     @classmethod
     def from_status(cls, data: dict) -> Self:
         return cls(**{each.name: data[each.name] for each in fields(cls)})
+
+    def has_account(self, account: Account) -> bool:
+        """Whether this is the account ballchasing names as `account`: Steam players by their SteamID, Epic players by
+        their Epic account ID, in any case."""
+        platform, platform_id = account
+        if not platform or not platform_id:
+            return False
+        return self.platform == platform and platform_id.lower() in (self.uid.lower(), self.epic_id.lower())
 
     def describe(self) -> str:
         return f"{self.name} ({self.key}, {self.team})"
@@ -439,7 +447,7 @@ class HighlightRepository(Database):
         if not rows:
             raise LookupError(f"Match {match_id} does not exist.")
         status, token, problem = rows[0][:3]
-        goals = [_to_event(event_id, *event) for _, _, _, event_id, *event in rows if event_id is not None]
+        goals = [to_event(event_id, *event) for _, _, _, event_id, *event in rows if event_id is not None]
         return _to_match_goals(match_id, status, token, problem, goals)
 
     def save_pick(self, match_id: int, pick: ShortPick, settings: "ShortsSettings") -> Short:
@@ -788,11 +796,12 @@ def _score_values(score: GoalScore | None) -> tuple:
     return (score.surface.value, score.height, score.resets, score.points) if score else (None,) * 4
 
 
-def _to_event(event_id: int, event_type: str, order: int, frame: int, scorer_name: str, scorer_team: str,
-              scorer_match: str, scorer: dict | None, by_recorded_player: bool, time_status: str,
-              seconds_to_end: float | None, time_reason: str | None, shot_surface: str | None,
-              shot_height: float | None, shot_resets: int | None, points: int | None,
-              score_problem: str | None) -> ReplayEvent:
+def to_event(event_id: int, event_type: str, order: int, frame: int, scorer_name: str, scorer_team: str,
+             scorer_match: str, scorer: dict | None, by_recorded_player: bool, time_status: str,
+             seconds_to_end: float | None, time_reason: str | None, shot_surface: str | None,
+             shot_height: float | None, shot_resets: int | None, points: int | None,
+             score_problem: str | None) -> ReplayEvent:
+    """A goal, from its row's EVENT_COLUMNS."""
     score = GoalScore(ShotSurface(shot_surface), shot_height, shot_resets, points) if points is not None else None
     return ReplayEvent(order, frame, scorer_name, scorer_team, ScorerMatch(scorer_match),
                        ReplayPlayer.from_dict(scorer) if scorer else None, by_recorded_player,

@@ -21,6 +21,7 @@ from autohighlights_common.settings import (
     ScraperSettings,
     ShortsMetadataSettings,
     ShortsSettings,
+    TopSettings,
     UploaderSettings,
     check_placeholders,
     describe_errors,
@@ -45,7 +46,7 @@ def problems(model: type, data: dict) -> list[str]:
 @pytest.mark.parametrize("model, section", [
     (ChannelSettings, "channel"), (ScraperSettings, "scraper"), (RendererSettings, "renderer"),
     (EditorSettings, "editor"), (MetadataSettings, "metadata"), (UploaderSettings, "uploader"),
-    (ShortsSettings, "shorts"),
+    (ShortsSettings, "shorts"), (TopSettings, "top"),
 ])
 def test_the_example_settings_are_valid(model, section):
     model.model_validate(EXAMPLE[section])
@@ -562,6 +563,11 @@ def test_the_short_must_be_9_by_16_with_even_sides(width, height):
 
     assert problems(ShortsSettings, data) == [
         f"The short's size {width}x{height} must be 9:16 with even sides, such as 720x1280 or 1080x1920"]
+
+
+def test_a_top_has_enough_goals_for_youtube_s_chapters():
+    assert TopSettings(goals=3).goals == 3
+    assert problems(TopSettings, {"goals": 2}) == ["goals: Input should be greater than or equal to 3"]
 
 
 def test_the_ball_may_not_be_nearer_than_it_may_be_far():

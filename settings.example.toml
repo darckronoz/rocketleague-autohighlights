@@ -488,6 +488,13 @@ shorts_slots = ["10:00", "16:00", "19:00"]
 # Whether YouTube tells the subscribers about each short. The settings above this are the same for videos and shorts.
 shorts_notify_subscribers = false
 
+# The "Top 20 goals" videos, made of the best goals of the videos already uploaded.
+[top]
+# How many goals a top has, at least 3. The next one is picked once this many goals of uploaded videos wait for it. It
+# takes all those waiting, and the ones that don't make it never enter a later top. A top already picked keeps its
+# number of goals.
+goals = 20
+
 # The vertical shorts for YouTube Shorts, Instagram Reels and TikTok: one per match of a video, made of the goals its
 # player scored in that match, or of a single goal. A match where they scored none gets no short.
 [shorts]

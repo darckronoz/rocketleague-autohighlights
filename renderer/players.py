@@ -3,18 +3,9 @@
 from collections.abc import Sequence
 
 from autohighlights_common.highlights import ReplayPlayer
-from autohighlights_common.matches import Account, MatchPlayer, PlayerStats, ProPlayer
+from autohighlights_common.matches import MatchPlayer, PlayerStats, ProPlayer
 
 from errors import ReplayRejected
-
-
-def same_account(player: ReplayPlayer, account: Account) -> bool:
-    """Whether `player` has the account ballchasing names as `account`: Steam players by their SteamID, Epic players
-    by their Epic account ID, in any case."""
-    platform, platform_id = account
-    if not platform or not platform_id:
-        return False
-    return player.platform == platform and platform_id.lower() in (player.uid.lower(), player.epic_id.lower())
 
 
 def find_player(pro: ProPlayer, players: Sequence[ReplayPlayer]) -> ReplayPlayer | None:
@@ -22,7 +13,7 @@ def find_player(pro: ProPlayer, players: Sequence[ReplayPlayer]) -> ReplayPlayer
 
     The name is a last resort: ballchasing sometimes replaces special characters in names.
     """
-    if by_account := next((player for player in players if same_account(player, pro.account)), None):
+    if by_account := next((player for player in players if player.has_account(pro.account)), None):
         return by_account
     same_name = [player for player in players if player.team == pro.team and player.name == pro.name]
     return same_name[0] if len(same_name) == 1 else None
@@ -44,7 +35,7 @@ def match_players(players: Sequence[ReplayPlayer], followed: ReplayPlayer,
 
     def entry(player: ReplayPlayer) -> MatchPlayer:
         platform, platform_id = next(((each.platform, each.platform_id) for each in stats
-                                      if same_account(player, (each.platform, each.platform_id))), (None, None))
+                                      if player.has_account(each.account)), (None, None))
         return MatchPlayer(player.name, player.team, pov=player == followed, platform=platform,
                            platform_id=platform_id)
 

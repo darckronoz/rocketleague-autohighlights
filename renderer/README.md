@@ -105,7 +105,7 @@ The file is UTF-8 JSON:
 - **The plugin pauses the replay on the segment's end.** The video goes on for a moment with a still picture (`Clip.still_seconds`), to trim. A replay that got to its end can't jump anymore, so the plugin also pauses before its last frame.
 - **A jump** takes about 0.5 s, forwards or backwards. The game can't finish it while the replay is paused, and it resets the camera.
 - **Slow motion** (`slow_before`) starts on an exact time of the clock, as the plugin changes the speed itself. For a goal's replay: a few seconds at normal speed, then half speed from 1 s before the goal.
-- **The director camera** often shows other cars than the scorer's.
+- **The director camera** needs a few seconds of play after a jump to find the action: it can start on an empty corner. So record about 12 s before the goal, and cut the start. Even then it can show other cars than the scorer's.
 
 ## How a goal was scored
 

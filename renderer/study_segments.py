@@ -22,7 +22,7 @@ from segments import goal_segment, record_segment
 
 SETTINGS_FILE = Path(__file__).resolve().parent.parent / "settings.toml"
 # Name: seconds before the goal, after it, and before it in slow motion.
-WAYS = {"player": (27.0, 2.9, None), "replay3": (3.0, 2.9, 1.0), "replay5": (5.0, 2.9, 1.0)}
+WAYS = {"player": (27.0, 2.9, None), "replay": (12.0, 2.9, 1.0)}
 
 
 def timed(times: dict[str, float], name: str, step: Callable):

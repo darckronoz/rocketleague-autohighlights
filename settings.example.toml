@@ -148,6 +148,8 @@ subscribed_button = "SUSCRITO"
 demolished = "DEMO"
 # The card on each goal of a "Top 20 goals" video, over its scorer's name. {place} goes from the number of goals to 1.
 top_place = "#{place}"
+# Between a goal and its replay. It then stays in a corner until the replay ends.
+replay_tag = "REPLAY"
 
 # The thumbnail, the title and the description.
 [metadata]

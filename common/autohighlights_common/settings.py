@@ -297,6 +297,8 @@ class OverlayTexts(Section):
     demolished: Text
     # The card on each goal of a top: its place.
     top_place: Text
+    # The word on the transition to a goal's replay, which stays as a small tag.
+    replay_tag: Text
 
     @field_validator("match_number")
     @classmethod
@@ -329,7 +331,7 @@ class OverlayTexts(Section):
         return check_placeholders(text, {"rank"})
 
     @field_validator("blue_team", "orange_team", "pov_tag", "versus", "subscribe_title", "subscribe_button",
-                     "subscribed_button", "demolished")
+                     "subscribed_button", "demolished", "replay_tag")
     @classmethod
     def no_placeholders(cls, text: str) -> str:
         return check_placeholders(text, ())

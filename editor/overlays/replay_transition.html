@@ -1,0 +1,71 @@
+<!doctype html>
+<!--
+  Transition from a goal of a "Top 20 goals" video to its replay: slanted bands sweep in until they cover the picture,
+  a word with a red circle is stamped on them, then the bands sweep out and the word shrinks into the upper right corner.
+  The editor cuts to the replay at `data-cut-seconds`, when nothing of the picture shows, and keeps the last frame for as
+  long as the replay lasts.
+
+  Query: the texts (see overlay.js):
+    replay_transition.html?lang=es&replay_tag=REPLAY
+-->
+<html data-seconds="1.5" data-cut-seconds="0.5">
+<head>
+<meta charset="utf-8">
+<link rel="stylesheet" href="overlay.css">
+<style>
+  /* Each band is wide enough to cover the screen with its slanted ends out of it. The last one in is the first one out,
+     so the others show behind its edge both times. */
+  .in, .out { position: absolute; inset: 0; }
+  .in { animation: sweep-in .3s var(--at) cubic-bezier(.3, 0, .2, 1); }
+  .out { animation: sweep-out .32s var(--leave) cubic-bezier(.7, 0, .6, 1); }
+  @keyframes sweep-in { from { transform: translateX(-2560px); } }
+  @keyframes sweep-out { to { transform: translateX(2560px); } }
+  .band { position: absolute; left: -320px; top: 0; width: 2560px; height: 1080px;
+          clip-path: polygon(300px 0, 100% 0, calc(100% - 300px) 100%, 0 100%); background: var(--fill); }
+  .dark { --fill: repeating-linear-gradient(105.52deg, rgba(255, 255, 255, .045) 0 2px, transparent 2px 22px),
+                  radial-gradient(ellipse at center, rgb(16, 34, 112), rgb(var(--ink)) 70%); }
+
+  /* The word is laid out big in the middle, and ends as a small tag. --x and --y are how far it goes. */
+  #move { position: absolute; left: 0; right: 0; top: 390px; height: 300px; display: flex; align-items: center;
+          justify-content: center; animation: settle .5s .85s cubic-bezier(.7, 0, .2, 1); }
+  @keyframes settle { to { transform: translate(var(--x), var(--y)) scale(var(--scale)); } }
+  #tag { position: relative; display: flex; align-items: center; gap: 48px; height: 260px; padding: 0 90px;
+         animation: stamp .3s .28s cubic-bezier(.5, 0, .4, 1.4); }
+  @keyframes stamp { 0% { transform: scale(2.2); opacity: 0; filter: blur(10px); } 60% { opacity: 1; filter: none; } }
+  /* Behind the word, so the tag reads over any picture. */
+  #tag::before { content: ""; position: absolute; inset: 0; background: rgba(var(--ink), .82); border-bottom: 10px solid #ff2338;
+                 transform: skewX(calc(-1 * var(--seam-angle))); animation: plate .3s 1s linear; }
+  @keyframes plate { from { opacity: 0; } }
+  #dot { position: relative; flex: none; width: 118px; height: 118px; border-radius: 50%; border: 12px solid #fff;
+         background: radial-gradient(circle at 35% 30%, #ff6a78, #ff2338 45%, #c4001a); box-shadow: 0 0 46px rgba(255, 35, 56, .85); }
+  #tag b { position: relative; font-weight: 900; font-style: italic; font-size: 260px; line-height: 1; white-space: nowrap;
+           transform: translateY(4px); animation: chroma .6s .35s ease-out; }
+  @keyframes chroma {
+    from { text-shadow: -40px 0 var(--cyan), 40px 0 var(--magenta); }
+    to { text-shadow: -7px 0 var(--cyan), 7px 0 var(--magenta); }
+  }
+</style>
+</head>
+<body>
+<div class="in" style="--at: 0s"><div class="out" style="--leave: .77s"><div class="band" style="--fill: var(--gold)"></div></div></div>
+<div class="in" style="--at: .05s"><div class="out" style="--leave: .72s"><div class="band" style="--fill: var(--orange)"></div></div></div>
+<div class="in" style="--at: .1s"><div class="out" style="--leave: .67s"><div class="band" style="--fill: var(--blue-hi)"></div></div></div>
+<div class="in" style="--at: .15s"><div class="out" style="--leave: .62s"><div class="band dark"></div></div></div>
+<div class="burst" style="left: 960px; top: 540px; --at: .36s; --spark: #ff5a6a" data-sparks="26"></div>
+<div id="move"><div id="tag"><i id="dot"></i><b></b></div></div>
+<script src="overlay.js"></script>
+<script>
+  // How much smaller the tag ends, and its gap to the top and the right side of the screen.
+  const SCALE = .3, EDGE_GAP = 44, MAX_WORD = 1300;
+  const move = document.getElementById("move"), tag = document.getElementById("tag"), word = document.querySelector("#tag b");
+  word.textContent = query.get("replay_tag");
+  fillBursts(7);
+  whenFontsReady(() => {
+    fitWidth(word, MAX_WORD);
+    move.style.setProperty("--scale", SCALE);
+    move.style.setProperty("--x", `${1920 - EDGE_GAP - tag.offsetWidth * SCALE / 2 - 960}px`);
+    move.style.setProperty("--y", `${EDGE_GAP + tag.offsetHeight * SCALE / 2 - 540}px`);
+  });
+</script>
+</body>
+</html>

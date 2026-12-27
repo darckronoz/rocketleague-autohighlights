@@ -2,7 +2,8 @@
 <!--
   Card drawn over the start of each goal of a "Top 20 goals" video, across the lower part of the picture, so the play
   stays in sight: a see-through slab slams in from the left, the goal's place is stamped on it, the scorer's name comes
-  out of a block of their team's colour, then everything collapses to the left.
+  out of a block of their team's colour, then the slab shrinks into the lower left corner. The editor keeps its last
+  frame there for as long as the goal lasts.
 
   Query: place, name (the scorer's), team (theirs, blue or orange), and the texts (see overlay.js):
     goal_card.html?place=20&name=Zen&team=orange&lang=es&top_place=%23{place}
@@ -16,9 +17,9 @@
   .orange { --deep: 112, 30, 8; --dark: 28, 10, 8; --hi: var(--orange-hi); --lo: var(--orange); --glow: rgba(255, 140, 0, .75); }
 
   /* The slab starts left of the screen, so its slanted end is the only one that shows. */
-  #out { position: absolute; left: 0; top: 806px; height: 176px; transform-origin: 0 50%;
-         animation: collapse .4s 2.55s cubic-bezier(.6, 0, .9, .5); }
-  @keyframes collapse { 70% { opacity: 1; } to { transform: translateX(-100%); opacity: 0; } }
+  #out { position: absolute; left: 0; top: 806px; height: 176px; transform-origin: 0 100%;
+         animation: settle .5s 2.4s cubic-bezier(.7, 0, .2, 1); }
+  @keyframes settle { to { transform: translateY(58px) scale(.52); } }
   #slab { position: relative; display: flex; align-items: center; height: 100%; padding: 0 100px 0 70px; gap: 44px;
           animation: enter .32s cubic-bezier(.55, 0, .85, .4); }
   @keyframes enter { from { transform: translateX(-100%); } }

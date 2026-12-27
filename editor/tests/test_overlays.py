@@ -40,6 +40,7 @@ GOLD = (255, 225, 77)
 INTRO_SECONDS = 4.5
 OUTRO_SECONDS = 5
 CARD_SECONDS = 3
+TRANSITION_SECONDS = 1.5
 PLAYERS = (
     MatchPlayer("Atow", "orange", pov=True),
     MatchPlayer("TempoH", "blue"),
@@ -54,7 +55,7 @@ ENGLISH = OverlayTexts(
     private_header="{size}S PRIVATE", pov_header="WATCHING {name}", pov_tag="YOU",
     versus="VERSUS", ranks=["DIAMOND", "CHAMP", "GRAND CHAMP", "LEGEND"], subscribe_title="SUBSCRIBE",
     promise="TO REACH {rank} TOO", subscribe_button="JOIN", subscribed_button="JOINED", demolished="GONE!",
-    top_place="NO. {place}",
+    top_place="NO. {place}", replay_tag="AGAIN",
 )
 LONG = ENGLISH.model_copy(update={
     "match_number": "THIS IS THE AMAZING MATCH NUMBER {number} OF THE {total} INCREDIBLE MATCHES OF TODAY'S VIDEO",
@@ -64,7 +65,7 @@ LONG = ENGLISH.model_copy(update={
     "ranks": ["DIAMOND III", "CHAMPION III", "GRAND CHAMPION III", "SUPERSONIC LEGEND"],
     "subscribe_title": "SUBSCRIBE TO THE CHANNEL RIGHT NOW", "promise": "AND YOU TOO WILL REACH {rank} IN NO TIME",
     "subscribe_button": "SUBSCRIBE TO THE CHANNEL", "subscribed_button": "SUBSCRIBED TO THE CHANNEL",
-    "top_place": "THE GOAL IN PLACE NUMBER {place}",
+    "top_place": "THE GOAL IN PLACE NUMBER {place}", "replay_tag": "ONE MORE TIME FROM ANOTHER CAMERA",
 })
 INTRO = intro_query(PLAYERS, 2, 3, TEXTS.ranked_header)
 # The room the intro keeps between its texts and the sides of the screen.
@@ -115,6 +116,11 @@ def intro(renderer, tmp_path_factory):
 @pytest.fixture(scope="module")
 def card(renderer, tmp_path_factory):
     return renderer.render("goal_card", goal_card_query(20, "Zen", "orange"), VIDEO, tmp_path_factory.mktemp("card"))
+
+
+@pytest.fixture(scope="module")
+def transition(renderer, tmp_path_factory):
+    return renderer.render("replay_transition", [], VIDEO, tmp_path_factory.mktemp("transition"))
 
 
 @pytest.fixture(scope="module")
@@ -249,7 +255,16 @@ def test_the_goal_card_shrinks_long_texts_to_stay_clear_of_the_boost_meter():
     assert slab <= 1480 and place <= 420 and size < 130
 
 
-@pytest.mark.parametrize("name, seconds", [("intro", INTRO_SECONDS), ("outro", OUTRO_SECONDS), ("card", CARD_SECONDS)])
+def test_the_transition_shrinks_a_long_text_to_fit():
+    with page_with(LONG, "replay_transition", []) as page:
+        assert page.evaluate(TEXTS_OF, "#tag b") == [LONG.replay_tag]
+        [(width, _, _, size)] = page.evaluate(STYLE_OF, "#tag b")
+
+    assert width <= 1300 and size < 260
+
+
+@pytest.mark.parametrize("name, seconds", [("intro", INTRO_SECONDS), ("outro", OUTRO_SECONDS), ("card", CARD_SECONDS),
+                                           ("transition", TRANSITION_SECONDS)])
 def test_draws_one_frame_per_video_frame_at_the_video_size(request, name, seconds):
     overlay = request.getfixturevalue(name)
 
@@ -355,10 +370,39 @@ def test_the_short_label_ends_above_the_gameplay_at_its_lowest(renderer, tmp_pat
     assert bottom < GAMEPLAY_TOP
 
 
-def test_the_goal_card_only_covers_the_lower_part_and_is_gone_at_its_ends(card):
-    pictures = [alpha(frame) for frame in frames(card)]
+def box_of(frame: Path) -> tuple[int, int, int, int]:
+    """The box that holds everything the frame shows: left, top, right and bottom."""
+    with Image.open(frame) as image:
+        return image.getchannel("A").getbbox()
 
-    assert max(pictures[0]) == max(pictures[-1]) == 0
-    assert max(pictures[int(1.5 * VIDEO.fps)]) == 255
+
+def test_the_goal_card_only_covers_the_lower_part_and_ends_small_in_the_left_corner(card):
+    pictures = [alpha(frame) for frame in frames(card)]
     upper = VIDEO.width * VIDEO.height * 65 // 100
+
+    assert max(pictures[0]) == 0 and max(pictures[int(1.5 * VIDEO.fps)]) == 255
     assert all(max(picture[:upper]) == 0 for picture in pictures)
+    left, top, right, bottom = box_of(frames(card)[-1])
+    assert left == 0 and right < VIDEO.width / 3 and top > VIDEO.height * 0.85 and bottom < VIDEO.height
+
+
+def test_the_transition_covers_the_whole_picture_where_the_video_cuts(transition):
+    cut = round(transition.cut_seconds * VIDEO.fps)
+
+    assert max(alpha(frames(transition)[0])) == 0
+    assert all(min(alpha(frame)) == 255 for frame in frames(transition)[cut - 1:cut + 1])
+
+
+def test_the_transition_leaves_only_its_tag_in_the_upper_right_corner(transition):
+    left, top, right, bottom = box_of(frames(transition)[-1])
+
+    assert left > VIDEO.width * 0.75 and top > 0 and right < VIDEO.width and bottom < VIDEO.height * 0.15
+
+
+def test_every_frame_of_an_animation_has_the_same_format_even_without_a_see_through_pixel(transition):
+    modes = set()
+    for frame in frames(transition):
+        with Image.open(frame) as image:
+            modes.add(image.mode)
+
+    assert modes == {"RGBA"}

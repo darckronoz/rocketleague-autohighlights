@@ -118,10 +118,15 @@ From the best goal to the worst:
 `top_goals` holds every goal it took, with or without a place. The pick is saved once, so a retry never changes it.
 - `popularity`: the scorer's position in `scraper.players` when the goal was picked, or null if they weren't in it.
 - `drop_reason`: why the goal can't be used, such as its replay being gone. The next goal takes its place. With no replacement left, the top takes only as many as it needs of the best goals uploaded since, and waits if there are none.
+- `render_attempts`: how many times the [renderer](../renderer/README.md#tops) failed to record it.
+
+`top_clips` holds the clips recorded of each goal, one per `view`: `player`, the scorer's, and `replay`, the slow motion.
+- `video` and `boost`: their file names in `folders.renders`. Only the scorer's view has a boost log. The cleaner doesn't delete them yet.
+- `start_to_end`, `goal_to_end` and `stop_to_end`: where the clip starts, has its goal and stops, in seconds counted back from the end of the file.
 
 Places aren't stored: the goals that weren't dropped take them in the order above.
 
-To give up on the unfinished top, and make its goals usable again: `DELETE FROM tops WHERE uploaded_at IS NULL;`. The next one gets its number.
+To give up on the unfinished top, and make its goals usable again: `DELETE FROM tops WHERE uploaded_at IS NULL;`. The next one gets its number. Its clips stay in `folders.renders`: delete the files that start with `top<its ID>-` too.
 
 ## Files
 

@@ -64,11 +64,11 @@ class Render:
     goals: GoalCapture
 
 
-def check_free_space(folder: Path, settings: RendererSettings) -> None:
+def check_free_space(folder: Path, needed_gb: float) -> None:
     free = shutil.disk_usage(folder).free
-    if free < settings.min_free_disk_bytes:
+    if free < needed_gb * 1024**3:
         exit_job(JobExit.SETUP, f"Only {free / 1024**3:.1f} GB free in {folder}. "
-                                f"The renderer needs {settings.min_free_disk_gb} GB.")
+                                f"The renderer needs {needed_gb:.0f} GB.")
 
 
 def clear_folder(folder: Path) -> None:
@@ -201,7 +201,7 @@ def check_ready(renders_dir: Path, partial_dir: Path, settings: RendererSettings
     """Make sure a render could start: enough free space, the DB, BakkesMod rcon, the AutoHighlights plugin's version
     in Rocket League, and OBS ready to record the game, which switches OBS to the renderer's profile and scene as a
     render does. Deletes no file and loads no replay."""
-    check_free_space(renders_dir, settings)
+    check_free_space(renders_dir, settings.min_free_disk_gb)
     MatchRepository.check_connection()
     rocket_league = RocketLeague()
     rocket_league.check_rcon()
@@ -242,7 +242,7 @@ def main() -> None:
             check_ready(renders_dir, partial_dir, settings)
             return
         clear_folder(partial_dir)
-        check_free_space(renders_dir, settings)
+        check_free_space(renders_dir, settings.min_free_disk_gb)
 
         with MatchRepository.from_env() as matches, matches.claim_next(MatchStatus.DOWNLOADED) as match:
             if match is None:

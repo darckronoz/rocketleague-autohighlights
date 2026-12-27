@@ -96,16 +96,51 @@ The file is UTF-8 JSON:
 
 ## Segments
 
-`segments.py` records only a part of a replay, such as a goal, without playing the rest. The job doesn't use it yet: it is for the "Top 20 goals" videos. The study of [#44](https://github.com/darckronoz/rocketleague-autohighlights/issues/44) tested it on four matches.
+`segments.py` records only a part of a replay, such as a goal, without playing the rest. The [tops](#tops) use it. The study of [#44](https://github.com/darckronoz/rocketleague-autohighlights/issues/44) tested it on four matches.
 
 `goal_segment` gives the part around a goal, and `record_segment` jumps to it, sets the view, records it and leaves the replay paused, ready for the next one of the same match. The view is a player's (`RocketLeague.view`) or the game's director camera, with no HUD (`RocketLeague.director`). What to know:
 
 - **Times are the replay's own clock** (`replay_seconds` in the plugin's status), never frames. Replays have from about 22 to 119 frames per second, whatever `record_fps` says.
-- **The clock skips ahead about 8 s after a goal**, over the goal replay the players saw. The game shows its `REPLAY` overlay 3.01 s after the goal, so a segment should end before that.
+- **The clock skips ahead about 8 s after a goal**, over the goal replay the players saw. The game shows its `REPLAY` overlay 3.01 s after the goal, so a segment should end before that. A jump to a time in that gap never ends, so after 5 s `seek_time` tries 4 s earlier, up to 3 times. The segment is then a bit longer at its start.
 - **The plugin pauses the replay on the segment's end.** The video goes on for a moment with a still picture (`Clip.still_seconds`), to trim. A replay that got to its end can't jump anymore, so the plugin also pauses before its last frame.
 - **A jump** takes about 0.5 s, forwards or backwards. The game can't finish it while the replay is paused, and it resets the camera.
 - **Slow motion** (`slow_before`) starts on an exact time of the clock, as the plugin changes the speed itself. For a goal's replay: a few seconds at normal speed, then half speed from 1 s before the goal.
 - **The director camera** needs a few seconds of play after a jump to find the action: it can start on an empty corner. So record about 12 s before the goal, and cut the start. Even then it can show other cars than the scorer's.
+
+## Tops
+
+`render_top.py` records the clips of a "Top 20 goals" video (see the [DB](../db/README.md#tops)). It is a job of its own, with the same setup and exit codes. No run of the orchestrator starts it yet: run it with `--job top`, from the `orchestrator` folder:
+
+```powershell
+.venv-win\Scripts\python run_pipeline.py --job top
+```
+
+One run records the whole top, about 22 minutes for 20 goals:
+
+1. It takes the unfinished top, or picks the next one if enough goals wait. If none is due, it says so and exits with 0, without the game or OBS.
+2. It takes the best goal that lacks a clip, and every other one of the same match, so each replay loads once. It downloads the replay from ballchasing again, as the cleaner deleted it, into `<folders.renders>/.partial`, which it empties after each match.
+3. It records what each goal lacks, and saves each clip in the DB (`top_clips`) as soon as it is done. A run that stopped goes on from there. A clip whose file is gone is recorded again.
+4. It goes on until every goal has its clips. If goals were dropped and none is left to replace them, it records the rest and says how many more it waits for.
+
+| Clip | File in `folders.renders` | What it shows |
+|---|---|---|
+| Scorer's view | `top<top ID>-<goal ID>-player.mp4`, and its boost log `.boost.csv` | From `top.seconds_before` before the goal, or from the last kickoff if that was later, to 2.9 s after it |
+| Slow-motion replay | `top<top ID>-<goal ID>-replay.mp4` | The director camera, without HUD, from `top.replay_seconds_before` before the goal, at half speed from `top.slow_seconds_before` before it, to 2.9 s after it |
+
+The files hold more than that: the previous play, the camera's run-up, the still picture at the end. They aren't cut. The DB says where to start and stop (`start_to_end`, `stop_to_end`), and where the goal is (`goal_to_end`).
+
+**The kickoff** is when the first car moves while the ball waits on the centre spot, in the plugin's cars log. Before each kickoff, nothing moves for about 4 s.
+
+| What went wrong | What happens |
+|---|---|
+| The replay is gone from ballchasing (404 or 410), or corrupted | Every goal of its match is dropped from the top |
+| The replay doesn't have the goal on its saved frame, or its scorer | The goal is dropped |
+| The replay didn't load or play, or the goal can't be timed | It counts a try. The goal is dropped after `renderer.max_attempts`. A replay that doesn't load counts one for each of its goals to record |
+| The setup, such as the game losing focus (79), less free disk space than `min_free_disk_gb` or than the clips left may take, at 2 GB per minute (78), or ballchasing not answering (75) | Nothing is counted. The next run goes on |
+
+The next best goal takes the place of a dropped one. The matches and videos the goals come from never change.
+
+Its `--check` is the renderer's, and also makes sure that ballchasing accepts the token.
 
 ## How a goal was scored
 
@@ -203,7 +238,7 @@ To check OBS, it switches OBS to the `autohighlights` profile and scene collecti
 
 ## Tests
 
-Finding the player in a replay, the timing of the boost, POV and frames logs, the goal events, the commands to the game, the segments and how a goal was scored have unit tests:
+Finding the player in a replay, the timing of the boost, POV and frames logs, the goal events, the commands to the game, the segments, the tops and how a goal was scored have unit tests:
 
 ```powershell
 .venv-win\Scripts\pip install -r requirements-dev.txt

@@ -315,7 +315,7 @@ For developers: `--job <name>` runs one job once, with the settings of `settings
 .venv-win\Scripts\python run_pipeline.py --job shorts_upload    # uploads the oldest ready short to YouTube
 ```
 
-The jobs are `scraper`, `downloader`, `renderer`, `editor`, `metadata`, `uploader` and `cleaner`, then `shorts`, `shorts_metadata` and `shorts_upload`: the editor, the metadata job and the uploader for the shorts only, which need `shorts.enabled`. A job takes the first match or video in line for it, as in a run. The scraper needs `--count N`, how many videos to find the replays of. `--videos` doesn't go with `--job`.
+The jobs are `scraper`, `downloader`, `renderer`, `editor`, `metadata`, `uploader` and `cleaner`, then `shorts`, `shorts_metadata` and `shorts_upload` (the editor, the metadata job and the uploader for the shorts only, which need `shorts.enabled`), and `top` (the renderer for the clips of a "Top 20 goals" video, see [its README](../renderer/README.md#tops)). A job takes the first match or video in line for it, as in a run. The scraper needs `--count N`, how many videos to find the replays of. `--videos` doesn't go with `--job`.
 
 ## UI
 
@@ -372,7 +372,7 @@ Every value a job can change lives in `settings.toml` at the repo root, which gi
 | `[metadata.ranked]`, `[metadata.private]` | What the texts say of each playlist's matches: the kind of match, the words that would be false of it, and its shorts' hashtags, at most 4 per platform. The intro's headers can't have those words either |
 | `[metadata.shorts]` | The shorts' text when the LLM writes nothing usable: the titles for one goal and for several goals, all from one match, and the caption. Also the longest name a title shows and what shows instead (see [metadata](../metadata/README.md#shorts)) |
 | `[uploader]` | The publishing schedules of the videos and of the shorts, the YouTube fields, the most uploads in 24 hours, and the upload and thumbnail retries |
-| `[top]` | The "Top 20 goals" videos: how many goals one has, which is also how many must wait for the next one to be picked (see the [DB](../db/README.md#tops)). No run makes them yet |
+| `[top]` | The "Top 20 goals" videos: how many goals one has, which is also how many must wait for the next one to be picked (see the [DB](../db/README.md#tops)), and how much of each goal its clips show. No run makes them yet: `--job top` records their clips (see the [renderer](../renderer/README.md#tops)) |
 | `[shorts]` | The vertical shorts, one per match, off to start: how long a short lasts, each play's window around its goal, the shortest build-up, the gap after the previous goal, the size and the highest frame rate, the label and its safe margins, the encoding, the sound's fades, and how many times a short is tried (see the [editor](../editor/README.md#shorts)) |
 
 `settings.toml` must list every setting. Before anything else, a run, `--check` and `--job` read it and list each setting that is missing, unknown or invalid, such as `editor.crf` over 51, a title phrase without `{name}` or a slot that is not `HH:MM`, and don't start until each one is fixed. A whole section missing, as when a new one comes with an update, says to copy it from `settings.example.toml`: nothing writes to `settings.toml` but you and the page's Save. Then the run passes each job the sections it reads, through its environment, and the folders as absolute paths.

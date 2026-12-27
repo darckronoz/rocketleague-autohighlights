@@ -26,7 +26,7 @@ def database() -> Iterator[dict]:
 def matches(database) -> Iterator[MatchRepository]:
     with MatchRepository(**database) as repository:
         repository._connection.execute("TRUNCATE matches, videos, match_files, video_files, replay_events, shorts, "
-                                       "short_plays, tops, top_goals RESTART IDENTITY")
+                                       "short_plays, tops, top_goals, top_clips RESTART IDENTITY")
         yield repository
 
 

@@ -45,6 +45,11 @@ LOAD_TIMEOUT_SECONDS = 60
 VIEW_TIMEOUT_SECONDS = 10
 SPEED_TIMEOUT_SECONDS = 10
 SEEK_TIMEOUT_SECONDS = 30
+# A jump takes about 0.5 s. One to a time that the replay's clock skips never ends, so it is given up sooner. The clock
+# skips about 8 s after each goal: these many steps back get past that.
+SEEK_TIME_TIMEOUT_SECONDS = 5
+SEEK_BACK_SECONDS = 4.0
+SEEK_BACK_STEPS = 3
 RELEASE_TIMEOUT_SECONDS = 10
 SEEK_TOLERANCE_FRAMES = 5
 SEEK_TOLERANCE_SECONDS = 0.25
@@ -115,6 +120,10 @@ class LoadedReplay:
     num_frames: int
     record_fps: float
     start_seconds: float
+
+
+class JumpNotDone(ReplayFailed):
+    """The replay didn't get to where it was to jump in time."""
 
 
 class RocketLeague:
@@ -236,16 +245,26 @@ class RocketLeague:
                           lambda s: abs(s["frame"] - frame) <= SEEK_TOLERANCE_FRAMES)
 
     def seek_time(self, seconds: float) -> float:
-        """seek() to a time of the replay's clock."""
-        return self._seek(f'{SEEK_TIME_COMMAND} "{seconds:.3f}"', f"{seconds:.1f} s",
-                          lambda s: abs(s["replay_seconds"] - seconds) <= SEEK_TOLERANCE_SECONDS)
+        """seek() to a time of the replay's clock, or to some seconds before it if the clock skips that time."""
+        first_failure = None
+        for step in range(SEEK_BACK_STEPS + 1):
+            time_there = seconds - step * SEEK_BACK_SECONDS
+            try:
+                return self._seek(f'{SEEK_TIME_COMMAND} "{time_there:.3f}"', f"{time_there:.1f} s",
+                                  lambda s: abs(s["replay_seconds"] - time_there) <= SEEK_TOLERANCE_SECONDS,
+                                  SEEK_TIME_TIMEOUT_SECONDS)
+            except JumpNotDone as error:
+                first_failure = first_failure or error
+        raise first_failure
 
-    def _seek(self, command: str, target: str, arrived: Callable[[dict], bool]) -> float:
+    def _seek(self, command: str, target: str, arrived: Callable[[dict], bool],
+              timeout: float = SEEK_TIMEOUT_SECONDS) -> float:
         self.send(command)
-        status = wait_for_status(lambda s: is_error(s) or (s["last_event"] == "sought" and arrived(s)),
-                                 SEEK_TIMEOUT_SECONDS)
-        if status is None or is_error(status):
-            raise ReplayFailed(f"The replay did not jump to {target}. Last status: {status or read_status()}")
+        status = wait_for_status(lambda s: is_error(s) or (s["last_event"] == "sought" and arrived(s)), timeout)
+        if status is None:
+            raise JumpNotDone(f"The replay did not jump to {target}. Last status: {read_status()}")
+        if is_error(status):
+            raise ReplayFailed(f"The replay did not jump to {target}. Last status: {status}")
         return status["replay_seconds"]
 
     def release(self, token: str, end_seconds: float | None = None) -> None:

@@ -55,6 +55,31 @@ def test_seeks_a_time(game):
     assert rocket_league.sent == ['autohighlights_seek_time "73.000"']
 
 
+def test_a_time_the_clock_skips_is_reached_from_before_it(game):
+    # The replay lands past the gap and plays on, so it never gets to 167.8 or 163.8.
+    rocket_league = game({"last_event": "seek_requested", "replay_seconds": 175.2})
+    send = rocket_league.send
+
+    def land_before_the_gap(*commands):
+        if commands == ('autohighlights_seek_time "159.800"',):
+            game({"last_event": "sought", "replay_seconds": 159.9})
+        send(*commands)
+
+    rocket_league.send = land_before_the_gap
+
+    assert rocket_league.seek_time(167.8) == 159.9
+    assert rocket_league.sent == [f'autohighlights_seek_time "{seconds}"'
+                                  for seconds in ("167.800", "163.800", "159.800")]
+
+
+def test_a_refused_jump_is_not_tried_from_before(game):
+    rocket_league = game({"last_event": "error: not in replay"})
+
+    with pytest.raises(ReplayFailed, match="did not jump to 73.0 s"):
+        rocket_league.seek_time(73)
+    assert len(rocket_league.sent) == 1
+
+
 def test_a_status_from_an_earlier_jump_is_never_taken(game):
     rocket_league = game({"last_event": "sought", "frame": 500}, {"last_event": "sought", "frame": 2000,
                                                                   "replay_seconds": 91.5})

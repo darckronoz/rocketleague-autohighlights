@@ -75,6 +75,7 @@ SHORTS_MIGRATION = MIGRATIONS / "20261221180000_add_shorts.sql"
 ONE_SHORT_PER_MATCH_MIGRATION = MIGRATIONS / "20261222180000_one_short_per_match.sql"
 SHORT_UPLOADS_MIGRATION = MIGRATIONS / "20261223000000_add_short_uploads.sql"
 GOAL_SCORES_MIGRATION = MIGRATIONS / "20261226220000_add_goal_scores.sql"
+TOP_CLIPS_MIGRATION = MIGRATIONS / "20261226235500_add_top_clips.sql"
 TOPS_MIGRATION = MIGRATIONS / "20261226230000_add_tops.sql"
 PLAYER_ACCOUNTS_MIGRATION = MIGRATIONS / "20261222200000_add_player_accounts.sql"
 # A pro of no listed player.
@@ -975,6 +976,7 @@ def test_a_play_s_match_is_always_its_short_s(matches, highlights):
 def test_the_shorts_migrations_roll_back_and_apply_again():
     with new_database() as dsn:
         migrate(dsn, *sorted(MIGRATIONS.glob("*.sql")))
+        migrate(dsn, TOP_CLIPS_MIGRATION, down=True)
         migrate(dsn, TOPS_MIGRATION, down=True)
         migrate(dsn, SHORT_UPLOADS_MIGRATION, down=True)
         migrate(dsn, ONE_SHORT_PER_MATCH_MIGRATION, down=True)

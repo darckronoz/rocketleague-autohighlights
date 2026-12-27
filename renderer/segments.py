@@ -2,7 +2,7 @@
 
 import time
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from uuid import uuid4
 
@@ -88,7 +88,8 @@ def record_segment(rocket_league: RocketLeague, obs: ObsRecorder, segment: Segme
                    show: Callable[[], None], settings: RendererSettings) -> Clip:
     """Record a segment of the loaded replay, with the goal scored on `goal_frame` in it, and leave the replay paused
     with its logs closed. `show` sets the view. The caller has prepared `obs`."""
-    rocket_league.seek_time(segment.start)
+    # The jump may land earlier than asked for, so the segment may take longer.
+    segment = replace(segment, start=min(segment.start, rocket_league.seek_time(segment.start)))
     # A jump resets the game's camera, so the view is set after it.
     show()
     # The segment before may have left the replay in slow motion.

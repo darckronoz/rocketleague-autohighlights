@@ -25,6 +25,7 @@ from overlays import (
     SET_EVERY_ROW,
     OverlayRenderer,
     display_order,
+    goal_card_query,
     intro_query,
     page_query,
     text_query,
@@ -38,6 +39,7 @@ KICKOFF_BOOST = 33
 GOLD = (255, 225, 77)
 INTRO_SECONDS = 4.5
 OUTRO_SECONDS = 5
+CARD_SECONDS = 3
 PLAYERS = (
     MatchPlayer("Atow", "orange", pov=True),
     MatchPlayer("TempoH", "blue"),
@@ -52,6 +54,7 @@ ENGLISH = OverlayTexts(
     private_header="{size}S PRIVATE", pov_header="WATCHING {name}", pov_tag="YOU",
     versus="VERSUS", ranks=["DIAMOND", "CHAMP", "GRAND CHAMP", "LEGEND"], subscribe_title="SUBSCRIBE",
     promise="TO REACH {rank} TOO", subscribe_button="JOIN", subscribed_button="JOINED", demolished="GONE!",
+    top_place="NO. {place}",
 )
 LONG = ENGLISH.model_copy(update={
     "match_number": "THIS IS THE AMAZING MATCH NUMBER {number} OF THE {total} INCREDIBLE MATCHES OF TODAY'S VIDEO",
@@ -61,6 +64,7 @@ LONG = ENGLISH.model_copy(update={
     "ranks": ["DIAMOND III", "CHAMPION III", "GRAND CHAMPION III", "SUPERSONIC LEGEND"],
     "subscribe_title": "SUBSCRIBE TO THE CHANNEL RIGHT NOW", "promise": "AND YOU TOO WILL REACH {rank} IN NO TIME",
     "subscribe_button": "SUBSCRIBE TO THE CHANNEL", "subscribed_button": "SUBSCRIBED TO THE CHANNEL",
+    "top_place": "THE GOAL IN PLACE NUMBER {place}",
 })
 INTRO = intro_query(PLAYERS, 2, 3, TEXTS.ranked_header)
 # The room the intro keeps between its texts and the sides of the screen.
@@ -106,6 +110,11 @@ def page_with(texts: OverlayTexts, name: str, query: list[tuple[str, str]]) -> I
 @pytest.fixture(scope="module")
 def intro(renderer, tmp_path_factory):
     return renderer.render("intro", INTRO, VIDEO, tmp_path_factory.mktemp("intro"))
+
+
+@pytest.fixture(scope="module")
+def card(renderer, tmp_path_factory):
+    return renderer.render("goal_card", goal_card_query(20, "Zen", "orange"), VIDEO, tmp_path_factory.mktemp("card"))
 
 
 @pytest.fixture(scope="module")
@@ -226,7 +235,21 @@ def test_outro_shrinks_long_ranks_title_promise_and_buttons_to_fit():
             assert width < 500 - 42 - 22
 
 
-@pytest.mark.parametrize("name, seconds", [("intro", INTRO_SECONDS), ("outro", OUTRO_SECONDS)])
+def test_the_goal_card_shows_the_place_and_the_scorer_in_their_team_s_colours():
+    with page_with(ENGLISH, "goal_card", goal_card_query(20, "Zen", "orange")) as page:
+        assert page.evaluate(TEXTS_OF, "#place span, #name b") == ["NO. 20", "Zen"]
+        assert page.evaluate("document.body.className") == "orange"
+
+
+def test_the_goal_card_shrinks_long_texts_to_stay_clear_of_the_boost_meter():
+    with page_with(LONG, "goal_card", goal_card_query(20, "W" * 32, "blue")) as page:
+        [(slab, *_)] = page.evaluate(STYLE_OF, "#slab")
+        [(place, _, _, size)] = page.evaluate(STYLE_OF, "#place span")
+
+    assert slab <= 1480 and place <= 420 and size < 130
+
+
+@pytest.mark.parametrize("name, seconds", [("intro", INTRO_SECONDS), ("outro", OUTRO_SECONDS), ("card", CARD_SECONDS)])
 def test_draws_one_frame_per_video_frame_at_the_video_size(request, name, seconds):
     overlay = request.getfixturevalue(name)
 
@@ -330,3 +353,12 @@ def test_the_short_label_ends_above_the_gameplay_at_its_lowest(renderer, tmp_pat
     _, _, _, bottom = label_box(renderer, tmp_path, "Ж名SirRex", 25, 0)
 
     assert bottom < GAMEPLAY_TOP
+
+
+def test_the_goal_card_only_covers_the_lower_part_and_is_gone_at_its_ends(card):
+    pictures = [alpha(frame) for frame in frames(card)]
+
+    assert max(pictures[0]) == max(pictures[-1]) == 0
+    assert max(pictures[int(1.5 * VIDEO.fps)]) == 255
+    upper = VIDEO.width * VIDEO.height * 65 // 100
+    assert all(max(picture[:upper]) == 0 for picture in pictures)

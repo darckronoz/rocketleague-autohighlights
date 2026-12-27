@@ -4,7 +4,7 @@ A page lays itself out in DESIGN_WIDTH CSS pixels, and is scaled to the video's 
 language and the overlay texts in its query. Once its fonts are loaded and its text fits, it sets `data-ready` on
 <html>.
 
-The intro and the outro are animations, drawn frame by frame: `data-seconds` on <html> says how long they last. All
+The intro, the outro and the card on each goal of a top are animations, drawn frame by frame: `data-seconds` on <html> says how long they last. All
 their motion is CSS animations that start when the page loads and keep their end state (`animation-fill-mode: both`),
 so stopping every animation at the time of a frame shows the page exactly as it is at that moment.
 
@@ -76,6 +76,11 @@ def page_query(players: Sequence[MatchPlayer]) -> list[tuple[str, str]]:
 def intro_query(players: Sequence[MatchPlayer], number: int, total: int, header: str) -> list[tuple[str, str]]:
     """The intro's query: the players, which of the video's `total` matches it is, and the header of its playlist."""
     return [*page_query(players), ("number", str(number)), ("total", str(total)), ("header", header)]
+
+
+def goal_card_query(place: int, scorer: str, team: str) -> list[tuple[str, str]]:
+    """The query of the card on a goal of a top: its place, and its scorer's name and team."""
+    return [("place", str(place)), ("name", scorer), ("team", team)]
 
 
 def text_query(language: str, texts: OverlayTexts) -> list[tuple[str, str]]:

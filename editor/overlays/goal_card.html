@@ -1,0 +1,88 @@
+<!doctype html>
+<!--
+  Card drawn over the start of each goal of a "Top 20 goals" video, across the lower part of the picture, so the play
+  stays in sight: a see-through slab slams in from the left, the goal's place is stamped on it, the scorer's name comes
+  out of a block of their team's colour, then everything collapses to the left.
+
+  Query: place, name (the scorer's), team (theirs, blue or orange), and the texts (see overlay.js):
+    goal_card.html?place=20&name=Zen&team=orange&lang=es&top_place=%23{place}
+-->
+<html data-seconds="3">
+<head>
+<meta charset="utf-8">
+<link rel="stylesheet" href="overlay.css">
+<style>
+  .blue { --deep: 16, 34, 112; --dark: var(--ink); --hi: var(--blue-hi); --lo: var(--blue); --glow: rgba(0, 194, 255, .75); }
+  .orange { --deep: 112, 30, 8; --dark: 28, 10, 8; --hi: var(--orange-hi); --lo: var(--orange); --glow: rgba(255, 140, 0, .75); }
+
+  /* The slab starts left of the screen, so its slanted end is the only one that shows. */
+  #out { position: absolute; left: 0; top: 806px; height: 176px; transform-origin: 0 50%;
+         animation: collapse .4s 2.55s cubic-bezier(.6, 0, .9, .5); }
+  @keyframes collapse { 70% { opacity: 1; } to { transform: translateX(-100%); opacity: 0; } }
+  #slab { position: relative; display: flex; align-items: center; height: 100%; padding: 0 100px 0 70px; gap: 44px;
+          animation: enter .32s cubic-bezier(.55, 0, .85, .4); }
+  @keyframes enter { from { transform: translateX(-100%); } }
+  #slab::before {
+    content: ""; position: absolute; inset: 0; clip-path: polygon(0 0, 100% 0, calc(100% - 49px) 100%, 0 100%);
+    background:
+      repeating-linear-gradient(105.52deg, rgba(255, 255, 255, .035) 0 2px, transparent 2px 16px),
+      linear-gradient(90deg, rgba(var(--dark), .85), rgba(var(--deep), .93));
+  }
+  #slab::after {
+    content: ""; position: absolute; right: 0; top: 0; bottom: 0; width: 63px;
+    clip-path: polygon(49px 0, 100% 0, 14px 100%, 0 100%); background: linear-gradient(#fff, var(--hi) 40%, var(--lo));
+  }
+
+  #place {
+    position: relative; flex: none; display: flex; align-items: center; height: 136px; padding: 0 30px;
+    background: rgb(var(--ink)); border: 5px solid var(--gold); transform: skewX(calc(-1 * var(--seam-angle)));
+    animation: stamp .38s .4s cubic-bezier(.5, 0, .4, 1.4);
+  }
+  @keyframes stamp {
+    0% { transform: skewX(calc(-1 * var(--seam-angle))) scale(1.6); opacity: 0; filter: blur(8px); }
+    55% { opacity: 1; filter: none; }
+    100% { transform: skewX(calc(-1 * var(--seam-angle))) scale(1); }
+  }
+  #place span {
+    font-weight: 900; font-style: italic; font-size: 130px; line-height: 1; color: var(--gold); white-space: nowrap;
+    transform: skewX(var(--seam-angle)) translateY(3px); -webkit-text-stroke: 5px rgb(var(--ink)); paint-order: stroke fill;
+    animation: chroma .6s .45s ease-out;
+  }
+  @keyframes chroma {
+    from { text-shadow: -26px 0 var(--cyan), 26px 0 var(--magenta); }
+    to { text-shadow: -5px 0 var(--cyan), 5px 0 var(--magenta); }
+  }
+
+  #name { --block: var(--hi); }
+  #name b {
+    display: block; font-weight: 800; font-style: italic; font-size: 116px; line-height: 124px; white-space: nowrap;
+    text-transform: uppercase; text-shadow: 0 0 24px var(--glow), 0 5px 0 rgba(0, 0, 0, .45);
+  }
+  /* Sparks stay in the lower part of the picture. */
+  #sparks { position: absolute; left: 0; right: 0; top: 720px; bottom: 0; overflow: hidden; }
+</style>
+</head>
+<body>
+<div id="sparks"><div class="burst" style="top: 174px; --at: .42s; --spark: var(--gold)" data-sparks="16"></div></div>
+<div id="out"><div id="slab">
+  <div id="place"><span></span></div>
+  <div id="name" class="reveal" style="--at: .55s"><b></b></div>
+</div></div>
+<script src="overlay.js"></script>
+<script>
+  // Clear of the game's boost meter, in the lower right corner.
+  const MAX_PLACE = 420, MAX_SLAB = 1480;
+  document.body.className = query.get("team");
+  const slab = document.getElementById("slab"), plate = document.getElementById("place");
+  const place = plate.querySelector("span"), name = document.querySelector("#name b");
+  place.textContent = query.get("top_place").replaceAll("{place}", query.get("place"));
+  name.textContent = query.get("name");
+  fillBursts(7);
+  whenFontsReady(() => {
+    fitWidth(place, MAX_PLACE);
+    fitWidth(name, MAX_SLAB - (slab.offsetWidth - name.offsetWidth));
+    document.querySelector(".burst").style.left = `${plate.offsetLeft + plate.offsetWidth / 2}px`;
+  });
+</script>
+</body>
+</html>

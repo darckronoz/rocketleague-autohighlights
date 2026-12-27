@@ -7,7 +7,7 @@ yet."""
 import shutil
 import sys
 import time
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -34,7 +34,7 @@ from overlays import OverlayRenderer, intro_query, page_query
 from shorts import make_shorts
 
 VIDEO_SUFFIX = ".mp4"
-# Work files of a video being edited go in <EDITS_DIR>/.partial/<video id>/.
+# Work files of a video being edited go in a folder of its own, <EDITS_DIR>/.partial/<video id>/.
 PARTIAL_DIR_NAME = ".partial"
 
 
@@ -83,18 +83,18 @@ def find_renders(video: Video, renders_dir: Path) -> list[Render]:
                 raise EditFailed(f"The match's playlist, {match.playlist}, has no header for the intro: it must be one "
                                  f"of {', '.join(PLAYLISTS)}.")
             renders.append(Render(match, source, renders_dir / f"{match.ballchasing_id}{BOOST_SUFFIX}", probe(source)))
-    check_same_format(renders)
+    check_same_format({f"match {render.match.id}": render.info for render in renders},
+                      "Set the matches recorded with the wrong OBS settings back to 'downloaded' to render them again.")
     return renders
 
 
-def check_same_format(renders: Sequence[Render]) -> None:
-    """Exit unless every render has the same size and frame rate, without which they can't be joined. They only differ
-    if OBS's settings changed from one to another."""
-    formats = [f"{render.info.width}x{render.info.height} at {float(render.info.fps):g} fps" for render in renders]
-    if len(set(formats)) > 1:
-        listed = ", ".join(f"match {render.match.id} is {is_like}" for render, is_like in zip(renders, formats))
-        exit_job(JobExit.SETUP, f"The renders of one video must have the same size and frame rate: {listed}. Set the "
-                                "matches recorded with the wrong OBS settings back to 'downloaded' to render them again.")
+def check_same_format(renders: Mapping[str, VideoInfo], fix: str) -> None:
+    """Exit, saying how to `fix` it, unless every render, by what the message calls it, has the same size and frame
+    rate, without which they can't be joined. They only differ if OBS's settings changed from one to another."""
+    formats = {name: f"{info.width}x{info.height} at {float(info.fps):g} fps" for name, info in renders.items()}
+    if len(set(formats.values())) > 1:
+        listed = ", ".join(f"{name} is {is_like}" for name, is_like in formats.items())
+        exit_job(JobExit.SETUP, f"The renders of one video must have the same size and frame rate: {listed}. {fix}")
 
 
 def check_free_space(folder: Path, needed: int) -> None:
@@ -102,6 +102,19 @@ def check_free_space(folder: Path, needed: int) -> None:
     if free < needed:
         exit_job(JobExit.SETUP, f"Only {free / 1024**3:.1f} GB free in {folder}. "
                                 f"Editing this video needs {needed / 1024**3:.1f} GB.")
+
+
+@contextmanager
+def work_folder(edits_dir: Path, name: str) -> Iterator[Path]:
+    """An empty folder for the work files of the video `name`, deleted once the block exits."""
+    folder = edits_dir / PARTIAL_DIR_NAME / name
+    # Cleared first: a killed run leaves its work files, and the video is edited again on the next run.
+    shutil.rmtree(folder, ignore_errors=True)
+    folder.mkdir(parents=True)
+    try:
+        yield folder
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
 
 
 def edit_match(render: Render, shown: Sequence[MatchPlayer], number: int, total: int, overlays: OverlayRenderer,
@@ -194,15 +207,9 @@ def main() -> None:
 def make_video(video: Video, renders: Sequence[Render], edits_dir: Path, settings: EditorJobSettings,
                matches: MatchRepository) -> tuple[VideoInfo, Path]:
     """Make the video from its renders in `edits_dir`, mark it as edited, and return what it is like and where it is."""
-    # Cleared first: a killed run leaves its work files, and the video is claimed again on the next run.
-    work_dir = edits_dir / PARTIAL_DIR_NAME / str(video.id)
-    shutil.rmtree(work_dir, ignore_errors=True)
-    work_dir.mkdir(parents=True)
     dest = edits_dir / f"{video.id}{VIDEO_SUFFIX}"
-    try:
+    with work_folder(edits_dir, str(video.id)) as work_dir:
         edited = edit(video.player, renders, dest, work_dir, settings)
-    finally:
-        shutil.rmtree(work_dir, ignore_errors=True)
     matches.add_video_files(video.id, MatchFolder.EDITS, [dest.name])
     matches.update_video_status(video.id, VideoStatus.EDITED)
     return edited, dest

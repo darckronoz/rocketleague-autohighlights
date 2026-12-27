@@ -14,7 +14,7 @@ from autohighlights_common.media import MediaError, probe
 from autohighlights_common.settings import EditorJobSettings
 from autohighlights_common.testing import example_settings
 
-from media import FRAME_NAME, Box, HudStream, Overlay, add_overlays, join
+from media import FRAME_NAME, Box, Cut, HudStream, Layer, Overlay, add_overlays, join
 
 SETTINGS = example_settings(EditorJobSettings).editor
 HUD_FADE_SECONDS = SETTINGS.hud_fade_seconds
@@ -100,6 +100,18 @@ def shrunk_frame(video: Path, seconds: float, size: str, box: Box | None = None)
          "-vf", f"{crop}scale={size}:flags=area", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
         check=True, capture_output=True,
     ).stdout
+
+
+def every_frame(video: Path) -> list[bytes]:
+    """Every frame of the video, scaled down to 160x90, as grey bytes."""
+    size = 160 * 90
+    output = subprocess.run(["ffmpeg", "-v", "error", "-i", str(video), "-vf", "scale=160:90", "-f", "rawvideo",
+                             "-pix_fmt", "gray", "-"], check=True, capture_output=True).stdout
+    return [output[start:start + size] for start in range(0, len(output), size)]
+
+
+def distance(one: bytes, other: bytes) -> int:
+    return sum(abs(a - b) for a, b in zip(one, other))
 
 
 def mean_rgb(video: Path, seconds: float, box: Box | None = None) -> tuple[int, int, int]:
@@ -231,3 +243,85 @@ def test_stops_ffmpeg_when_the_hud_fails(overlays, source, tmp_path):
 
     with pytest.raises(RuntimeError, match="no more HUD"):
         add_overlays(source, probe(source), HudStream(HUD_BOX, broken()), *overlays, tmp_path / "edited.mov", SETTINGS)
+
+
+def test_a_cut_part_has_exactly_its_frames_and_its_sound_fades_at_both_ends(source, tmp_path):
+    dest = tmp_path / "cut.mov"
+    add_overlays(source, probe(source), None, None, None, dest, SETTINGS.model_copy(update={"audio_fade_seconds": 0.2}),
+                 Cut(31, 70))
+
+    assert probe(dest).seconds == pytest.approx(70 / FPS, abs=0.001)
+    shown, original = every_frame(dest), every_frame(source)
+    assert len(shown) == 70
+    for frame in (0, 35, 69):
+        assert min(range(len(original)), key=lambda index: distance(original[index], shown[frame])) == 31 + frame
+    assert max_volume_db(dest, 0.4, 0.8) > -20
+    assert max_volume_db(dest, 0, 0.01) < -30 and max_volume_db(dest, 70 / FPS - 0.01, 70 / FPS) < -30
+
+
+def test_a_part_with_only_the_outro_has_no_hud_and_joins_one_with_everything(source, overlays, first_part, tmp_path):
+    parts = [tmp_path / "first.mov", tmp_path / "last.mov"]
+    shutil.copy(first_part, parts[0])
+    add_overlays(source, probe(source), None, None, overlays[1], parts[1], SETTINGS, Cut(0, FPS))
+    join(parts, tmp_path / "joined.mp4", SETTINGS)
+
+    joined = tmp_path / "joined.mp4"
+    assert probe(joined).seconds == pytest.approx(SOURCE_SECONDS + 1 + OUTRO_SECONDS, abs=1 / FPS)
+    assert not hud_shows(joined, SOURCE_SECONDS + 0.5)
+    red, green, blue = mean_rgb(joined, SOURCE_SECONDS + 1.5)
+    assert blue > red + 40 and blue > green + 40
+
+
+@pytest.fixture(scope="module")
+def flash(tmp_path_factory) -> Path:
+    """An opaque animation of 6 frames: 3 red ones, then 3 blue ones."""
+    folder = tmp_path_factory.mktemp("flash")
+    ffmpeg("-v", "error", "-f", "lavfi", "-i", f"color=c=red:size={SIZE}:rate={FPS}", "-f", "lavfi", "-i",
+           f"color=c=blue:size={SIZE}:rate={FPS}", "-filter_complex",
+           "[0]trim=end_frame=3[a];[1]trim=end_frame=3[b];[a][b]concat,format=rgba", "-start_number", "0",
+           str(folder / FRAME_NAME))
+    return folder
+
+
+def colours(video: Path) -> str:
+    """Each frame of the video as one letter: r or b if the flash covers it with red or blue, else a dot."""
+    output = subprocess.run(["ffmpeg", "-v", "error", "-i", str(video), "-vf", "scale=8:8:flags=area", "-f", "rawvideo",
+                             "-pix_fmt", "rgb24", "-"], check=True, capture_output=True).stdout
+    letters = ""
+    for start in range(0, len(output), 192):
+        pixels = [output[index:index + 3] for index in range(start, start + 192, 3)]
+        red = all(r > 200 and g < 60 and b < 60 for r, g, b in pixels)
+        blue = all(b > 200 and g < 60 and r < 60 for r, g, b in pixels)
+        letters += "r" if red else "b" if blue else "."
+    return letters
+
+
+def test_a_layer_shows_its_own_frames_exactly_where_it_starts(source, flash, tmp_path):
+    dest = tmp_path / "part.mov"
+
+    add_overlays(source, probe(source), None, None, None, dest, SETTINGS, Cut(10, 40), [Layer(flash, 36, 1, 4)])
+
+    assert colours(dest) == "." * 36 + "rrbb"
+
+
+def test_a_layer_that_stays_is_held_to_the_last_frame(source, flash, tmp_path):
+    dest = tmp_path / "part.mov"
+
+    add_overlays(source, probe(source), None, None, None, dest, SETTINGS, Cut(10, 40), [Layer(flash, 5, 2, 2, True)])
+
+    assert colours(dest) == "." * 5 + "r" + "b" * 34
+
+
+def test_a_layer_that_stays_is_gone_under_the_end_card(source, flash, tmp_path):
+    clear = tmp_path / "clear"
+    clear.mkdir()
+    ffmpeg("-v", "error", "-f", "lavfi", "-i", f"color=c=black@0:size={SIZE}:rate={FPS}:duration=1,format=rgba",
+           "-start_number", "0", str(clear / FRAME_NAME))
+    dest = tmp_path / "part.mov"
+
+    add_overlays(source, probe(source), None, None, Overlay(clear, 1), dest, SETTINGS, Cut(0, 30),
+                 [Layer(flash, 0, 5, 1, True)])
+
+    shown = colours(dest)
+    faded = 30 + round(HUD_FADE_SECONDS * FPS)
+    assert len(shown) == 90 and shown[:30] == "b" * 30 and shown[faded + 1:] == "." * (89 - faded)

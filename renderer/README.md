@@ -127,6 +127,8 @@ One run records the whole top, about 22 minutes for 20 goals:
 | Scorer's view | `top<top ID>-<goal ID>-player.mp4`, and its boost log `.boost.csv` | From `top.seconds_before` before the goal, or from the last kickoff if that was later, to 2.9 s after it |
 | Slow-motion replay | `top<top ID>-<goal ID>-replay.mp4` | The director camera, without HUD, from `top.replay_seconds_before` before the goal, at half speed from `top.slow_seconds_before` before it, to 2.9 s after it |
 
+The [editor](../editor/README.md#tops) makes the video of them, with `--job top_edit`.
+
 The files hold more than that: the previous play, the camera's run-up, the still picture at the end. They aren't cut. The DB says where to start and stop (`start_to_end`, `stop_to_end`), and where the goal is (`goal_to_end`).
 
 **The kickoff** is when the first car moves while the ball waits on the centre spot, in the plugin's cars log. Before each kickoff, nothing moves for about 4 s.

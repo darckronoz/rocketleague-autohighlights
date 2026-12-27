@@ -1,7 +1,7 @@
 """The "Top 20 goals" videos, each one made of the best goals of the uploaded videos, as the `tops` and `top_goals`
 tables store them."""
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 from enum import StrEnum
@@ -9,7 +9,7 @@ from uuid import UUID
 
 from autohighlights_common.database import Database
 from autohighlights_common.highlights import EVENT_COLUMNS, EventType, ReplayEvent, to_event
-from autohighlights_common.matches import MatchStatus, Player
+from autohighlights_common.matches import Account, MatchPlayer, MatchStatus, Player, shown_name, shown_players
 from autohighlights_common.videos import VideoStatus
 
 # Held while a top is picked or filled, so two processes never do it at once.
@@ -32,8 +32,9 @@ USABLE_GOALS = f"""
 """
 
 
-# The columns `_to_goal` reads after a goal's popularity.
-GOAL_COLUMNS = f"matches.id, matches.ballchasing_id, matches.download_url, matches.played_at, {EVENT_COLUMNS}"
+# The columns `_to_goal` reads after a goal's popularity and its start.
+GOAL_COLUMNS = ("matches.id, matches.ballchasing_id, matches.download_url, matches.played_at, matches.replay_players, "
+                f"videos.player, {EVENT_COLUMNS}")
 
 
 class ClipView(StrEnum):
@@ -61,7 +62,10 @@ class TopClip:
 @dataclass(frozen=True)
 class TopGoal:
     """A goal of a top, and its match's replay: its ballchasing ID and where to download it. `popularity` is its
-    scorer's position in the scraper's list of players when it was picked, from 1, or None if they weren't in it."""
+    scorer's position in the scraper's list of players when it was picked, from 1, or None if they weren't in it.
+    `players` are its match's, in the order of the boost logs, and `recorded` is the one whose view the match recorded,
+    or None if no video has the match any more. `start_seconds` is when the goal starts in the top's edited video, or
+    None if the video doesn't show it."""
 
     event: ReplayEvent
     match_id: int
@@ -69,6 +73,9 @@ class TopGoal:
     download_url: str
     played_at: datetime
     popularity: int | None
+    players: tuple[MatchPlayer, ...] = ()
+    recorded: Player | None = None
+    start_seconds: float | None = None
 
     def __post_init__(self) -> None:
         if self.event.score is None or self.event.id is None:
@@ -78,13 +85,15 @@ class TopGoal:
 @dataclass(frozen=True)
 class Top:
     """A top, with its number in the series and how many goals it needs. `goals` are those it shows, the best one, in
-    place 1, first. `replacements`, best first too, take the places of those dropped."""
+    place 1, first. `replacements`, best first too, take the places of those dropped. `video` is the last edited video's
+    file name in folders.edits, if any."""
 
     id: int
     number: int
     goal_count: int
     goals: tuple[TopGoal, ...]
     replacements: tuple[TopGoal, ...] = ()
+    video: str | None = None
 
     @property
     def missing(self) -> int:
@@ -94,6 +103,12 @@ class Top:
     @property
     def complete(self) -> bool:
         return self.missing == 0
+
+    @property
+    def edited(self) -> bool:
+        """Whether its video shows every goal that has a place now. A goal dropped since gave its place to one that the
+        video lacks."""
+        return self.video is not None and all(goal.start_seconds is not None for goal in self.goals)
 
 
 def best_goals_first(goals: Iterable[TopGoal]) -> list[TopGoal]:
@@ -119,6 +134,45 @@ def popularity_of(goal: ReplayEvent, recorded: Player, listed: Sequence[Player])
     return None
 
 
+def scorer_view(goal: TopGoal, listed_names: Mapping[Account, str]) -> tuple[MatchPlayer, ...]:
+    """The players of the goal's match, in the same order, each with the name the channel gives them, and the goal's
+    scorer as the POV. No one is the POV if the scorer can't be told from another player."""
+    if goal.recorded is not None:
+        players = shown_players(goal.recorded, goal.players, listed_names)
+    else:
+        players = tuple(replace(player, name=shown_name(player.account, player.name, listed_names))
+                        for player in goal.players)
+    position = _scorer_position(goal)
+    return tuple(replace(player, name=scorer_name(goal, listed_names), pov=True) if index == position
+                 else replace(player, pov=False) for index, player in enumerate(players))
+
+
+def scorer_name(goal: TopGoal, listed_names: Mapping[Account, str]) -> str:
+    """The name the channel gives the goal's scorer: the one the scraper's list gives their account, else the one the
+    game shows."""
+    event = goal.event
+    if event.by_recorded_player and goal.recorded is not None and goal.recorded.account in listed_names:
+        return listed_names[goal.recorded.account]
+    if event.scorer is not None:
+        for account, name in listed_names.items():
+            if event.scorer.has_account(account):
+                return name
+    return event.scorer_name
+
+
+def _scorer_position(goal: TopGoal) -> int | None:
+    """Where the goal's scorer is in its match's players: by their account, or else by a unique name on their team, as
+    not every player's account is known."""
+    event = goal.event
+    if event.scorer is not None:
+        for index, player in enumerate(goal.players):
+            if event.scorer.has_account(player.account):
+                return index
+    same_name = [index for index, player in enumerate(goal.players)
+                 if (player.name, player.team) == (event.scorer_name, event.scorer_team)]
+    return same_name[0] if len(same_name) == 1 else None
+
+
 class TopRepository(Database):
     """The tops and their goals. Only one top is unfinished at a time: the next one is picked once YouTube has it."""
 
@@ -128,12 +182,13 @@ class TopRepository(Database):
 
     def unfinished_top(self) -> Top | None:
         """The top YouTube doesn't have yet, or None."""
-        row = self._connection.execute("SELECT id, number, goal_count FROM tops WHERE uploaded_at IS NULL").fetchone()
+        row = self._connection.execute(
+            "SELECT id, number, goal_count, video FROM tops WHERE uploaded_at IS NULL").fetchone()
         if row is None:
             return None
-        top_id, number, goal_count = row
+        top_id, number, goal_count, video = row
         goals = best_goals_first(self._goals_of(top_id))
-        return Top(top_id, number, goal_count, tuple(goals[:goal_count]), tuple(goals[goal_count:]))
+        return Top(top_id, number, goal_count, tuple(goals[:goal_count]), tuple(goals[goal_count:]), video)
 
     def next_top(self, goal_count: int, listed: Sequence[Player]) -> Top | None:
         """The top to make now, or None if none is due.
@@ -224,6 +279,29 @@ class TopRepository(Database):
         ).fetchall()
         return {(event_id, ClipView(view)): TopClip(*clip) for event_id, view, *clip in rows}
 
+    def forget_clip(self, event_id: int, view: ClipView) -> None:
+        """Forget a clip that can't be used, so the renderer records it again."""
+        self._connection.execute("DELETE FROM top_clips WHERE event_id = %s AND view = %s", (event_id, view.value))
+
+    def mark_edited(self, top_id: int, video: str, starts: Mapping[int, float]) -> None:
+        """Save the unfinished top's edited video, as its file name in folders.edits, and when each goal it shows
+        starts in it, in seconds, by the goal's event ID. They replace those of an earlier edit. Raises LookupError
+        unless the top is unfinished and has every one of the goals."""
+        with self._connection.transaction():
+            updated = self._connection.execute(
+                "UPDATE tops SET video = %s WHERE id = %s AND uploaded_at IS NULL", (video, top_id),
+            ).rowcount
+            if updated != 1:
+                raise LookupError(f"Top {top_id} does not exist or is already uploaded.")
+            self._connection.execute("UPDATE top_goals SET start_seconds = NULL WHERE top_id = %s", (top_id,))
+            for event_id, seconds in starts.items():
+                saved = self._connection.execute(
+                    "UPDATE top_goals SET start_seconds = %s WHERE top_id = %s AND event_id = %s AND drop_reason IS NULL",
+                    (seconds, top_id, event_id),
+                ).rowcount
+                if saved != 1:
+                    raise LookupError(f"Goal {event_id} is not in top {top_id}.")
+
     def mark_uploaded(self, top_id: int) -> None:
         """Record that YouTube has the top, so the next one can be picked. Raises LookupError unless it is
         unfinished."""
@@ -234,20 +312,19 @@ class TopRepository(Database):
             raise LookupError(f"Top {top_id} does not exist or is already uploaded.")
 
     def _usable_goals(self, listed: Sequence[Player]) -> list[TopGoal]:
-        rows = self._connection.execute(
-            f"SELECT videos.player, {GOAL_COLUMNS} {USABLE_GOALS}",
-        ).fetchall()
-        goals = [(Player.from_dict(player), _to_goal(None, *goal)) for player, *goal in rows]
-        return [replace(goal, popularity=popularity_of(goal.event, recorded, listed)) for recorded, goal in goals]
+        rows = self._connection.execute(f"SELECT {GOAL_COLUMNS} {USABLE_GOALS}").fetchall()
+        goals = [_to_goal(None, None, *row) for row in rows]
+        return [replace(goal, popularity=popularity_of(goal.event, goal.recorded, listed)) for goal in goals]
 
     def _goals_of(self, top_id: int) -> list[TopGoal]:
         """The top's goals that weren't dropped."""
         rows = self._connection.execute(
             f"""
-            SELECT top_goals.popularity, {GOAL_COLUMNS}
+            SELECT top_goals.popularity, top_goals.start_seconds, {GOAL_COLUMNS}
             FROM top_goals
             JOIN replay_events ON replay_events.id = top_goals.event_id
             JOIN matches ON matches.id = replay_events.match_id
+            LEFT JOIN videos ON videos.id = matches.video_id
             WHERE top_goals.top_id = %s AND top_goals.drop_reason IS NULL
             """,
             (top_id,),
@@ -260,6 +337,9 @@ class TopRepository(Database):
                                [(top_id, goal.event.id, goal.popularity) for goal in goals])
 
 
-def _to_goal(popularity: int | None, match_id: int, ballchasing_id: UUID, download_url: str, played_at: datetime,
+def _to_goal(popularity: int | None, start_seconds: float | None, match_id: int, ballchasing_id: UUID,
+             download_url: str, played_at: datetime, players: list[dict] | None, recorded: dict | None,
              *event) -> TopGoal:
-    return TopGoal(to_event(*event), match_id, ballchasing_id, download_url, played_at, popularity)
+    return TopGoal(to_event(*event), match_id, ballchasing_id, download_url, played_at, popularity,
+                   tuple(MatchPlayer.from_dict(player) for player in players or ()),
+                   Player.from_dict(recorded) if recorded else None, start_seconds)

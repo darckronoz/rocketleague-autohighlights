@@ -4,7 +4,7 @@ A page lays itself out in DESIGN_WIDTH CSS pixels, and is scaled to the video's 
 language and the overlay texts in its query. Once its fonts are loaded and its text fits, it sets `data-ready` on
 <html>.
 
-The intro and the outro are animations, drawn frame by frame: `data-seconds` on <html> says how long they last. All
+The intro, the outro, and the card and the transition of a top are animations, drawn frame by frame: `data-seconds` on <html> says how long they last. All
 their motion is CSS animations that start when the page loads and keep their end state (`animation-fill-mode: both`),
 so stopping every animation at the time of a frame shows the page exactly as it is at that moment.
 
@@ -78,6 +78,11 @@ def intro_query(players: Sequence[MatchPlayer], number: int, total: int, header:
     return [*page_query(players), ("number", str(number)), ("total", str(total)), ("header", header)]
 
 
+def goal_card_query(place: int, scorer: str, team: str) -> list[tuple[str, str]]:
+    """The query of the card on a goal of a top: its place, and its scorer's name and team."""
+    return [("place", str(place)), ("name", scorer), ("team", team)]
+
+
 def text_query(language: str, texts: OverlayTexts) -> list[tuple[str, str]]:
     """The query that gives a page the channel's `language` as lang, and each of `texts` under its name. A list of
     texts gives one value per item."""
@@ -94,6 +99,17 @@ def video_box(rect: Sequence[float], scale: float, even: bool = False) -> Box:
     left, top = (math.floor(value / step) * step for value in (x, y))
     right, bottom = (math.ceil(value / step) * step for value in (x + width, y + height))
     return Box(left, top, right - left, bottom - top)
+
+
+def with_alpha(png: bytes) -> bytes:
+    """The picture as a PNG with transparency. Chromium leaves it out of a picture without any see-through pixel, and
+    ffmpeg starts its filters over when the format changes from one frame of an animation to the next."""
+    image = Image.open(io.BytesIO(png))
+    if image.mode == "RGBA":
+        return png
+    converted = io.BytesIO()
+    image.convert("RGBA").save(converted, "PNG", compress_level=1)
+    return converted.getvalue()
 
 
 @dataclass(frozen=True)
@@ -161,8 +177,9 @@ class OverlayRenderer:
             whole = Box(0, 0, video.width, video.height)
             for index in range(frames):
                 page.page.evaluate(SEEK_ANIMATIONS, float(index * 1000 / video.fps))
-                (folder / (FRAME_NAME % index)).write_bytes(page.capture(whole))
-        return Overlay(folder, float(frames / video.fps))
+                (folder / (FRAME_NAME % index)).write_bytes(with_alpha(page.capture(whole)))
+            cut = page.page.evaluate("document.documentElement.dataset.cutSeconds")
+        return Overlay(folder, float(frames / video.fps), None if cut is None else float(cut))
 
     def render_image(self, page_name: str, query: Sequence[tuple[str, str]], width: int, height: int,
                      dest: Path) -> Path:

@@ -98,9 +98,17 @@ CLEAN = job_step("cleaner", "Cleaning the files that are no longer needed")
 SCRAPER = "scraper"
 TOP = "top"
 TOP_SCRIPT = "render_top.py"
+TOP_EDIT = "top_edit"
+
+
+def top_edit_step(description: str, *args: str) -> Step:
+    """One run of the editor's script for the tops, with `args` added to its command line."""
+    return replace(job_step("editor", description, "python", "edit_top.py", *args), name=TOP_EDIT)
+
+
 # The step of one run of each job for --job, as the pipeline runs it, and of its check. The scraper's takes --count.
-# The shorts' three do only a job's part of the shorts: in a run, the edit stage makes the shorts. The top's records the
-# clips of a "Top 20 goals" video, which no run does yet.
+# The shorts' three do only a job's part of the shorts: in a run, the edit stage makes the shorts. The tops' two
+# record the clips of a "Top 20 goals" video and make it, which no run does yet.
 JOB_STEPS = {
     stage.step.name: replace(stage.step, description=f"{stage.step.description} the next {stage.queue.noun}")
     for stage in STAGES
@@ -110,12 +118,14 @@ JOB_STEPS = {
     SHORTS_METADATA: shorts_step(SHORTS_METADATA, "Packaging the next short"),
     SHORTS_UPLOAD: shorts_step(SHORTS_UPLOAD, "Uploading the next short"),
     TOP: renderer_step("Recording the clips of the next top", name=TOP, script=TOP_SCRIPT),
+    TOP_EDIT: top_edit_step("Editing the top in progress"),
 }
 JOB_CHECKS = {step.name: step for step in CHECKS} | {
     SHORTS: shorts_step(SHORTS, "Checking the editor for the shorts only", CHECK),
     SHORTS_METADATA: shorts_step(SHORTS_METADATA, "Checking the metadata job for the shorts only", CHECK),
     SHORTS_UPLOAD: shorts_step(SHORTS_UPLOAD, "Checking the uploader for the shorts only", CHECK),
     TOP: renderer_step("Checking the renderer for the tops", CHECK, name=TOP, script=TOP_SCRIPT),
+    TOP_EDIT: top_edit_step("Checking the editor for the tops", CHECK),
 }
 JOBS = tuple(JOB_CHECKS)
 

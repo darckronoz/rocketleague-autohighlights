@@ -17,6 +17,7 @@ from builders import DSN, MIGRATIONS, POTATO, TOM, capture, goal, migrate, new_d
 
 TOPS_MIGRATION = MIGRATIONS / "20261226230000_add_tops.sql"
 TOP_CLIPS_MIGRATION = MIGRATIONS / "20261226235500_add_top_clips.sql"
+TOP_EDIT_MIGRATION = MIGRATIONS / "20261227000000_add_top_edit.sql"
 LISTED = (TOM, POTATO)
 UNLISTED = ReplayPlayer("Steam|9|0", "stranger", "orange", "steam", "9", "")
 
@@ -288,3 +289,67 @@ def test_the_tops_migration_only_rolls_back_while_no_top_is_on_youtube():
         assert not table_columns(dsn, "tops") | table_columns(dsn, "top_goals")
         migrate(dsn, TOPS_MIGRATION, TOP_CLIPS_MIGRATION)
         assert "render_attempts" in table_columns(dsn, "top_goals") and table_columns(dsn, "top_clips")
+
+
+def test_a_goal_comes_with_its_match_s_players_and_the_one_it_recorded(matches, tops):
+    uploaded(matches, scored(1))
+
+    goal = tops.next_top(1, LISTED).goals[0]
+
+    assert [(player.name, player.pov) for player in goal.players] == [("tom", True)]
+    assert goal.recorded.account == TOM.account
+
+
+def test_an_edit_saves_the_video_and_the_starts_in_place_of_the_earlier_ones(matches, tops):
+    uploaded(matches, *numbered(3))
+    top = tops.next_top(2, LISTED)
+    first, second = (goal.event.id for goal in top.goals)
+    tops.mark_edited(top.id, "old.mp4", {second: 0.0, first: 30.5})
+    edited = tops.unfinished_top()
+    assert edited.edited and edited.video == "old.mp4"
+    assert [goal.start_seconds for goal in edited.goals] == [30.5, 0.0]
+
+    tops.drop_goal(top.id, first, "Its replay is gone.")
+    changed = tops.unfinished_top()
+    assert changed.complete and not changed.edited
+
+    third = changed.goals[1].event.id
+    tops.mark_edited(top.id, "new.mp4", {third: 0.0, second: 12.25})
+    assert [goal.start_seconds for goal in tops.unfinished_top().goals] == [12.25, 0.0]
+    assert tops.unfinished_top().video == "new.mp4"
+
+
+def test_an_edit_that_is_not_of_the_unfinished_top_saves_nothing(matches, tops):
+    uploaded(matches, *numbered(2))
+    top = tops.next_top(2, LISTED)
+    goal = top.goals[0].event.id
+
+    with pytest.raises(LookupError, match="Goal 99"):
+        tops.mark_edited(top.id, "top.mp4", {goal: 0.0, 99: 5.0})
+    assert tops.unfinished_top() == top
+
+    tops.mark_uploaded(top.id)
+    with pytest.raises(LookupError, match="already uploaded"):
+        tops.mark_edited(top.id, "top.mp4", {goal: 0.0})
+
+
+def test_a_forgotten_clip_leaves_the_goal_s_other_one(matches, tops):
+    uploaded(matches, scored(1))
+    top = tops.next_top(1, LISTED)
+    goal = top.goals[0].event.id
+    replay = TopClip("replay.mp4", None, -10.0, -6.0, -0.3)
+    tops.save_clip(goal, ClipView.PLAYER, TopClip("player.mp4", "player.boost.csv", -30.0, -3.0, -0.1))
+    tops.save_clip(goal, ClipView.REPLAY, replay)
+
+    tops.forget_clip(goal, ClipView.PLAYER)
+
+    assert tops.clips(top.id) == {(goal, ClipView.REPLAY): replay}
+
+
+def test_the_edit_migration_rolls_back():
+    with new_database() as dsn:
+        migrate(dsn, *sorted(MIGRATIONS.glob("*.sql")))
+        migrate(dsn, TOP_EDIT_MIGRATION, down=True)
+        assert "video" not in table_columns(dsn, "tops") and "start_seconds" not in table_columns(dsn, "top_goals")
+        migrate(dsn, TOP_EDIT_MIGRATION)
+        assert "video" in table_columns(dsn, "tops") and "start_seconds" in table_columns(dsn, "top_goals")

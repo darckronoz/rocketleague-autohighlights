@@ -1,6 +1,6 @@
 # Editor
 
-One-shot job that makes one video out of its 2 to 4 `rendered` matches: it puts a boost HUD and an intro on each match, joins them, and adds the outro at the end. Then it marks the video `edited`. With `shorts.enabled`, it first makes the vertical short of each match from its player's goals in it (see [Shorts](#shorts)).
+One-shot job that makes one video out of its 2 to 4 `rendered` matches: it puts a boost HUD and an intro on each match, joins them, and adds the outro at the end. Then it marks the video `edited`. With `shorts.enabled`, it first makes the vertical short of each match from its player's goals in it (see [Shorts](#shorts)). A script of its own makes the "Top 20 goals" videos (see [Tops](#tops)).
 
 The matches play from the best to the worst: the ones the player won first, then by their points, then by their goals (`best_first` in [`common`](../common/README.md)).
 
@@ -81,6 +81,31 @@ A failed short isn't tried again: once the cleaner deletes the renders, it can't
 
 `--shorts-only` makes only the shorts of the oldest video that waits for its full edit and has a match whose short isn't picked yet or waits to be rendered: all of that video's shorts that still need it, in one run. It leaves the full edit to a normal run. With shorts off, it exits with code 78. The orchestrator passes it only with [`--job shorts`](../orchestrator/README.md#one-job): in a run, the normal edit makes the shorts.
 
+## Tops
+
+`edit_top.py` makes the video of a "Top 20 goals" (see the [DB](../db/README.md#tops)) from the clips the [renderer](../renderer/README.md#tops) recorded. No run of the orchestrator starts it yet: run it with `--job top_edit`, from the `orchestrator` folder:
+
+```powershell
+.venv-win\Scripts\python run_pipeline.py --job top_edit
+```
+
+1. It takes the unfinished top. It never picks one or changes its goals. If there is none, or it lacks goals or clips, or it is already edited, it says so and exits with 0.
+2. It checks that every clip is there, that they all have the same size and frame rate, and that there is enough free space.
+3. It writes two parts per goal, from the last place to the first, and joins them as it does with matches. They follow each other with a hard cut, and the sound fades over `audio_fade_seconds` at both ends of each:
+   - **The scorer's view**, with the boost HUD, where the scorer's name is gold. Over its first 3 s, a card across the lower part of the picture shows the goal's place, `#20` (`top_place` of `[editor.texts]`), and the scorer's name, in their team's colours. The names are those the scraper's list gives the players' accounts, else those the game shows.
+   - **The slow-motion replay**, with nothing drawn on it. After the one of the first place comes the outro.
+4. It saves the video as `<folders.edits>/top-<top ID>.mp4`, and in the DB its name and when each goal starts. The starts are counted in frames, so they are exact.
+
+It shows only the part of each clip that the DB says, cut on the exact frame. To make the video again, delete its file and run the job again. It also makes it again if one of its goals was dropped.
+
+| What went wrong | What happens |
+|---|---|
+| ffmpeg or ffprobe can't read a clip, the clip is too short, or its boost log is missing data or isn't for its players | The clip is forgotten and the job exits with code 1. `--job top` records it again |
+| A clip's file is missing, the clips differ in size or frame rate, or the disk is full | Exit code 78. Nothing is written to the DB |
+| Headless Chromium fails, or ffmpeg was stopped by a signal | Exit code 75. Nothing is written to the DB |
+
+Its `--check` connects to the DB and checks that it can write to `folders.edits`.
+
 ## Failures
 
 - **A short fails**: see [When it fails](#when-it-fails). The other shorts and the full video go on.
@@ -120,7 +145,7 @@ It builds the image first, with ffmpeg and Chromium. The check then reads its se
 
 ## Overlays
 
-The pages are in `overlays/`: `intro.html`, `outro.html`, `hud.html`, `short_label.html`, and the shared `overlay.css` and `overlay.js`. They use Barlow Condensed (`overlays/fonts`, SIL Open Font License). `thumbnail.html` is here too, so the thumbnails share the videos' look, but the [metadata job](../metadata/README.md) draws it, not the editor.
+The pages are in `overlays/`: `intro.html`, `outro.html`, `hud.html`, `goal_card.html`, `short_label.html`, and the shared `overlay.css` and `overlay.js`. They use Barlow Condensed (`overlays/fonts`, SIL Open Font License). `thumbnail.html` is here too, so the thumbnails share the videos' look, but the [metadata job](../metadata/README.md) draws it, not the editor.
 
 - **Layout.** A page is laid out 1920 CSS pixels wide, as tall as the video's shape makes it (1080 for the videos, 3413 for the shorts), and scaled to the video's size.
 - **Texts.** Every page's query has `lang`, the channel's language. The editor's pages also get every text of `[editor.texts]` under its name there, with one `ranks` per rank, and each page reads its own. A text too long for its place shrinks to fit, down to a smallest size.
@@ -128,6 +153,7 @@ The pages are in `overlays/`: `intro.html`, `outro.html`, `hud.html`, `short_lab
 - **Animations.** All motion is CSS animations that start when the page loads. The editor stops every animation at each frame's time, so the frames are exact. A rule in `overlay.css` makes every animation keep its first keyframe before it starts and its last after it ends. Don't animate the same property of one element with two animations: nest elements instead.
 - **HUD.** `hud.html` is not animated. Its `setBoost(row, value)` shows a row's boost, and -1 shows it demolished. The editor cuts each row out of the page by its box, so a row must draw nothing outside its box, and rows must not overlap.
   - The plates sit beside Rocket League's scoreboard as the game draws it in the renders: `--board-half` and `--board-gap` in `hud.html`. If the game's HUD scale changes, update them.
+- **Tops' card.** `goal_card.html` stays in the lower third of the picture, so the play is in sight, and clear of the game's boost meter in the right corner: `MAX_SLAB` is the widest it gets.
 - **Short's label.** `short_label.html` is not animated: the editor draws it once, as one transparent picture of the short's size, and lays it over every frame. At `safe_top_percent` 25, the most allowed, it still ends above the gameplay, which starts 34 % of the way down a 9:16 short.
 - **Thumbnail.** `thumbnail.html` is not animated either. It shows the frame the metadata job picked, with the SSL badge and the POV player's name in a band across the top. The metadata job keeps the car and the ball below that band, so if the band's height changes, update `BAND_HEIGHT` in `metadata/framing.py`.
 
@@ -137,6 +163,7 @@ To preview a page, open it in a browser, with the example's texts below. The ani
 overlays/intro.html?blue=SirRex&blue=Ice&orange=Drzbble&orange=MKT_SENJU&pov=0&number=1&total=3&lang=es&match_number=PARTIDA+{number}&blue_team=AZUL&orange_team=NARANJA&header=RANKED+{size}V{size}&pov_header=POV+{name}&pov_tag=POV&versus=VS
 overlays/outro.html?lang=es&ranks=DIAMANTE&ranks=CAMPEÓN&ranks=GRAN+CAMPEÓN&ranks=SSL&subscribe_title=¡SUSCRÍBETE&promise=Y+SUBIRÁS+A+{rank}!&subscribe_button=SUSCRÍBETE&subscribed_button=SUSCRITO
 overlays/hud.html?blue=SirRex&blue=Ice&orange=Drzbble&orange=MKT_SENJU&pov=0&boost=78&boost=21&boost=-1&boost=100&lang=es&demolished=DEMO
+overlays/goal_card.html?place=20&name=Zen&team=orange&lang=es&top_place=%23{place}
 overlays/thumbnail.html?frame=<frame.png>&badge=../../data/assets/ssl.png&name=SirRex&lang=es
 overlays/short_label.html?text=SirRex&top=12&side=8&lang=es
 ```

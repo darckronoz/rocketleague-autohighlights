@@ -815,7 +815,7 @@ def test_stop_without_log_says_why_in_the_result_too(tmp_path, capsys):
 
 def test_the_jobs_are_every_job_in_the_order_of_the_pipeline():
     assert JOBS == ("scraper", "downloader", "renderer", "editor", "metadata", "uploader", "cleaner", "shorts",
-                    "shorts_metadata", "shorts_upload", "top")
+                    "shorts_metadata", "shorts_upload", "top", "top_edit")
 
 
 @pytest.mark.parametrize("job", ["downloader", "editor", "metadata", "uploader", "cleaner", "shorts",
@@ -919,8 +919,16 @@ def test_the_top_job_runs_the_renderer_s_own_script_for_the_tops():
     assert (check.name, check.command[-2:]) == ("top", ("render_top.py", CHECK))
 
 
+def test_the_top_edit_job_runs_the_editor_s_own_script_for_the_tops():
+    step, check = job_run_step("top_edit", None, False), job_run_step("top_edit", None, True)
+
+    assert (step.name, step.folder) == ("top_edit", REPO_DIR / "editor")
+    assert step.command[-3:] == ("editor", "python", "edit_top.py")
+    assert (check.name, check.command[-3:]) == ("top_edit", ("python", "edit_top.py", CHECK))
+
+
 def test_the_checks_of_a_run_leave_out_the_jobs_of_the_shorts_and_the_tops():
-    assert not {"shorts", "shorts_metadata", "shorts_upload", "top"} & {step.name for step in CHECKS}
+    assert not {"shorts", "shorts_metadata", "shorts_upload", "top", "top_edit"} & {step.name for step in CHECKS}
 
 
 def test_parse_arguments_reads_a_job_and_the_scraper_s_count():

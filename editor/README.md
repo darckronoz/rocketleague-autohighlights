@@ -91,9 +91,10 @@ A failed short isn't tried again: once the cleaner deletes the renders, it can't
 
 1. It takes the unfinished top. It never picks one or changes its goals. If there is none, or it lacks goals or clips, or it is already edited, it says so and exits with 0.
 2. It checks that every clip is there, that they all have the same size and frame rate, and that there is enough free space.
-3. It writes two parts per goal, from the last place to the first, and joins them as it does with matches. They follow each other with a hard cut, and the sound fades over `audio_fade_seconds` at both ends of each:
-   - **The scorer's view**, with the boost HUD, where the scorer's name is gold. Over its first 3 s, a card across the lower part of the picture shows the goal's place, `#20` (`top_place` of `[editor.texts]`), and the scorer's name, in their team's colours. The names are those the scraper's list gives the players' accounts, else those the game shows.
-   - **The slow-motion replay**, with nothing drawn on it. After the one of the first place comes the outro.
+3. It writes two parts per goal, from the last place to the first, and joins them as it does with matches. The sound fades over `audio_fade_seconds` at both ends of each:
+   - **The scorer's view**, with the boost HUD, where the scorer's name is gold. A card comes in across the lower part of the picture with the goal's place, `#20` (`top_place` of `[editor.texts]`), and the scorer's name, in their team's colours. At 3 s it has shrunk into the lower left corner, where it stays until the goal's replay ends. The names are those the scraper's list gives the players' accounts, else those the game shows.
+   - **The transition** (1.5 s) goes over the last 0.5 s of the scorer's view and the start of the replay, so it adds no time. Bands sweep in until they cover the picture, which is where the video cuts, and the word `REPLAY` (`replay_tag` of `[editor.texts]`) is stamped on them with a red circle. Then they sweep out, and the word shrinks into the upper right corner. It is the same for every goal, so it's drawn once.
+   - **The slow-motion replay**, with the small card and the small `REPLAY`. After the one of the first place comes the outro, under which both fade out.
 4. It saves the video as `<folders.edits>/top-<top ID>.mp4`, and in the DB its name and when each goal starts. The starts are right to the frame. A top of 20 goals, 12 minutes at 2560x1440 60 fps, took 23 minutes to make on a 24-thread PC, and 7.4 GB.
 
 It shows only the part of each clip that the DB says, cut on the exact frame. To make the video again, delete its file and run the job again. It also makes it again if one of its goals was dropped.
@@ -145,7 +146,7 @@ It builds the image first, with ffmpeg and Chromium. The check then reads its se
 
 ## Overlays
 
-The pages are in `overlays/`: `intro.html`, `outro.html`, `hud.html`, `goal_card.html`, `short_label.html`, and the shared `overlay.css` and `overlay.js`. They use Barlow Condensed (`overlays/fonts`, SIL Open Font License). `thumbnail.html` is here too, so the thumbnails share the videos' look, but the [metadata job](../metadata/README.md) draws it, not the editor.
+The pages are in `overlays/`: `intro.html`, `outro.html`, `hud.html`, `goal_card.html`, `replay_transition.html`, `short_label.html`, and the shared `overlay.css` and `overlay.js`. They use Barlow Condensed (`overlays/fonts`, SIL Open Font License). `thumbnail.html` is here too, so the thumbnails share the videos' look, but the [metadata job](../metadata/README.md) draws it, not the editor.
 
 - **Layout.** A page is laid out 1920 CSS pixels wide, as tall as the video's shape makes it (1080 for the videos, 3413 for the shorts), and scaled to the video's size.
 - **Texts.** Every page's query has `lang`, the channel's language. The editor's pages also get every text of `[editor.texts]` under its name there, with one `ranks` per rank, and each page reads its own. A text too long for its place shrinks to fit, down to a smallest size.
@@ -154,6 +155,7 @@ The pages are in `overlays/`: `intro.html`, `outro.html`, `hud.html`, `goal_card
 - **HUD.** `hud.html` is not animated. Its `setBoost(row, value)` shows a row's boost, and -1 shows it demolished. The editor cuts each row out of the page by its box, so a row must draw nothing outside its box, and rows must not overlap.
   - The plates sit beside Rocket League's scoreboard as the game draws it in the renders: `--board-half` and `--board-gap` in `hud.html`. If the game's HUD scale changes, update them.
 - **Tops' card.** `goal_card.html` stays in the lower third of the picture, so the play is in sight, and clear of the game's boost meter in the right corner: `MAX_SLAB` is the widest it gets.
+- **Tops' transition.** `replay_transition.html` must cover every pixel on the frames before and after its `data-cut-seconds`. The editor holds its last frame, and the card's, so both must end as they are to stay.
 - **Short's label.** `short_label.html` is not animated: the editor draws it once, as one transparent picture of the short's size, and lays it over every frame. At `safe_top_percent` 25, the most allowed, it still ends above the gameplay, which starts 34 % of the way down a 9:16 short.
 - **Thumbnail.** `thumbnail.html` is not animated either. It shows the frame the metadata job picked, with the SSL badge and the POV player's name in a band across the top. The metadata job keeps the car and the ball below that band, so if the band's height changes, update `BAND_HEIGHT` in `metadata/framing.py`.
 
@@ -164,6 +166,7 @@ overlays/intro.html?blue=SirRex&blue=Ice&orange=Drzbble&orange=MKT_SENJU&pov=0&n
 overlays/outro.html?lang=es&ranks=DIAMANTE&ranks=CAMPEÓN&ranks=GRAN+CAMPEÓN&ranks=SSL&subscribe_title=¡SUSCRÍBETE&promise=Y+SUBIRÁS+A+{rank}!&subscribe_button=SUSCRÍBETE&subscribed_button=SUSCRITO
 overlays/hud.html?blue=SirRex&blue=Ice&orange=Drzbble&orange=MKT_SENJU&pov=0&boost=78&boost=21&boost=-1&boost=100&lang=es&demolished=DEMO
 overlays/goal_card.html?place=20&name=Zen&team=orange&lang=es&top_place=%23{place}
+overlays/replay_transition.html?lang=es&replay_tag=REPLAY
 overlays/thumbnail.html?frame=<frame.png>&badge=../../data/assets/ssl.png&name=SirRex&lang=es
 overlays/short_label.html?text=SirRex&top=12&side=8&lang=es
 ```

@@ -101,7 +101,7 @@ The file is UTF-8 JSON:
 `goal_segment` gives the part around a goal, and `record_segment` jumps to it, sets the view, records it and leaves the replay paused, ready for the next one of the same match. The view is a player's (`RocketLeague.view`) or the game's director camera, with no HUD (`RocketLeague.director`). What to know:
 
 - **Times are the replay's own clock** (`replay_seconds` in the plugin's status), never frames. Replays have from about 22 to 119 frames per second, whatever `record_fps` says.
-- **The clock skips ahead about 8 s after a goal**, over the goal replay the players saw. The game shows its `REPLAY` overlay 3.01 s after the goal, so a segment should end before that.
+- **The clock skips ahead about 8 s after a goal**, over the goal replay the players saw. The game shows its `REPLAY` overlay 3.01 s after the goal, so a segment should end before that. A jump to a time in that gap never ends, so after 5 s `seek_time` tries 4 s earlier, up to 3 times. The segment is then a bit longer at its start.
 - **The plugin pauses the replay on the segment's end.** The video goes on for a moment with a still picture (`Clip.still_seconds`), to trim. A replay that got to its end can't jump anymore, so the plugin also pauses before its last frame.
 - **A jump** takes about 0.5 s, forwards or backwards. The game can't finish it while the replay is paused, and it resets the camera.
 - **Slow motion** (`slow_before`) starts on an exact time of the clock, as the plugin changes the speed itself. For a goal's replay: a few seconds at normal speed, then half speed from 1 s before the goal.

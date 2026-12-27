@@ -14,7 +14,7 @@ from autohighlights_common.media import MediaError, probe
 from autohighlights_common.settings import EditorJobSettings
 from autohighlights_common.testing import example_settings
 
-from media import FRAME_NAME, Box, Cut, HudStream, Overlay, add_overlays, join
+from media import FRAME_NAME, Box, Cut, HudStream, Layer, Overlay, add_overlays, join
 
 SETTINGS = example_settings(EditorJobSettings).editor
 HUD_FADE_SECONDS = SETTINGS.hud_fade_seconds
@@ -270,3 +270,58 @@ def test_a_part_with_only_the_outro_has_no_hud_and_joins_one_with_everything(sou
     assert not hud_shows(joined, SOURCE_SECONDS + 0.5)
     red, green, blue = mean_rgb(joined, SOURCE_SECONDS + 1.5)
     assert blue > red + 40 and blue > green + 40
+
+
+@pytest.fixture(scope="module")
+def flash(tmp_path_factory) -> Path:
+    """An opaque animation of 6 frames: 3 red ones, then 3 blue ones."""
+    folder = tmp_path_factory.mktemp("flash")
+    ffmpeg("-v", "error", "-f", "lavfi", "-i", f"color=c=red:size={SIZE}:rate={FPS}", "-f", "lavfi", "-i",
+           f"color=c=blue:size={SIZE}:rate={FPS}", "-filter_complex",
+           "[0]trim=end_frame=3[a];[1]trim=end_frame=3[b];[a][b]concat,format=rgba", "-start_number", "0",
+           str(folder / FRAME_NAME))
+    return folder
+
+
+def colours(video: Path) -> str:
+    """Each frame of the video as one letter: r or b if the flash covers it with red or blue, else a dot."""
+    output = subprocess.run(["ffmpeg", "-v", "error", "-i", str(video), "-vf", "scale=8:8:flags=area", "-f", "rawvideo",
+                             "-pix_fmt", "rgb24", "-"], check=True, capture_output=True).stdout
+    letters = ""
+    for start in range(0, len(output), 192):
+        pixels = [output[index:index + 3] for index in range(start, start + 192, 3)]
+        red = all(r > 200 and g < 60 and b < 60 for r, g, b in pixels)
+        blue = all(b > 200 and g < 60 and r < 60 for r, g, b in pixels)
+        letters += "r" if red else "b" if blue else "."
+    return letters
+
+
+def test_a_layer_shows_its_own_frames_exactly_where_it_starts(source, flash, tmp_path):
+    dest = tmp_path / "part.mov"
+
+    add_overlays(source, probe(source), None, None, None, dest, SETTINGS, Cut(10, 40), [Layer(flash, 36, 1, 4)])
+
+    assert colours(dest) == "." * 36 + "rrbb"
+
+
+def test_a_layer_that_stays_is_held_to_the_last_frame(source, flash, tmp_path):
+    dest = tmp_path / "part.mov"
+
+    add_overlays(source, probe(source), None, None, None, dest, SETTINGS, Cut(10, 40), [Layer(flash, 5, 2, 2, True)])
+
+    assert colours(dest) == "." * 5 + "r" + "b" * 34
+
+
+def test_a_layer_that_stays_is_gone_under_the_end_card(source, flash, tmp_path):
+    clear = tmp_path / "clear"
+    clear.mkdir()
+    ffmpeg("-v", "error", "-f", "lavfi", "-i", f"color=c=black@0:size={SIZE}:rate={FPS}:duration=1,format=rgba",
+           "-start_number", "0", str(clear / FRAME_NAME))
+    dest = tmp_path / "part.mov"
+
+    add_overlays(source, probe(source), None, None, Overlay(clear, 1), dest, SETTINGS, Cut(0, 30),
+                 [Layer(flash, 0, 5, 1, True)])
+
+    shown = colours(dest)
+    faded = 30 + round(HUD_FADE_SECONDS * FPS)
+    assert len(shown) == 90 and shown[:30] == "b" * 30 and shown[faded + 1:] == "." * (89 - faded)

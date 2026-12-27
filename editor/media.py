@@ -56,10 +56,24 @@ class HudStream:
 
 @dataclass(frozen=True)
 class Overlay:
-    """A transparent animation: one FRAME_NAME PNG per video frame in `folder`."""
+    """A transparent animation: one FRAME_NAME PNG per video frame in `folder`. A transition covers the whole picture at
+    `cut_seconds`, where one part of the video ends and the next one starts."""
 
     folder: Path
     seconds: float
+    cut_seconds: float | None = None
+
+
+@dataclass(frozen=True)
+class Layer:
+    """Frames of the overlay in `folder` to draw on a part of a video: `frames` of them from its frame `first`, over the
+    part's from `start` on. If it `stays`, its last one is held until the gameplay ends."""
+
+    folder: Path
+    start: int
+    first: int
+    frames: int
+    stays: bool = False
 
 
 @dataclass(frozen=True)
@@ -103,12 +117,12 @@ def hud_input(hud: HudStream, fps: Fraction) -> list[str]:
 
 
 def add_overlays(source: Path, info: VideoInfo, hud: HudStream | None, intro: Overlay | None, outro: Overlay | None,
-                 dest: Path, settings: EditorSettings, cut: Cut | None = None) -> None:
+                 dest: Path, settings: EditorSettings, cut: Cut | None = None, layers: Sequence[Layer] = ()) -> None:
     """Write `source`, or only its `cut`, to `dest` with `hud` drawn over the gameplay and `intro` over its start. With
     an `outro`, an end card follows: its last frame held for as long as `outro` lasts, with `outro` drawn over it. The
     HUD fades in as the intro ends, and out as the end card starts. The game sound fades out at the end of the gameplay,
     and the end card is silent, so whatever follows starts without a cut. The sound of a `cut` fades in too, as it
-    starts in the middle of the play. The fades and the encoding are the editor's `settings`.
+    starts in the middle of the play. The `layers` go over the HUD, in their order, and those that stay fade out with it. The fades and the encoding are the editor's `settings`.
 
     `dest` is a part of a video, for `join`: a MOV, with its sound not compressed yet.
     """
@@ -132,6 +146,8 @@ def add_overlays(source: Path, info: VideoInfo, hud: HudStream | None, intro: Ov
 
     intro_picture = add_input(overlay_input(intro, info.fps)) if intro else None
     hud_picture = add_input(hud_input(hud, info.fps)) if hud else None
+    layer_pictures = [add_input(["-framerate", str(info.fps), "-start_number", str(layer.first),
+                                 "-i", str(layer.folder / FRAME_NAME)]) for layer in layers]
     outro_picture = add_input(overlay_input(outro, info.fps)) if outro else None
     if outro:
         graph.append(f"{shown}tpad=stop_mode=clone:stop_duration={outro.seconds:.6f}[held]")
@@ -146,6 +162,18 @@ def add_overlays(source: Path, info: VideoInfo, hud: HudStream | None, intro: Ov
         graph += [f"{hud_picture}{hud_filters}[hud]",
                   f"{shown}[hud]overlay=x={hud.box.x}:y={hud.box.y}:eof_action=pass[hudded]"]
         shown = "[hudded]"
+    for index, (layer, picture) in enumerate(zip(layers, layer_pictures)):
+        # Its times are in frames, which an input of pictures counts in, so it never shows one early or late.
+        filters = f"trim=end_frame={layer.frames},{TO_VIDEO_COLOURS}"
+        if layer.stays:
+            until = end + hud_fade if outro else end
+            held = max(round(until * info.fps) - layer.start - layer.frames, 0)
+            filters += f",tpad=stop_mode=clone:stop={held}"
+            if outro:
+                filters += f",fade=t=out:st={end - float(layer.start / info.fps):.6f}:d={hud_fade}:alpha=1"
+        graph += [f"{picture}{filters},setpts=PTS+{layer.start}[layer{index}]",
+                  f"{shown}[layer{index}]overlay=eof_action=pass[layered{index}]"]
+        shown = f"[layered{index}]"
     if outro:
         graph += [f"{outro_picture}{TO_VIDEO_COLOURS},setpts=PTS+{end:.6f}/TB[outro]",
                   f"{shown}[outro]overlay=eof_action=pass[outroed]"]

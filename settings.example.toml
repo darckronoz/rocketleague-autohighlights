@@ -120,7 +120,7 @@ hud_fade_seconds = 0.3
 # such as the few frames of a kickoff, don't.
 min_demolished_seconds = 1.0
 
-# The texts on the intro, the end card and the HUD. A text too long for its place shrinks to fit.
+# The texts on the intro, the end card, the HUD and the tops' cards. A text too long for its place shrinks to fit.
 [editor.texts]
 # The intro: which match of the video it is. {number} is 1 for the first one, and {total} how many the video has.
 match_number = "PARTIDA {number}"
@@ -146,6 +146,8 @@ subscribe_button = "SUSCRÍBETE"
 subscribed_button = "SUSCRITO"
 # The HUD, in place of the boost of a player without a car.
 demolished = "DEMO"
+# The card on each goal of a "Top 20 goals" video, over its scorer's name. {place} goes from the number of goals to 1.
+top_place = "#{place}"
 
 # The thumbnail, the title and the description.
 [metadata]

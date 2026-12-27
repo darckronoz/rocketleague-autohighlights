@@ -295,11 +295,18 @@ class OverlayTexts(Section):
     subscribed_button: Text
     # The HUD, in place of the boost of a player without a car.
     demolished: Text
+    # The card on each goal of a top: its place.
+    top_place: Text
 
     @field_validator("match_number")
     @classmethod
     def match_number_placeholders(cls, text: str) -> str:
         return check_placeholders(text, {"number", "total"}, {"number"})
+
+    @field_validator("top_place")
+    @classmethod
+    def top_place_placeholders(cls, text: str) -> str:
+        return check_placeholders(text, {"place"}, {"place"})
 
     @field_validator("ranked_header", "private_header")
     @classmethod

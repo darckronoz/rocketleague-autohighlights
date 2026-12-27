@@ -1,6 +1,6 @@
 """Make the video of the "Top 20 goals" in progress, once every goal has its clips: from the last place to the first,
-each goal's clip from its scorer's view, with the boost HUD and a card with its place and scorer, then its slow-motion
-replay, and the outro after the last one. It saves when each goal starts, for the description and the chapters.
+each goal's clip from its scorer's view, with the boost HUD, then a transition to its slow-motion replay, and the outro
+after the last one. A card with the goal's place and scorer comes in at its start, and stays small in a corner. It saves when each goal starts, for the description and the chapters.
 
 It never picks a top or changes its goals: the renderer does (see render_top.py)."""
 
@@ -27,7 +27,7 @@ from autohighlights_common.tops import ClipView, Top, TopClip, TopGoal, TopRepos
 
 from edit_video import VIDEO_SUFFIX, check_free_space, check_same_format, exit_on_browser_error, work_folder
 from hud import hud_stream, read_boost_timeline
-from media import Cut, EditFailed, HudStream, Overlay, add_overlays, join
+from media import Cut, EditFailed, HudStream, Layer, Overlay, add_overlays, join
 from overlays import OverlayRenderer, goal_card_query, page_query
 
 RECORD_AGAIN = "Run --job top to record it again."
@@ -137,19 +137,38 @@ def scorer_hud(each: PlacedGoal, overlays: OverlayRenderer, listed_names: Mappin
     return hud_stream(sprites, timeline, players, replace(source.info, seconds=source.shown_seconds))
 
 
+def goal_layers(card: Overlay, transition: Overlay, source: ClipSource) -> dict[ClipView, tuple[Layer, ...]]:
+    """What goes over each clip of a goal whose scorer's clip is `source`: the card, small once its animation is over,
+    and the transition, which starts at the end of the scorer's clip and ends on the replay, where its tag stays."""
+    card_frames, transition_frames, cut = (round(seconds * source.info.fps) for seconds in
+                                           (card.seconds, transition.seconds, transition.cut_seconds))
+
+    def small_card(start: int) -> Layer:
+        return Layer(card.folder, start, card_frames - 1, 1, stays=True)
+
+    return {
+        ClipView.PLAYER: (small_card(card_frames), Layer(transition.folder, source.cut.frames - cut, 0, cut)),
+        ClipView.REPLAY: (small_card(0), Layer(transition.folder, 0, cut, transition_frames - cut, stays=True)),
+    }
+
+
 def edit(goals: Sequence[PlacedGoal], dest: Path, work_dir: Path, settings: EditorJobSettings) -> VideoInfo:
     """Write the video of `goals`, in their order, to `dest`, and return what it is like."""
     # The parts and the video joined from them take less than the shown parts of the clips do. The HUD is never stored.
     check_free_space(work_dir, round(sum(source.shown_bytes for each in goals for source in each.clips.values())))
     listed_names, parts = settings.scraper.listed_names, []
 
-    def add_part(each: PlacedGoal, view: ClipView, hud: HudStream | None = None, card: Overlay | None = None,
-                 outro: Overlay | None = None) -> None:
+    def add_part(each: PlacedGoal, view: ClipView, layers: Sequence[Layer], hud: HudStream | None = None,
+                 card: Overlay | None = None, outro: Overlay | None = None) -> None:
         source, part = each.clips[view], work_dir / f"part_{each.place}_{view}.mov"
-        add_overlays(source.video, source.info, hud, card, outro, part, settings.editor, source.cut)
+        add_overlays(source.video, source.info, hud, card, outro, part, settings.editor, source.cut,
+                     layers)
         parts.append(part)
 
     with OverlayRenderer(settings.channel.language, settings.editor.texts) as overlays:
+        # The same for every goal, as the clips all have the same size and frame rate.
+        transition = overlays.render("replay_transition", [], goals[0].clips[ClipView.PLAYER].info,
+                                     work_dir / "transition")
         for each in goals:
             print(f"Goal #{each.place}: {each.scorer}")
             info = each.clips[ClipView.PLAYER].info
@@ -158,10 +177,12 @@ def edit(goals: Sequence[PlacedGoal], dest: Path, work_dir: Path, settings: Edit
                     card = overlays.render("goal_card",
                                            goal_card_query(each.place, each.scorer, each.goal.event.scorer_team), info,
                                            frames_dir / "card")
-                    add_part(each, ClipView.PLAYER, scorer_hud(each, overlays, listed_names, settings.editor), card)
+                    layers = goal_layers(card, transition, each.clips[ClipView.PLAYER])
+                    add_part(each, ClipView.PLAYER, layers[ClipView.PLAYER],
+                             scorer_hud(each, overlays, listed_names, settings.editor), card)
                 with blaming(each.goal, ClipView.REPLAY):
                     outro = overlays.render("outro", [], info, frames_dir / "outro") if each is goals[-1] else None
-                    add_part(each, ClipView.REPLAY, outro=outro)
+                    add_part(each, ClipView.REPLAY, layers[ClipView.REPLAY], outro=outro)
     joined = work_dir / dest.name
     join(parts, joined, settings.editor)
     edited = probe(joined)

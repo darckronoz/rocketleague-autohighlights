@@ -125,7 +125,7 @@ def run_job(monkeypatch, *args: str) -> None:
 
 
 def test_the_goals_play_from_the_last_place_to_the_first_with_one_outro(folders, tops, monkeypatch, capsys):
-    drawn, huds, parts = [], [], []
+    drawn, huds, parts, shown = [], [], [], []
     render, render_hud, add = edit_top.OverlayRenderer.render, edit_top.OverlayRenderer.render_hud, edit_top.add_overlays
 
     def spy_render(self, page, query, info, folder):
@@ -136,9 +136,10 @@ def test_the_goals_play_from_the_last_place_to_the_first_with_one_outro(folders,
         huds.append(query)
         return render_hud(self, query, info)
 
-    def spy_add(source, info, hud, card, outro, *rest):
+    def spy_add(source, info, hud, card, outro, dest, settings, cut, layers):
         parts.append((source.name, hud is not None, card is not None, outro is not None))
-        add(source, info, hud, card, outro, *rest)
+        shown.append([(layer.folder.name, layer.start, layer.first, layer.frames, layer.stays) for layer in layers])
+        add(source, info, hud, card, outro, dest, settings, cut, layers)
 
     monkeypatch.setattr(edit_top.OverlayRenderer, "render", spy_render)
     monkeypatch.setattr(edit_top.OverlayRenderer, "render_hud", spy_hud)
@@ -148,12 +149,16 @@ def test_the_goals_play_from_the_last_place_to_the_first_with_one_outro(folders,
 
     one_goal = sum(SHOWN_SECONDS.values())
     video = folders[1] / "top-4.mp4"
-    assert drawn == [("goal_card", {"place": "2", "name": "rival", "team": "orange"}),
+    assert drawn == [("replay_transition", {}),
+                     ("goal_card", {"place": "2", "name": "rival", "team": "orange"}),
                      ("goal_card", {"place": "1", "name": "Zen", "team": "blue"}), ("outro", {})]
     # The scorer is the POV, not the player the match recorded.
     assert huds == [[("blue", "Zen"), ("orange", "rival"), ("pov", "1")], [("blue", "Zen"), ("orange", "rival"), ("pov", "0")]]
     assert parts == [("12-player.mp4", True, True, False), ("12-replay.mp4", False, False, False),
                      ("11-player.mp4", True, True, False), ("11-replay.mp4", False, False, True)]
+    # The card stays small after its 3 s, and the transition's 1.5 s are cut at 0.5 s, on the end of the scorer's clip.
+    assert shown == 2 * [[("card", 90, 89, 1, True), ("transition", 90, 0, 15, False)],
+                         [("card", 0, 89, 1, True), ("transition", 0, 15, 30, True)]]
     assert probe(video).seconds == pytest.approx(2 * one_goal + OUTRO_SECONDS, abs=1 / FPS)
     assert tops.calls == [("edited", 4, "top-4.mp4", {12: 0.0, 11: one_goal})]
     assert list(folders[1].glob(".partial/*")) == []

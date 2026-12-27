@@ -17,13 +17,11 @@ from autohighlights_common.highlights import ShortMedia
 from autohighlights_common.media import MediaDetails, probe_details, run
 from autohighlights_common.settings import ShortsSettings
 
-from media import TO_VIDEO_COLOURS
+from media import READ_AHEAD_SECONDS, TO_VIDEO_COLOURS
 
 # The background is blurred at this fraction of the short's size, which is quicker and blurs as much.
 BACKGROUND_SCALE = 4
 BACKGROUND_BLUR_SIGMA = 12
-# Read past each play's end, so its last frame is never short of input.
-READ_AHEAD_SECONDS = 1
 # The most an AAC frame holds, in samples: the sound may end up to one past the picture.
 AAC_FRAME_SAMPLES = 1024
 

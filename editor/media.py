@@ -1,4 +1,4 @@
-"""Draw the HUD, the intros and the outro on rendered videos with ffmpeg, and join them."""
+"""Draw the HUD, the intros, the cards and the outro on rendered videos with ffmpeg, and join them."""
 
 import contextlib
 import subprocess
@@ -17,6 +17,9 @@ FRAME_NAME = "%05d.png"
 # An RGBA overlay as video colours. The renders are BT.709 (OBS's default), so the overlays are converted with that
 # matrix too, or their colours would shift.
 TO_VIDEO_COLOURS = "scale=out_color_matrix=bt709:out_range=tv,format=yuva420p"
+
+# Read past the end of a cut, so its last frame is never short of input.
+READ_AHEAD_SECONDS = 1
 
 
 class EditFailed(Exception):
@@ -59,6 +62,14 @@ class Overlay:
     seconds: float
 
 
+@dataclass(frozen=True)
+class Cut:
+    """The part of a video to show: `frames` frames, from its frame `start`."""
+
+    start: int
+    frames: int
+
+
 def run_with_input(command: list[str], chunks: Iterable[bytes]) -> None:
     """Run `command`, writing `chunks` to its standard input as it reads them. Its error output goes to a file, so a
     full pipe can never block it."""
@@ -91,52 +102,66 @@ def hud_input(hud: HudStream, fps: Fraction) -> list[str]:
             "-framerate", str(fps), "-i", "pipe:0"]
 
 
-def add_overlays(source: Path, info: VideoInfo, hud: HudStream, intro: Overlay, outro: Overlay | None, dest: Path,
-                 settings: EditorSettings) -> None:
-    """Write `source` to `dest` with `hud` drawn over the gameplay and `intro` over its start. With an `outro`, an end
-    card follows: its last frame held for as long as `outro` lasts, with `outro` drawn over it. The HUD fades in as the
-    intro ends, and out as the end card starts. The game sound fades out at the end of the gameplay, and the end card
-    is silent, so whatever follows starts without a cut. The fades and the encoding are the editor's `settings`.
+def add_overlays(source: Path, info: VideoInfo, hud: HudStream | None, intro: Overlay | None, outro: Overlay | None,
+                 dest: Path, settings: EditorSettings, cut: Cut | None = None) -> None:
+    """Write `source`, or only its `cut`, to `dest` with `hud` drawn over the gameplay and `intro` over its start. With
+    an `outro`, an end card follows: its last frame held for as long as `outro` lasts, with `outro` drawn over it. The
+    HUD fades in as the intro ends, and out as the end card starts. The game sound fades out at the end of the gameplay,
+    and the end card is silent, so whatever follows starts without a cut. The sound of a `cut` fades in too, as it
+    starts in the middle of the play. The fades and the encoding are the editor's `settings`.
 
     `dest` is a part of a video, for `join`: a MOV, with its sound not compressed yet.
     """
+    inputs, graph, shown, sound = ["-i", str(source)], [], "[0:v]", "[0:a]"
     end = info.seconds
-    total = end + (outro.seconds if outro else 0)
     hud_fade, audio_fade = settings.hud_fade_seconds, settings.audio_fade_seconds
-    fade = f"d={hud_fade}:alpha=1"
-    fade_in = f"fade=t=in:st={max(intro.seconds - hud_fade, 0):.6f}:{fade}"
-    sound = f"afade=t=out:st={max(end - audio_fade, 0):.6f}:d={audio_fade},apad=whole_dur={total:.6f},atrim=end={total:.6f}"
+    if cut:
+        end = float(cut.frames / info.fps)
+        inputs = ["-ss", f"{float(cut.start / info.fps):.6f}", "-t", f"{end + READ_AHEAD_SECONDS:.6f}", *inputs]
+        graph.append(f"[0:v]setpts=PTS-STARTPTS,fps={info.fps},trim=end_frame={cut.frames},setpts=PTS-STARTPTS[cut]")
+        shown = "[cut]"
+        sound += f"asetpts=PTS-STARTPTS,atrim=end={end:.6f},afade=t=in:d={audio_fade},"
+    total = end + (outro.seconds if outro else 0)
+    sound += (f"afade=t=out:st={max(end - audio_fade, 0):.6f}:d={audio_fade},apad=whole_dur={total:.6f},"
+              f"atrim=end={total:.6f}[a]")
+
+    def add_input(arguments: list[str]) -> str:
+        """Add an input to the command, and return its picture's name in the graph."""
+        inputs.extend(arguments)
+        return f"[{inputs.count('-i') - 1}:v]"
+
+    intro_picture = add_input(overlay_input(intro, info.fps)) if intro else None
+    hud_picture = add_input(hud_input(hud, info.fps)) if hud else None
+    outro_picture = add_input(overlay_input(outro, info.fps)) if outro else None
     if outro:
-        graph = [
-            f"[0:v]tpad=stop_mode=clone:stop_duration={outro.seconds:.6f}[held]",
+        graph.append(f"{shown}tpad=stop_mode=clone:stop_duration={outro.seconds:.6f}[held]")
+        shown = "[held]"
+    if hud:
+        fade = f"d={hud_fade}:alpha=1"
+        hud_filters = f"{TO_VIDEO_COLOURS},fade=t=in:st={max((intro.seconds if intro else 0) - hud_fade, 0):.6f}:{fade}"
+        if outro:
             # The HUD's last frame stays long enough to fade out over the end card.
-            f"[2:v]tpad=stop_mode=clone:stop_duration={2 * hud_fade},{TO_VIDEO_COLOURS},{fade_in},"
-            f"fade=t=out:st={end:.6f}:{fade}[hud]",
-            f"[held][hud]overlay=x={hud.box.x}:y={hud.box.y}:eof_action=pass[hudded]",
-            f"[3:v]{TO_VIDEO_COLOURS},setpts=PTS+{end:.6f}/TB[outro]",
-            "[hudded][outro]overlay=eof_action=pass[outroed]",
-        ]
-        shown = "[outroed]"
-    else:
-        graph = [
-            f"[2:v]{TO_VIDEO_COLOURS},{fade_in}[hud]",
-            f"[0:v][hud]overlay=x={hud.box.x}:y={hud.box.y}:eof_action=pass[hudded]",
-        ]
+            hud_filters = (f"tpad=stop_mode=clone:stop_duration={2 * hud_fade},{hud_filters},"
+                           f"fade=t=out:st={end:.6f}:{fade}")
+        graph += [f"{hud_picture}{hud_filters}[hud]",
+                  f"{shown}[hud]overlay=x={hud.box.x}:y={hud.box.y}:eof_action=pass[hudded]"]
         shown = "[hudded]"
-    graph += [
-        f"[1:v]{TO_VIDEO_COLOURS}[intro]",
-        f"{shown}[intro]overlay=eof_action=pass[v]",
-        f"[0:a]{sound}[a]",
-    ]
+    if outro:
+        graph += [f"{outro_picture}{TO_VIDEO_COLOURS},setpts=PTS+{end:.6f}/TB[outro]",
+                  f"{shown}[outro]overlay=eof_action=pass[outroed]"]
+        shown = "[outroed]"
+    if intro:
+        graph += [f"{intro_picture}{TO_VIDEO_COLOURS}[intro]", f"{shown}[intro]overlay=eof_action=pass[v]"]
+    else:
+        graph.append(f"{shown}null[v]")
+    graph.append(sound)
     run_with_input([
-        "ffmpeg", "-nostdin", "-v", "error", "-y",
-        "-i", str(source), *overlay_input(intro, info.fps), *hud_input(hud, info.fps),
-        *(overlay_input(outro, info.fps) if outro else []),
+        "ffmpeg", "-nostdin", "-v", "error", "-y", *inputs,
         "-filter_complex", ";".join(graph), "-map", "[v]", "-map", "[a]",
         # stitchable: every part gets the same headers, which joining them without encoding them again needs.
         "-c:v", "libx264", "-preset", settings.preset, "-crf", str(settings.crf), "-pix_fmt", "yuv420p",
         "-x264-params", "stitchable=1", "-c:a", "pcm_s16le", "-f", "mov", str(dest),
-    ], hud.frames)
+    ], hud.frames if hud else ())
 
 
 def join(parts: Sequence[Path], dest: Path, settings: EditorSettings) -> None:

@@ -1,5 +1,6 @@
 """Record the clips of the "Top 20 goals" video in progress, or of the next one if it is due: for each goal, one from
-its scorer's view and its slow-motion replay. The clips already recorded are kept, so a stopped run goes on where it was.
+its scorer's view and its slow-motion replay. The clips already recorded are kept, so a stopped run goes on where it
+was.
 
 Runs with Windows Python, as render_replay.py does. The matches and videos the goals come from are never changed.
 """

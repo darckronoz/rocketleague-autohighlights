@@ -7,6 +7,7 @@ from uuid import uuid4
 
 import psycopg
 import pytest
+from psycopg.conninfo import make_conninfo
 
 from autohighlights_common.highlights import GoalScore, ReplayEvent, ReplayPlayer, ShotSurface
 from autohighlights_common.repository import MatchRepository
@@ -19,6 +20,7 @@ TOPS_MIGRATION = MIGRATIONS / "20261226230000_add_tops.sql"
 TOP_CLIPS_MIGRATION = MIGRATIONS / "20261226235500_add_top_clips.sql"
 TOP_EDIT_MIGRATION = MIGRATIONS / "20261227000000_add_top_edit.sql"
 TOP_METADATA_MIGRATION = MIGRATIONS / "20261228000000_add_top_metadata.sql"
+TOP_CLIP_HIT_MIGRATION = MIGRATIONS / "20261229000000_add_top_clip_hit.sql"
 LISTED = (TOM, POTATO)
 UNLISTED = ReplayPlayer("Steam|9|0", "stranger", "orange", "steam", "9", "")
 
@@ -334,6 +336,32 @@ def test_an_edit_that_is_not_of_the_unfinished_top_saves_nothing(matches, tops):
         tops.mark_edited(top.id, "top.mp4", {goal: 0.0})
 
 
+def test_the_scorer_s_clip_keeps_their_last_hit_until_it_is_recorded_again(matches, tops):
+    uploaded(matches, scored(1))
+    top = tops.next_top(1, LISTED)
+    key = top.goals[0].event.id, ClipView.PLAYER
+    clip = TopClip("player.mp4", "player.boost.csv", -18.0, -3.0, -0.1, -4.25)
+
+    tops.save_clip(*key, clip)
+    assert tops.clips(top.id) == {key: clip}
+
+    without_hit = replace(clip, hit_to_end=None)
+    tops.save_clip(*key, without_hit)
+    assert tops.clips(top.id) == {key: without_hit}
+
+
+@pytest.mark.parametrize("view, boost, hit", [
+    (ClipView.REPLAY, None, -4.0), (ClipView.PLAYER, "player.boost.csv", -2.9),
+    (ClipView.PLAYER, "player.boost.csv", float("-inf")), (ClipView.PLAYER, "player.boost.csv", float("nan")),
+])
+def test_the_db_refuses_a_hit_of_a_replay_or_that_is_not_before_the_goal(matches, tops, view, boost, hit):
+    uploaded(matches, scored(1))
+    goal = tops.next_top(1, LISTED).goals[0].event.id
+
+    with pytest.raises(psycopg.errors.CheckViolation):
+        tops.save_clip(goal, view, TopClip("clip.mp4", boost, -18.0, -3.0, -0.1, hit))
+
+
 def test_a_forgotten_clip_leaves_the_goal_s_other_one(matches, tops):
     uploaded(matches, scored(1))
     top = tops.next_top(1, LISTED)
@@ -404,3 +432,18 @@ def test_the_edit_migration_rolls_back():
         assert "video" not in table_columns(dsn, "tops") and "start_seconds" not in table_columns(dsn, "top_goals")
         migrate(dsn, TOP_EDIT_MIGRATION)
         assert "video" in table_columns(dsn, "tops") and "start_seconds" in table_columns(dsn, "top_goals")
+
+
+def test_the_hit_migration_keeps_the_clips_both_ways(database, matches, tops):
+    uploaded(matches, scored(1))
+    top = tops.next_top(1, LISTED)
+    clip = TopClip("player.mp4", "player.boost.csv", -18.0, -3.0, -0.1, -4.25)
+    key = top.goals[0].event.id, ClipView.PLAYER
+    tops.save_clip(*key, clip)
+    dsn = make_conninfo(**database)
+
+    migrate(dsn, TOP_CLIP_HIT_MIGRATION, down=True)
+    assert "hit_to_end" not in table_columns(dsn, "top_clips")
+    migrate(dsn, TOP_CLIP_HIT_MIGRATION)
+
+    assert tops.clips(top.id) == {key: replace(clip, hit_to_end=None)}

@@ -1,10 +1,13 @@
 """The title, description and thumbnail of a top. Needs ffmpeg, ffprobe and Playwright's Chromium."""
 
+import random
+import re
 import subprocess
 import sys
 from contextlib import nullcontext
 from dataclasses import replace
 from datetime import UTC, datetime
+from itertools import accumulate, pairwise
 from pathlib import Path
 from uuid import UUID
 
@@ -28,7 +31,7 @@ from autohighlights_common.tops import ClipView, Top, TopClip, TopGoal
 
 import top_metadata
 from errors import MetadataFailed
-from top_metadata import frame_seconds, not_ready, write_text
+from top_metadata import frame_seconds, not_ready, video_end, write_text
 
 EXAMPLE = example_settings(MetadataJobSettings)
 SETTINGS = EXAMPLE.model_copy(update={
@@ -36,6 +39,10 @@ SETTINGS = EXAMPLE.model_copy(update={
 TEXTS = SETTINGS.metadata.top
 LISTED = SETTINGS.scraper.listed_names
 CLIP = TopClip("replay.mp4", None, -2.0, -1.0, -0.25)
+CLIPS = {ClipView.PLAYER: TopClip("player.mp4", "player.boost.csv", -30.0, -3.0, -0.5), ClipView.REPLAY: CLIP}
+# The starts of the goals of a real top of 20, to the second, and its length.
+REAL_STARTS = [0, 39, 67, 107, 146, 186, 206, 234, 274, 313, 353, 393, 432, 472, 512, 549, 589, 624, 664, 704]
+REAL_END = 731
 
 
 def goal(event_id: int, name: str, start: float | None, platform_id: str = "9") -> TopGoal:
@@ -51,8 +58,9 @@ TOP = Top(4, 7, 3, (goal(11, "smurf", 75.2, "1"), goal(12, "<b>#1 fan", 40.0), g
 
 
 def test_the_texts_have_the_top_s_number_and_a_line_per_goal_in_the_order_they_play():
-    text = write_text(TOP, TEXTS, LISTED)
+    text = write_text(TOP, 100.0, TEXTS, LISTED)
 
+    assert (text.chapters, text.joined) == (3, ())
     assert text.title == "Mejores goles de la semana #7 | rocket league compilation"
     assert text.description == (
         "Recopilación con los 3 mejores goles de los videos del canal, del puesto 3 al número 1 🚀\n\n"
@@ -66,7 +74,7 @@ def test_the_texts_have_the_top_s_number_and_a_line_per_goal_in_the_order_they_p
 def test_the_texts_of_20_goals_fit_youtube_with_the_longest_names():
     goals = tuple(goal(place, "🚀" * 32, 4000.0 - place * 45) for place in range(1, 21))
 
-    text = write_text(replace(TOP, number=9999, goal_count=20, goals=goals), TEXTS, LISTED)
+    text = write_text(replace(TOP, number=9999, goal_count=20, goals=goals), 4000.0, TEXTS, LISTED)
 
     assert len(text.title) <= 100
     assert len(text.description.encode()) <= 5000
@@ -79,7 +87,66 @@ def test_the_texts_of_20_goals_fit_youtube_with_the_longest_names():
 ])
 def test_texts_youtube_would_refuse_fail_and_say_what_to_shorten(change, error):
     with pytest.raises(MetadataFailed, match=error):
-        write_text(TOP, TEXTS.model_copy(update=change), LISTED)
+        write_text(TOP, 100.0, TEXTS.model_copy(update=change), LISTED)
+
+
+def top_with(starts: list[float]) -> Top:
+    """A top whose goals start at `starts`, from the last place to the first."""
+    count = len(starts)
+    return replace(TOP, goal_count=count, goals=tuple(
+        goal(place, f"player{place}", starts[count - place]) for place in range(1, count + 1)))
+
+
+def check_chapters(description: str, end: float, goals: int) -> list[int]:
+    """Read the description as YouTube does, check that it makes chapters of it, each goal in one, and return when they
+    start."""
+    lines = [line for line in description.splitlines() if re.match(r"\d+:\d\d", line)]
+    starts = [sum(int(part) * 60 ** power for power, part in enumerate(reversed(line.split()[0].split(":"))))
+              for line in lines]
+    assert starts[0] == 0 and len(starts) >= 3
+    assert all(after - before >= 10 for before, after in pairwise([*starts, end]))
+    assert [int(place) for line in lines for place in re.findall(r"Top (\d+):", line)] == list(range(goals, 0, -1))
+    return starts
+
+
+def test_a_real_top_has_a_chapter_per_goal():
+    text = write_text(top_with(REAL_STARTS), REAL_END, TEXTS, LISTED)
+
+    assert check_chapters(text.description, REAL_END, 20) == REAL_STARTS
+    assert (text.chapters, text.joined) == (20, ())
+
+
+def test_any_top_follows_youtube_s_rules_for_chapters():
+    lengths = random.Random(50)
+    joined = 0
+    for _ in range(500):
+        # Up to over an hour, with goals from 4 s, which only odd settings give.
+        longest = lengths.choice([12, 40, 240])
+        *starts, end = accumulate((lengths.uniform(4, longest) for _ in range(20)), initial=0.0)
+        text = write_text(top_with(starts), end, TEXTS, LISTED)
+        assert len(check_chapters(text.description, end, 20)) == text.chapters
+        joined += bool(text.joined)
+    assert 0 < joined < 500
+
+
+def test_a_goal_too_short_shares_the_next_one_s_chapter():
+    text = write_text(top_with([0, 20, 25.5, 60, 90]), 120, TEXTS, LISTED)
+
+    assert text.description.split("\n\n")[1] == (
+        "0:00 Top 5: player5\n0:20 Top 4: player4 + Top 3: player3\n1:00 Top 2: player2\n1:30 Top 1: player1")
+    assert (text.chapters, text.joined) == (4, ((4, 3),))
+
+
+def test_the_job_says_which_goals_share_a_chapter_and_warns_when_too_few_are_left(folders, tops, monkeypatch, capsys):
+    tops.top = replace(TOP, goals=tuple(replace(each, start_seconds=start)
+                                        for each, start in zip(TOP.goals, (30.0, 4.0, 0.0))))
+
+    run_job(monkeypatch)
+
+    out = capsys.readouterr().out
+    assert "Chapters:  2\nJoined:    #3, #2 share a chapter: YouTube's last at least 10 s.\n" in out
+    assert "Warning:   YouTube will show no chapters: it needs at least 3." in out
+    assert "0:00 Top 3: Rival + Top 2: b 1 fan" in tops.calls[0][2]
 
 
 @pytest.mark.parametrize("before, seconds", [(0.4, 8.6), (1.0, 8.0), (3.0, 8.0)])
@@ -90,17 +157,19 @@ def test_the_frame_is_before_the_goal_but_never_before_what_the_clip_shows(befor
 def test_a_top_that_is_not_ready_says_what_it_waits_for(tmp_path):
     done = replace(TOP, title="Top", description="Goals", thumbnail="top-4.png")
 
-    assert not_ready(None, None, tmp_path) == "No top is in progress."
-    assert not_ready(replace(TOP, goal_count=5), CLIP, tmp_path) == "Top 7 waits for 2 more goals."
+    assert not_ready(None, {}, tmp_path) == "No top is in progress."
+    assert not_ready(replace(TOP, goal_count=5), CLIPS, tmp_path) == "Top 7 waits for 2 more goals."
     waits_for_video = "Top 7 waits for its video: --job top_edit makes it."
-    assert not_ready(replace(TOP, video=None), CLIP, tmp_path) == waits_for_video
-    assert not_ready(replace(TOP, goals=(*TOP.goals[:2], goal(14, "new", None))), CLIP, tmp_path) == waits_for_video
-    assert not_ready(TOP, None, tmp_path) == "Top 7 waits for the replay of its best goal: --job top records it."
-    assert not_ready(TOP, CLIP, tmp_path) is None
+    assert not_ready(replace(TOP, video=None), CLIPS, tmp_path) == waits_for_video
+    assert not_ready(replace(TOP, goals=(*TOP.goals[:2], goal(14, "new", None))), CLIPS, tmp_path) == waits_for_video
+    for view in ClipView:
+        assert not_ready(TOP, {view: CLIPS[view]}, tmp_path) == (
+            "Top 7 waits for the clips of its best goal: --job top records them.")
+    assert not_ready(TOP, CLIPS, tmp_path) is None
     # Without its thumbnail's file, it is made again.
-    assert not_ready(done, CLIP, tmp_path) is None
+    assert not_ready(done, CLIPS, tmp_path) is None
     (tmp_path / "top-4.png").touch()
-    assert "already has its title" in not_ready(done, CLIP, tmp_path)
+    assert "already has its title" in not_ready(done, CLIPS, tmp_path)
 
 
 class FakeTops:
@@ -120,7 +189,7 @@ class FakeTops:
         return self.top
 
     def clips(self, top_id):
-        return {(11, ClipView.REPLAY): CLIP}
+        return {(11, view): clip for view, clip in CLIPS.items()} | {(12, ClipView.REPLAY): CLIP}
 
     def set_metadata(self, *saved):
         self.calls.append(saved)
@@ -160,7 +229,7 @@ def test_the_job_saves_the_texts_and_a_thumbnail_of_the_best_goal(folders, tops,
 
     run_job(monkeypatch)
 
-    text = write_text(TOP, TEXTS, LISTED)
+    text = write_text(TOP, video_end(TOP, CLIPS), TEXTS, LISTED)
     assert tops.calls == [(4, text.title, text.description, "top-4.png")]
     with Image.open(thumbnails / "top-4.png") as picture:
         assert picture.size == (1280, 720)

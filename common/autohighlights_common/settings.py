@@ -664,8 +664,20 @@ class FactWords(Section):
 TOP_PLACEHOLDERS = {"goals", "number"}
 # What the line of each of its goals may say, and must.
 GOAL_LINE_PLACEHOLDERS = {"start", "place", "scorer"}
+# Between the goals that share a chapter.
+GOAL_SEPARATOR = " + "
+# A time in a text, such as 0:30, which YouTube could take for a chapter.
+TIME = re.compile(r"\d:\d\d")
 # The highest number of the series a top's title is checked for.
 LARGEST_TOP_NUMBER = 9999
+
+
+def without_times(text: str) -> str:
+    """`text`, if it has no time of its own, such as 0:30: in a top's description, YouTube could take it for the start
+    of a chapter. Raises ValueError otherwise."""
+    if TIME.search(PLACEHOLDER.sub("0", text)):
+        raise ValueError(f"{text!r} has a time, which YouTube could take for a chapter")
+    return text
 
 
 class TopMetadataSettings(Section):
@@ -693,6 +705,11 @@ class TopMetadataSettings(Section):
     def top_placeholders(cls, text: str) -> str:
         return without_angle_brackets(check_placeholders(text, TOP_PLACEHOLDERS))
 
+    @field_validator("intro", "call")
+    @classmethod
+    def only_goals_have_times(cls, text: str) -> str:
+        return without_times(text)
+
     @field_validator("goal_line")
     @classmethod
     def goal_line_is_a_chapter(cls, line: str) -> str:
@@ -700,17 +717,20 @@ class TopMetadataSettings(Section):
         if "\n" in line or not line.startswith("{start} "):
             raise ValueError(f"{line!r} must be one line that starts with {{start}} and a space, as YouTube's chapters "
                              "do")
-        return without_angle_brackets(line)
+        return without_times(without_angle_brackets(line))
 
     def filled_title(self, number: int, goals: int) -> str:
         return fill(self.title, number=number, goals=goals)
 
-    def description(self, number: int, goals: Sequence[tuple[str, int, str]]) -> str:
-        """The description of the top `number`, with `goals` in the order they play: when each one starts, as the text
-        shows it, its place and its scorer."""
-        lines = "\n".join(fill(self.goal_line, start=start, place=place, scorer=scorer)
-                          for start, place, scorer in goals)
-        intro, call = (fill(text, number=number, goals=len(goals)) for text in (self.intro, self.call))
+    def description(self, number: int, chapters: Sequence[tuple[str, Sequence[tuple[int, str]]]]) -> str:
+        """The description of the top `number`, with a line for each of `chapters`, in the order they play: when it
+        starts, as the text shows it, and the place and the scorer of each of its goals."""
+        goal_text = self.goal_line.removeprefix("{start} ")
+        lines = "\n".join(
+            f"{start} " + GOAL_SEPARATOR.join(fill(goal_text, place=place, scorer=scorer) for place, scorer in goals)
+            for start, goals in chapters)
+        count = sum(len(goals) for _, goals in chapters)
+        intro, call = (fill(text, number=number, goals=count) for text in (self.intro, self.call))
         return paragraphs(intro, lines, call)
 
     def problems(self, goals: int) -> list[str]:
@@ -719,8 +739,8 @@ class TopMetadataSettings(Section):
         if len(self.filled_title(LARGEST_TOP_NUMBER, goals)) > MAX_TITLE_LENGTH:
             problems.append(f"title would be longer than YouTube's {MAX_TITLE_LENGTH} characters with the number "
                             f"{LARGEST_TOP_NUMBER}")
-        # A character takes up to 4 bytes.
-        longest = [("0:00:00", place, "\N{ROCKET}" * LONGEST_PLAYER_NAME)
+        # A character takes up to 4 bytes, and goals that share a chapter take less than on lines of their own.
+        longest = [("0:00:00", [(place, "\N{ROCKET}" * LONGEST_PLAYER_NAME)])
                    for place in range(goals, 0, -1)]
         if len(self.description(LARGEST_TOP_NUMBER, longest).encode()) > MAX_DESCRIPTION_BYTES:
             problems.append(f"the description of {goals} goals would be longer than YouTube's "

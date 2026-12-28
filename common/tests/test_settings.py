@@ -599,8 +599,25 @@ def test_a_top_s_texts_say_only_what_they_can(change, error):
 def test_a_top_s_description_has_a_line_per_goal_between_the_intro_and_the_call():
     texts = TopMetadataSettings.model_validate(TOP_TEXTS | {"intro": "{goals} goles", "call": "Top {number}"})
 
-    assert texts.description(7, [("0:00", 2, "{place}"), ("0:41", 1, "Zen")]) == (
+    assert texts.description(7, [("0:00", [(2, "{place}")]), ("0:41", [(1, "Zen")])]) == (
         "2 goles\n\n0:00 Top 2: {place}\n0:41 Top 1: Zen\n\nTop 7")
+
+
+def test_the_goals_that_share_a_chapter_go_on_one_line():
+    texts = TopMetadataSettings.model_validate(TOP_TEXTS | {"intro": "{goals} goles", "call": "Fin"})
+
+    assert texts.description(7, [("0:00", [(3, "Zen"), (2, "Dark")]), ("0:41", [(1, "Zen")])]) == (
+        "3 goles\n\n0:00 Top 3: Zen + Top 2: Dark\n0:41 Top 1: Zen\n\nFin")
+
+
+@pytest.mark.parametrize("change", [
+    {"intro": "Desde el 0:30"}, {"call": "Mira\n12:05 esto"}, {"goal_line": "{start} Top {place}:00 {scorer}"},
+])
+def test_a_top_s_description_has_no_times_but_its_goals(change):
+    (name, text), = change.items()
+
+    assert problems(TopMetadataSettings, TOP_TEXTS | change) == [
+        f"{name}: {text!r} has a time, which YouTube could take for a chapter"]
 
 
 def test_a_top_s_texts_say_when_they_would_be_over_youtube_s_limits():

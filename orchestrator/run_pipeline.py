@@ -99,16 +99,21 @@ SCRAPER = "scraper"
 TOP = "top"
 TOP_SCRIPT = "render_top.py"
 TOP_EDIT = "top_edit"
+TOP_METADATA = "top_metadata"
+# The Docker job and its script that do each part of the tops.
+TOP_JOBS = {TOP_EDIT: ("editor", "edit_top.py"), TOP_METADATA: (METADATA, "top_metadata.py")}
 
 
-def top_edit_step(description: str, *args: str) -> Step:
-    """One run of the editor's script for the tops, with `args` added to its command line."""
-    return replace(job_step("editor", description, "python", "edit_top.py", *args), name=TOP_EDIT)
+def top_step(name: str, description: str, *args: str) -> Step:
+    """One run of the script of `name`, one of TOP_JOBS, with `args` added to its command line."""
+    job, script = TOP_JOBS[name]
+    return replace(job_step(job, description, "python", script, *args), name=name)
 
 
 # The step of one run of each job for --job, as the pipeline runs it, and of its check. The scraper's takes --count.
-# The shorts' three do only a job's part of the shorts: in a run, the edit stage makes the shorts. The tops' two
-# record the clips of a "Top 20 goals" video and make it, which no run does yet.
+# The shorts' three do only a job's part of the shorts: in a run, the edit stage makes the shorts. The tops' three
+# record the clips of a "Top 20 goals" video, make it, and give it its title, description and thumbnail, which no run
+# does yet.
 JOB_STEPS = {
     stage.step.name: replace(stage.step, description=f"{stage.step.description} the next {stage.queue.noun}")
     for stage in STAGES
@@ -118,14 +123,16 @@ JOB_STEPS = {
     SHORTS_METADATA: shorts_step(SHORTS_METADATA, "Packaging the next short"),
     SHORTS_UPLOAD: shorts_step(SHORTS_UPLOAD, "Uploading the next short"),
     TOP: renderer_step("Recording the clips of the next top", name=TOP, script=TOP_SCRIPT),
-    TOP_EDIT: top_edit_step("Editing the top in progress"),
+    TOP_EDIT: top_step(TOP_EDIT, "Editing the top in progress"),
+    TOP_METADATA: top_step(TOP_METADATA, "Making the thumbnail and title for the top in progress"),
 }
 JOB_CHECKS = {step.name: step for step in CHECKS} | {
     SHORTS: shorts_step(SHORTS, "Checking the editor for the shorts only", CHECK),
     SHORTS_METADATA: shorts_step(SHORTS_METADATA, "Checking the metadata job for the shorts only", CHECK),
     SHORTS_UPLOAD: shorts_step(SHORTS_UPLOAD, "Checking the uploader for the shorts only", CHECK),
     TOP: renderer_step("Checking the renderer for the tops", CHECK, name=TOP, script=TOP_SCRIPT),
-    TOP_EDIT: top_edit_step("Checking the editor for the tops", CHECK),
+    TOP_EDIT: top_step(TOP_EDIT, "Checking the editor for the tops", CHECK),
+    TOP_METADATA: top_step(TOP_METADATA, "Checking the metadata job for the tops", CHECK),
 }
 JOBS = tuple(JOB_CHECKS)
 

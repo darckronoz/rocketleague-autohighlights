@@ -7,7 +7,7 @@ import json
 import os
 import re
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -26,7 +26,7 @@ POV_LOG_FILE = BAKKESMOD_DIR / "data" / "autohighlights_pov.csv"
 FRAMES_LOG_FILE = BAKKESMOD_DIR / "data" / "autohighlights_frames.csv"
 CARS_LOG_FILE = BAKKESMOD_DIR / "data" / "autohighlights_cars.csv"
 PLUGIN_NAME = "autohighlights"
-PLUGIN_VERSION = "1.5.0"
+PLUGIN_VERSION = "1.6.0"
 LOAD_COMMAND = "autohighlights_load"
 VIEW_COMMAND = "autohighlights_view"
 DIRECTOR_COMMAND = "autohighlights_director"
@@ -222,21 +222,19 @@ class RocketLeague:
         if status is None or is_error(status):
             raise ReplayFailed(f"Could not use the director camera. Last status: {status or read_status()}")
 
-    def set_speed(self, factor: float) -> None:
-        """Play the replay at this speed, from 0.1 to 1 (normal), until it is left."""
-        self._speed(f'{SPEED_COMMAND} "{factor}"', factor,
-                    lambda s: abs(s.get("speed", 0) - factor) < SPEED_TOLERANCE)
-
-    def schedule_speed(self, factor: float, from_seconds: float) -> None:
-        """set_speed() once the replay gets to a time of its clock. A jump or another speed cancels it."""
-        self._speed(f'{SPEED_COMMAND} "{factor}" "{from_seconds:.3f}"', factor,
-                    lambda s: s["last_event"] == "speed_scheduled")
-
-    def _speed(self, command: str, factor: float, done: Callable[[dict], bool]) -> None:
-        self.send(command)
-        status = wait_for_status(lambda s: is_error(s) or done(s), SPEED_TIMEOUT_SECONDS)
+    def set_speed(self, factor: float, changes: Sequence[tuple[float, float]] = ()) -> None:
+        """Play the replay at this speed, from 0.1 to 1 (normal), until it is left. Each of `changes`, in order, is a
+        time of the replay's clock and the speed to change to there. A jump or another speed cancels those pending."""
+        changed = "".join(f' "{seconds:.3f}" "{speed}"' for seconds, speed in changes)
+        self.send(f'{SPEED_COMMAND} "{factor}"{changed}')
+        status = wait_for_status(
+            lambda s: is_error(s) or (abs(s.get("speed", 0) - factor) < SPEED_TOLERANCE
+                                      and s.get("speed_changes") == len(changes)),
+            SPEED_TIMEOUT_SECONDS,
+        )
         if status is None or is_error(status):
-            raise ReplayFailed(f"Could not set the replay's speed to {factor}. Last status: {status or read_status()}")
+            what = f"{factor}{f', with {len(changes)} changes' if changes else ''}"
+            raise ReplayFailed(f"Could not set the replay's speed to {what}. Last status: {status or read_status()}")
 
     def seek(self, frame: int) -> float:
         """Pause the replay on a frame, before or after the one it shows, until release(), and return the replay's

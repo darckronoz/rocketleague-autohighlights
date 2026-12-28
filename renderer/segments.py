@@ -22,27 +22,38 @@ SLOW_SPEED = 0.5
 
 @dataclass(frozen=True)
 class Segment:
-    """A part of a replay, in seconds of the replay's clock. It plays at normal speed, and in slow motion from
-    `slow_from` on, if given."""
+    """A part of a replay, in seconds of the replay's clock. It plays at normal speed, but for its `slow` parts, each
+    from a time to a later one, in order and apart from each other."""
 
     start: float
     end: float
-    slow_from: float | None = None
+    slow: tuple[tuple[float, float], ...] = ()
+
+    def video_seconds(self, start: float, end: float) -> float:
+        """How long the play between two times lasts in the video."""
+        slow = sum(max(min(end, slow_end) - max(start, slow_start), 0.0) for slow_start, slow_end in self.slow)
+        return end - start - slow + slow / SLOW_SPEED
 
     @property
     def max_seconds(self) -> float:
-        slow = 0.0 if self.slow_from is None else self.end - self.slow_from
-        return self.end - self.start - slow + slow / SLOW_SPEED + SEGMENT_MARGIN_SECONDS
+        return self.video_seconds(self.start, self.end) + SEGMENT_MARGIN_SECONDS
+
+    def speeds_from(self, seconds: float) -> tuple[float, list[tuple[float, float]]]:
+        """The speed at a time, and each later change of it: when, and the speed from then on."""
+        speed, later = NORMAL_SPEED, []
+        for slow_start, slow_end in self.slow:
+            for change in ((slow_start, SLOW_SPEED), (slow_end, NORMAL_SPEED)):
+                if change[0] <= seconds:
+                    speed = change[1]
+                else:
+                    later.append(change)
+        return speed, later
 
 
-def goal_segment(goal_seconds: float, before: float, after: float, replay_start: float,
-                 slow_before: float | None = None) -> Segment:
+def goal_segment(goal_seconds: float, before: float, after: float, replay_start: float) -> Segment:
     """The part of a replay around a goal at `goal_seconds` of its clock, from `before` seconds before it, or from the
-    replay's start if it has less, to `after` seconds after it. With `slow_before`, it is in slow motion from that many
-    seconds before the goal."""
-    start = max(goal_seconds - before, replay_start)
-    slow_from = None if slow_before is None else max(goal_seconds - slow_before, start)
-    return Segment(start, goal_seconds + after, slow_from)
+    replay's start if it has less, to `after` seconds after it."""
+    return Segment(max(goal_seconds - before, replay_start), goal_seconds + after)
 
 
 @dataclass(frozen=True)
@@ -89,13 +100,12 @@ def record_segment(rocket_league: RocketLeague, obs: ObsRecorder, segment: Segme
     """Record a segment of the loaded replay, with the goal scored on `goal_frame` in it, and leave the replay paused
     with its logs closed. `show` sets the view. The caller has prepared `obs`."""
     # The jump may land earlier than asked for, so the segment may take longer.
-    segment = replace(segment, start=min(segment.start, rocket_league.seek_time(segment.start)))
+    paused_at = rocket_league.seek_time(segment.start)
+    segment = replace(segment, start=min(segment.start, paused_at))
     # A jump resets the game's camera, so the view is set after it.
     show()
-    # The segment before may have left the replay in slow motion.
-    rocket_league.set_speed(NORMAL_SPEED)
-    if segment.slow_from is not None:
-        rocket_league.schedule_speed(SLOW_SPEED, segment.slow_from)
+    # Set every time: the segment before may have left the replay in slow motion.
+    rocket_league.set_speed(*segment.speeds_from(paused_at))
     game_window.focus()
     obs.wait_for_capture()
 

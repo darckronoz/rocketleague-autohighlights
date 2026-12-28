@@ -115,7 +115,7 @@ The file is UTF-8 JSON:
 .venv-win\Scripts\python run_pipeline.py --job top
 ```
 
-One run records the whole top, about 22 minutes for 20 goals:
+One run records the whole top, about 19 minutes for 20 goals:
 
 1. It takes the unfinished top, or picks the next one if enough goals wait. If none is due, it says so and exits with 0, without the game or OBS.
 2. It takes the best goal that lacks a clip, and every other one of the same match, so each replay loads once. It downloads the replay from ballchasing again, as the cleaner deleted it, into `<folders.renders>/.partial`, which it empties after each match.

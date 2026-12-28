@@ -123,17 +123,26 @@ def reset_times(samples: Sequence[CarSample]) -> list[float]:
     return ends
 
 
-def goal_shot(samples: Sequence[CarSample], goal_frame: int, previous_goal_frame: int = -1) -> GoalShot:
-    """How the player of `samples` scored the goal of `goal_frame`. Raises CaptureProblem if the samples have no touch
-    of theirs since the previous goal, so a touch the game missed never gives the goal another play's."""
+def until_last_touch(samples: Sequence[CarSample], goal_frame: int,
+                     previous_goal_frame: int = -1) -> Sequence[CarSample]:
+    """The samples from the previous goal to the player's last touch before the goal of `goal_frame`, which is the last
+    one. Empty if they have no touch since the previous goal, so a touch the game missed never gives the goal another
+    play's."""
     before = [sample for sample in samples if previous_goal_frame < sample.frame <= goal_frame]
     touch = next((index for index in range(len(before) - 1, 0, -1)
                   if before[index].touched_since(before[index - 1])), None)
-    if touch is None:
+    return [] if touch is None else before[:touch + 1]
+
+
+def goal_shot(samples: Sequence[CarSample], goal_frame: int, previous_goal_frame: int = -1) -> GoalShot:
+    """How the player of `samples` scored the goal of `goal_frame`. Raises CaptureProblem if the samples have no touch
+    of theirs since the previous goal."""
+    play = until_last_touch(samples, goal_frame, previous_goal_frame)
+    if not play:
         raise CaptureProblem(f"The cars log has no touch by the scorer before the goal at frame {goal_frame}.")
-    hit = before[touch]
-    takeoff = next((index for index in range(touch, -1, -1) if before[index].world_wheels), -1) + 1
-    flight = before[takeoff:touch + 1]
+    hit = play[-1]
+    takeoff = next((index for index in range(len(play) - 1, -1, -1) if play[index].world_wheels), -1) + 1
+    flight = play[takeoff:]
 
     def used(reset_end: float) -> bool:
         """Whether the last touch came after the reset, not with it."""

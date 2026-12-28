@@ -61,13 +61,14 @@ class TopText:
     joined: tuple[tuple[int, ...], ...]
 
 
-def video_end(top: Top, clips: Mapping[ClipView, TopClip]) -> float:
-    """When the edited top's video ends, in seconds: with what it shows of the clips of its best goal, `clips`."""
+def goals_end(top: Top, clips: Mapping[ClipView, TopClip]) -> float:
+    """When the best goal, the last one to play, ends in the edited top's video, in seconds, from what it shows of its
+    `clips`. The end card comes after, and isn't counted as part of the goal."""
     return top.goals[0].start_seconds + sum(clip.stop_to_end - clip.start_to_end for clip in clips.values())
 
 
 def write_text(top: Top, end: float, texts: TopMetadataSettings, listed_names: Mapping[Account, str]) -> TopText:
-    """The title and description of the edited top, whose video ends at `end`, in seconds. Raises MetadataFailed if
+    """The title and description of the edited top, whose last goal ends at `end`, in seconds. Raises MetadataFailed if
     YouTube wouldn't take them."""
     goals = sorted(enumerate(top.goals, start=1), key=lambda placed: placed[1].start_seconds)
     title = texts.filled_title(top.number, len(goals))
@@ -162,7 +163,7 @@ def main() -> None:
             shutil.rmtree(work_dir, ignore_errors=True)
             work_dir.mkdir(parents=True)
             try:
-                text = write_text(top, video_end(top, clips), settings.metadata.top, settings.scraper.listed_names)
+                text = write_text(top, goals_end(top, clips), settings.metadata.top, settings.scraper.listed_names)
                 make_thumbnail(top, clip, replay, badge, work_dir, settings).replace(thumbnail)
             except (MetadataFailed, MediaError) as error:
                 if isinstance(error, MediaError):

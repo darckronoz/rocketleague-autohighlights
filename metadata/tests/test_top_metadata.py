@@ -31,7 +31,7 @@ from autohighlights_common.tops import ClipView, Top, TopClip, TopGoal
 
 import top_metadata
 from errors import MetadataFailed
-from top_metadata import frame_seconds, not_ready, video_end, write_text
+from top_metadata import frame_seconds, not_ready, goals_end, write_text
 
 EXAMPLE = example_settings(MetadataJobSettings)
 SETTINGS = EXAMPLE.model_copy(update={
@@ -40,9 +40,9 @@ TEXTS = SETTINGS.metadata.top
 LISTED = SETTINGS.scraper.listed_names
 CLIP = TopClip("replay.mp4", None, -2.0, -1.0, -0.25)
 CLIPS = {ClipView.PLAYER: TopClip("player.mp4", "player.boost.csv", -30.0, -3.0, -0.5), ClipView.REPLAY: CLIP}
-# The starts of the goals of a real top of 20, to the second, and its length.
+# When the goals of a real top of 20 start, and when the last one ends, to the second.
 REAL_STARTS = [0, 39, 67, 107, 146, 186, 206, 234, 274, 313, 353, 393, 432, 472, 512, 549, 589, 624, 664, 704]
-REAL_END = 731
+REAL_END = 725
 
 
 def goal(event_id: int, name: str, start: float | None, platform_id: str = "9") -> TopGoal:
@@ -229,7 +229,7 @@ def test_the_job_saves_the_texts_and_a_thumbnail_of_the_best_goal(folders, tops,
 
     run_job(monkeypatch)
 
-    text = write_text(TOP, video_end(TOP, CLIPS), TEXTS, LISTED)
+    text = write_text(TOP, goals_end(TOP, CLIPS), TEXTS, LISTED)
     assert tops.calls == [(4, text.title, text.description, "top-4.png")]
     with Image.open(thumbnails / "top-4.png") as picture:
         assert picture.size == (1280, 720)

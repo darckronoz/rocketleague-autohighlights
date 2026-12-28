@@ -201,7 +201,7 @@ Both text files are made from the text saved in the DB, so every run writes them
 
 YouTube makes chapters of the times in the description when, as [its help](https://support.google.com/youtube/answer/9884579) said in December 2026, the first one is 0:00, there are at least 3, they go up, and each chapter lasts at least 10 s. A channel with an active strike gets none. So each goal of a top gets its own chapter, and:
 
-- A goal under 10 s shares the chapter of the next one, on one line: `0:40 Top 19: Daniel + Top 18: Zen`. The last ones, if too short, share the chapter before. The job prints which ones did. This counts the whole seconds the description shows, as YouTube reads them, and the end of the video, from what it shows of the clips of the goal in first place.
+- A goal under 10 s shares the chapter of the next one, on one line: `0:40 Top 19: Daniel + Top 18: Zen`. The last ones, if too short, share the chapter before. The job prints which ones did. This counts the whole seconds the description shows, as YouTube reads them. The goal in first place counts without the end card that follows it.
 - If fewer than 3 chapters are left, the job warns that YouTube will show none, and goes on.
 - `intro`, `call` and `goal_line` can't have a time of their own, such as `0:30`.
 

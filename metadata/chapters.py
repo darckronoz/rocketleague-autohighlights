@@ -20,7 +20,7 @@ class Chapter:
 
 
 def chapters(starts: Sequence[float], end: float) -> list[Chapter]:
-    """The chapters of a video that ends at `end`, whose goals start at `starts`, in the order they play: one per goal,
+    """The chapters of a video whose goals start at `starts`, in the order they play, the last one until `end`: one per goal,
     but a goal too short for a chapter shares that of the next one, or of the one before if none is left. Measured with
     the whole seconds the description shows, as YouTube reads them."""
     shown = [shown_second(start) for start in starts]

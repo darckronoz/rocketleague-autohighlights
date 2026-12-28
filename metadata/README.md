@@ -183,6 +183,24 @@ Both text files are made from the text saved in the DB, so every run writes them
 - **ffprobe was stopped by a signal**, such as when memory runs out: code 75. **A disk or DB error**: code 78. The short stays `rendered`.
 - **The job is stopped after the move but before the DB**: the next run finds the package in `ready/`, checks that its video has the bytes the editor measured and that its text files are those the saved text gives, and sets the short `ready`.
 
+## Tops
+
+`top_metadata.py` gives the edited video of a "Top 20 goals" (see the [DB](../db/README.md#tops)) its title, description and thumbnail. No LLM writes them: the texts are those of `[metadata.top]` in `settings.toml`. No run of the orchestrator starts it yet: run it with `--job top_metadata`, from the `orchestrator` folder:
+
+```powershell
+.venv-win\Scripts\python run_pipeline.py --job top_metadata
+```
+
+1. It takes the unfinished top. It never picks one, or changes its goals or its video. If there is none, or it lacks goals or its video, or it already has its thumbnail, it says so and exits with 0. To make them again, delete the thumbnail and run the job again. The [editor](../editor/README.md#tops) making the video again clears them.
+2. **The title** is `title`, with the top's own number in the series as `{number}`, so making it again keeps it: `Mejores goles de la semana #1 | rocket league compilation`.
+3. **The description** is `intro`, a `goal_line` per goal in the order they play, from the last place to the first, and `call`. Each line starts with when the goal starts in the video, rounded up so that a click lands in it: `0:41 Top 19: Zen`. The names are those of [the name](#the-name), without `<`, `>` or `#`.
+4. **The thumbnail** shows the goal in first place, `thumbnail_seconds_before` before the ball goes in, from its slow-motion replay: the director camera has none of the game's HUD, so it isn't zoomed. That camera can follow another car than the scorer. The page is the editor's `overlays/top_thumbnail.html`, with the badge and `thumbnail_top`, `thumbnail_title` and `thumbnail_number`. YouTube refuses thumbnails over 2 MB, so one too big is drawn again a bit smaller until it fits.
+5. It saves the thumbnail as `<folders.thumbnails>/top-<top ID>.png`, then the three in the DB.
+
+The orchestrator refuses settings whose texts wouldn't fit YouTube's 100 characters and 5,000 bytes, with `top.goals` goals and the longest names. If a top's texts still don't fit, as when it was picked with more goals, or a name has nothing a text can show, or ffmpeg can't read the replay, the job says why and exits with code 1. A missing replay or badge exits with 78, and headless Chromium failing with 75. Nothing is written to the DB then.
+
+Its `--check` connects to the DB, and checks the badge and that it can write to `folders.thumbnails`.
+
 ## Failures
 
 - **No match of the video has a moment for the thumbnail**: the player never hits the ball with it in front of their car and in the frame, or the POV log is missing or broken (not a UTF-8 CSV file, or a row that is not a POV sample, such as a camera FOV outside 0 to 180). The video is set to `failed`, with what was wrong with each match in its `error` column, and the job exits with code 1. Its replays stay used: see [how to use them again](../db/README.md#use-a-replay-again).

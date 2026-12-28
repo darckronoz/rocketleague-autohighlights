@@ -114,6 +114,7 @@ From the best goal to the worst:
 - `number`: its number in the series, from 1.
 - `goal_count`: how many goals it has, as set when it was picked.
 - `video`: the edited video's file name in `folders.edits`, or null until the [editor](../editor/README.md#tops) makes it. The cleaner doesn't delete it yet.
+- `title`, `description` and `thumbnail`: what the video goes to YouTube with, the last one as its file name in `folders.thumbnails`. The [metadata job](../metadata/README.md#tops) saves the three together. Null until then, and again once the top is edited again, as the description gives the time of each goal. The cleaner doesn't delete the thumbnail yet.
 - `uploaded_at`: when YouTube got it. Null while it is unfinished.
 
 `top_goals` holds every goal it took, with or without a place. The pick is saved once, so a retry never changes it.
@@ -128,7 +129,7 @@ From the best goal to the worst:
 
 Places aren't stored: the goals that weren't dropped take them in the order above.
 
-To give up on the unfinished top, and make its goals usable again: `DELETE FROM tops WHERE uploaded_at IS NULL;`. The next one gets its number. Its clips stay in `folders.renders`: delete the files that start with `top<its ID>-` too, and `top-<its ID>.mp4` in `folders.edits`.
+To give up on the unfinished top, and make its goals usable again: `DELETE FROM tops WHERE uploaded_at IS NULL;`. The next one gets its number. Its clips stay in `folders.renders`: delete the files that start with `top<its ID>-` too, `top-<its ID>.mp4` in `folders.edits`, and `top-<its ID>.png` in `folders.thumbnails`.
 
 ## Files
 

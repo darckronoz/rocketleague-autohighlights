@@ -167,6 +167,13 @@ class Settings(Section):
             raise ValueError("; ".join(problems))
         return self
 
+    @model_validator(mode="after")
+    def top_texts_fit(self) -> Self:
+        """The title and the description of a top of `top.goals` goals fit YouTube's limits, whatever the names."""
+        if problems := self.metadata.top.problems(self.top.goals):
+            raise ValueError(f"metadata.top: {'; '.join(problems)}")
+        return self
+
 
 def folder_path(folder: str) -> Path:
     """A folder of the settings: absolute, or relative to the repo root."""

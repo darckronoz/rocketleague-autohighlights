@@ -395,3 +395,15 @@ def test_saving_creates_the_file_from_the_example_with_its_comments(tmp_path):
 def test_saving_refuses_to_create_a_file_created_since_the_settings_were_read(tmp_path, settings_file):
     with pytest.raises(SettingsChanged):
         save_settings(SETTINGS.model_dump(), "", settings_file)
+
+
+def test_the_texts_of_a_top_must_fit_youtube_with_as_many_goals_as_it_has():
+    raw = copy.deepcopy(EXAMPLE_SETTINGS)
+    raw["top"]["goals"] = 40
+
+    with pytest.raises(SettingsError) as error:
+        check_settings(raw)
+
+    assert error.value.problems == (
+        "the file in settings.toml: metadata.top: the description of 40 goals would be longer than YouTube's 5000 "
+        "bytes with names of 32 characters.",)

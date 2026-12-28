@@ -1,6 +1,8 @@
-"""Draw the thumbnail: the moment's frame from the render, zoomed on the action, with the badge and the POV player's
-name drawn over it by the editor's thumbnail.html, in headless Chromium."""
+"""Draw the thumbnails in headless Chromium, with the editor's pages. A video's: the moment's frame from the render,
+zoomed on the action, with the badge and the POV player's name over it. A top's: the frame of its best goal, with the
+series' texts and the badge over it."""
 
+from collections.abc import Mapping
 from pathlib import Path
 from urllib.parse import urlencode
 
@@ -12,18 +14,17 @@ from autohighlights_common.settings import MetadataSettings
 
 from framing import Crop
 
-# The page is in the editor's overlays, with the pages it shares its look with. The image keeps the repo's layout.
-PAGE = Path(__file__).resolve().parent.parent / "editor" / "overlays" / "thumbnail.html"
+# The pages are in the editor's overlays, with those they share their look with. The image keeps the repo's layout.
+PAGES_DIR = Path(__file__).resolve().parent.parent / "editor" / "overlays"
 # The overlay pages are laid out in 1920x1080 CSS pixels.
 DESIGN_WIDTH = 1920
 DESIGN_HEIGHT = 1080
 
 
-def extract_frame(render: Path, video: VideoInfo, seconds: float, crop_top: float, settings: MetadataSettings,
-                  out: Path) -> None:
-    """Save the frame of `render` at `seconds` as a PNG of the thumbnail's size in `settings`: the part of it the
-    thumbnail shows, whose top is `crop_top` of the way down."""
-    crop = Crop(settings.zoom)
+def extract_frame(render: Path, video: VideoInfo, seconds: float, crop: Crop, crop_top: float,
+                  settings: MetadataSettings, out: Path) -> None:
+    """Save the frame of `render` at `seconds` as a PNG of the thumbnail's size in `settings`: the part of it that
+    `crop` shows, whose top is `crop_top` of the way down."""
     width, height = round(crop.size * video.width), round(crop.size * video.height)
     left, top = round(crop.left * video.width), min(round(crop_top * video.height), video.height - height)
     run([
@@ -52,8 +53,16 @@ def trimmed_badge(badge: Path) -> Image.Image:
 def draw_thumbnail(frame: Path, badge: Path, name: str, language: str, width: int, out: Path) -> None:
     """Draw thumbnail.html in `language` with `frame`, `badge` and `name` as a PNG `width` pixels wide, and 16:9, at
     `out`."""
-    query = urlencode({"frame": frame.resolve().as_uri(), "badge": badge.resolve().as_uri(), "name": name,
+    draw_page("thumbnail", frame, badge, {"name": name}, language, width, out)
+
+
+def draw_page(name: str, frame: Path, badge: Path, texts: Mapping[str, str], language: str, width: int,
+              out: Path) -> None:
+    """Draw the page `name` in `language` with `frame`, `badge` and `texts` as a PNG `width` pixels wide, and 16:9, at
+    `out`."""
+    query = urlencode({"frame": frame.resolve().as_uri(), "badge": badge.resolve().as_uri(), **texts,
                        "lang": language})
+    page_file = PAGES_DIR / f"{name}.html"
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch()
         try:
@@ -61,7 +70,7 @@ def draw_thumbnail(frame: Path, badge: Path, name: str, language: str, width: in
                 viewport={"width": DESIGN_WIDTH, "height": DESIGN_HEIGHT},
                 device_scale_factor=width / DESIGN_WIDTH,
             )
-            page.goto(f"{PAGE.as_uri()}?{query}")
+            page.goto(f"{page_file.as_uri()}?{query}")
             page.wait_for_function("document.documentElement.dataset.ready")
             page.screenshot(path=out)
         finally:

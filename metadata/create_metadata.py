@@ -120,7 +120,8 @@ def create(video: Video, renders_dir: Path, badge: Image.Image, used_titles: Col
     # Written before the thumbnail is saved: a name no title fits fails the video without leaving a file behind.
     text = write_text(video, name, starts, used_titles, settings, ask_llm)
     frame, badge_file, partial = work_dir / "frame.png", work_dir / "badge.png", work_dir / "thumbnail.png"
-    extract_frame(shot.render, shot.info, shot.moment.seconds, shot.moment.crop_top, metadata, frame)
+    extract_frame(shot.render, shot.info, shot.moment.seconds, Crop(metadata.zoom), shot.moment.crop_top, metadata,
+                  frame)
     badge.save(badge_file)
     draw_thumbnail(frame, badge_file, name, settings.channel.language, metadata.thumbnail_width, partial)
     thumbnail = thumbnails_dir / f"{video.id}{THUMBNAIL_SUFFIX}"

@@ -1,0 +1,85 @@
+<!doctype html>
+<!--
+  YouTube thumbnail of a "Top 20 goals" video, drawn by the metadata job at the size of its settings: the frame of the
+  best goal just before the ball goes in, with stronger colours, and beside it, on the left, a dark slab with the series'
+  texts, the top's number on a gold plate and the badge. Not animated. The lower right corner, where YouTube shows the
+  video's length, stays clear.
+
+  Query: frame (URL of the frame), badge (URL of the badge, trimmed to its edges), top, title, number, and lang (see
+  overlay.js):
+    top_thumbnail.html?frame=frame.png&badge=badge.png&top=TOP%2020&title=MEJORES%20GOLES&number=%231&lang=es
+-->
+<html>
+<head>
+<meta charset="utf-8">
+<link rel="stylesheet" href="overlay.css">
+<style>
+  body { background: rgb(var(--ink)); }
+  /* The camera keeps the play near the middle of the frame, so the frame is moved to have it beside the slab. */
+  #frame { position: absolute; left: 440px; top: 0; width: 1920px; height: 1080px; object-fit: cover;
+           filter: saturate(1.45) contrast(1.16) brightness(1.06); }
+  #shade {
+    position: absolute; inset: 0;
+    background:
+      radial-gradient(ellipse at 73% 50%, transparent 40%, rgba(var(--ink), .75) 75%);
+  }
+  /* Slanted as the seams of the videos' intro: 300 px across the 1080 px of the picture. */
+  .band { position: absolute; inset: 0; }
+  #slab { clip-path: polygon(0 0, 1010px 0, 710px 100%, 0 100%);
+          background:
+            repeating-linear-gradient(105.52deg, rgba(255, 255, 255, .035) 0 3px, transparent 3px 22px),
+            linear-gradient(115deg, rgb(58, 18, 120), rgb(var(--ink)) 70%); }
+  #glow { filter: drop-shadow(0 0 26px var(--ssl-glow)); }
+  #edge { clip-path: polygon(1010px 0, 1044px 0, 744px 100%, 710px 100%);
+          background: linear-gradient(#fff, var(--ssl) 30%, var(--ssl-glow)); }
+  #cyan { clip-path: polygon(1062px 0, 1074px 0, 774px 100%, 762px 100%); background: var(--cyan); }
+  #magenta { clip-path: polygon(1090px 0, 1096px 0, 796px 100%, 790px 100%); background: var(--magenta); }
+
+  .text {
+    position: absolute; left: 60px; white-space: nowrap; font-weight: 900; font-style: italic; line-height: 1;
+    padding-right: .08em; -webkit-text-stroke: 14px rgb(var(--ink)); paint-order: stroke fill;
+  }
+  #top { top: 214px; font-size: 370px; color: var(--gold); letter-spacing: -.01em;
+         text-shadow: -9px 0 var(--cyan), 9px 0 var(--magenta), 0 14px 0 rgb(var(--ink)); }
+  #title { top: 572px; font-size: 176px; color: #fff; text-shadow: 0 0 34px var(--ssl-glow), 0 10px 0 rgb(var(--ink)); }
+  #badge { position: absolute; left: 60px; top: 44px; height: 170px; filter: drop-shadow(0 0 26px var(--ssl-glow)); }
+  #plate {
+    position: absolute; left: 100px; top: 800px; height: 210px; padding: 0 56px; display: flex; align-items: center;
+    background: var(--gold); border: 8px solid rgb(var(--ink)); transform: skewX(calc(-1 * var(--seam-angle)));
+    box-shadow: 0 0 44px rgba(255, 225, 77, .55);
+  }
+  #plate span { font-weight: 900; font-style: italic; font-size: 214px; line-height: 1; color: rgb(var(--ink));
+                white-space: nowrap; transform: skewX(var(--seam-angle)) translateY(4px); }
+</style>
+</head>
+<body>
+<img id="frame" alt="">
+<div id="shade"></div>
+<div class="band" id="slab"></div>
+<div id="glow"><div class="band" id="edge"></div></div>
+<div class="band" id="cyan"></div>
+<div class="band" id="magenta"></div>
+<img id="badge" alt="">
+<div class="text" id="top"></div>
+<div class="text" id="title"></div>
+<div id="plate"><span></span></div>
+<script src="overlay.js"></script>
+<script>
+  // How wide each text may be to stay on the slab, which gets narrower down the picture.
+  const MAX_TOP = 800, MAX_TITLE = 710, MAX_NUMBER = 460;
+  const frame = document.getElementById("frame"), badge = document.getElementById("badge");
+  const headline = document.getElementById("top"), title = document.getElementById("title");
+  const number = document.querySelector("#plate span");
+  frame.src = query.get("frame");
+  badge.src = query.get("badge");
+  headline.textContent = query.get("top");
+  title.textContent = query.get("title");
+  number.textContent = query.get("number");
+  Promise.all([frame.decode(), badge.decode()]).then(() => whenFontsReady(() => {
+    fitWidth(headline, MAX_TOP);
+    fitWidth(title, MAX_TITLE);
+    fitWidth(number, MAX_NUMBER);
+  }));
+</script>
+</body>
+</html>

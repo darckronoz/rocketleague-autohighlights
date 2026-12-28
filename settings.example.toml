@@ -459,6 +459,27 @@ Síguenos y no te pierdas ningún video: hoy es {name}, mañana puedes ser tú �
 max_name_length = 16
 name_stand_in = "un PRO"
 
+# The title, description and thumbnail of the "Top 20 goals" videos (see [top]). No LLM writes them. {number} is the
+# top's number in the series, and {goals} how many goals it has. No < or >.
+[metadata.top]
+# Up to YouTube's 100 characters. It must have {number}.
+title = "Mejores goles de la semana #{number} | rocket league compilation"
+# The description: the intro, then a line for each goal in the order they play, from the last place to the first, and
+# the call to subscribe. In goal_line, {start} is when the goal starts in the video, and must come first, so YouTube can
+# make a chapter of it. {place} is the goal's place and {scorer} its scorer. A # there could become a hashtag.
+intro = "Recopilación con los {goals} mejores goles de los videos del canal, del puesto {goals} al número 1 🚀"
+goal_line = "{start} Top {place}: {scorer}"
+call = """¿Cuál fue tu gol favorito? Te leemos en los comentarios 👇
+
+Suscríbete y no te pierdas el próximo top 🔔"""
+# The thumbnail's texts, from the biggest to the number on its plate. A text too long for its place shrinks to fit.
+thumbnail_top = "TOP {goals}"
+thumbnail_title = "MEJORES GOLES"
+thumbnail_number = "#{number}"
+# The thumbnail shows the goal in first place, from the camera of its replay, this long before the ball goes in. In
+# seconds of the replay, which is at half speed there. Up to 5.
+thumbnail_seconds_before = 0.4
+
 # The upload to YouTube. Each video stays private until its slot, then goes public.
 [uploader]
 # Each video goes public at the first free slot at least min_lead_minutes after its upload starts. Slots are 24-hour

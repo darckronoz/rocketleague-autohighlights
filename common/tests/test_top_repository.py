@@ -18,6 +18,7 @@ from builders import DSN, MIGRATIONS, POTATO, TOM, capture, goal, migrate, new_d
 TOPS_MIGRATION = MIGRATIONS / "20261226230000_add_tops.sql"
 TOP_CLIPS_MIGRATION = MIGRATIONS / "20261226235500_add_top_clips.sql"
 TOP_EDIT_MIGRATION = MIGRATIONS / "20261227000000_add_top_edit.sql"
+TOP_METADATA_MIGRATION = MIGRATIONS / "20261228000000_add_top_metadata.sql"
 LISTED = (TOM, POTATO)
 UNLISTED = ReplayPlayer("Steam|9|0", "stranger", "orange", "steam", "9", "")
 
@@ -346,9 +347,59 @@ def test_a_forgotten_clip_leaves_the_goal_s_other_one(matches, tops):
     assert tops.clips(top.id) == {(goal, ClipView.REPLAY): replay}
 
 
+def metadata_of(top: Top) -> tuple[str | None, str | None, str | None]:
+    return top.title, top.description, top.thumbnail
+
+
+def test_a_top_keeps_its_title_description_and_thumbnail_until_it_is_edited_again(matches, tops):
+    uploaded(matches, *numbered(1))
+    top = tops.next_top(1, LISTED)
+    goal = top.goals[0].event.id
+    with pytest.raises(LookupError, match="has no video"):
+        tops.set_metadata(top.id, "Top #1", "0:00 Zen", "top-1.png")
+    tops.mark_edited(top.id, "top-1.mp4", {goal: 0.0})
+    assert metadata_of(tops.unfinished_top()) == (None, None, None)
+
+    tops.set_metadata(top.id, "Top #1", "0:00 Zen", "top-1.png")
+    assert metadata_of(tops.unfinished_top()) == ("Top #1", "0:00 Zen", "top-1.png")
+
+    tops.mark_edited(top.id, "top-1.mp4", {goal: 0.0})
+    assert metadata_of(tops.unfinished_top()) == (None, None, None)
+
+    tops.mark_uploaded(top.id)
+    with pytest.raises(LookupError, match="already uploaded"):
+        tops.set_metadata(top.id, "Top #1", "0:00 Zen", "top-1.png")
+
+
+@pytest.mark.parametrize("title, description, thumbnail", [
+    ("x" * 101, "0:00 Zen", "top.png"), (" ", "0:00 Zen", "top.png"), ("<Top>", "0:00 Zen", "top.png"),
+    ("Top", "ñ" * 2501, "top.png"), ("Top", "0:00 <Zen>", "top.png"), ("Top", "0:00 Zen", "a/top.png"),
+    ("Top", None, "top.png"),
+])
+def test_the_db_refuses_a_top_s_metadata_youtube_would_refuse_or_half_of_it(matches, tops, title, description,
+                                                                            thumbnail):
+    uploaded(matches, *numbered(1))
+    top = tops.next_top(1, LISTED)
+    tops.mark_edited(top.id, "top.mp4", {top.goals[0].event.id: 0.0})
+
+    with pytest.raises(psycopg.errors.CheckViolation):
+        tops.set_metadata(top.id, title, description, thumbnail)
+
+
+def test_the_metadata_migration_rolls_back():
+    columns = {"title", "description", "thumbnail"}
+    with new_database() as dsn:
+        migrate(dsn, *sorted(MIGRATIONS.glob("*.sql")))
+        migrate(dsn, TOP_METADATA_MIGRATION, down=True)
+        assert not columns & table_columns(dsn, "tops")
+        migrate(dsn, TOP_METADATA_MIGRATION)
+        assert columns <= table_columns(dsn, "tops")
+
+
 def test_the_edit_migration_rolls_back():
     with new_database() as dsn:
         migrate(dsn, *sorted(MIGRATIONS.glob("*.sql")))
+        migrate(dsn, TOP_METADATA_MIGRATION, down=True)
         migrate(dsn, TOP_EDIT_MIGRATION, down=True)
         assert "video" not in table_columns(dsn, "tops") and "start_seconds" not in table_columns(dsn, "top_goals")
         migrate(dsn, TOP_EDIT_MIGRATION)

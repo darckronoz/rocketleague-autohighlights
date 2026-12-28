@@ -18,7 +18,8 @@ from thumbnail import draw_thumbnail, extract_frame, trimmed_badge
 SETTINGS = example_settings(MetadataJobSettings)
 METADATA = SETTINGS.metadata
 THUMBNAIL_WIDTH, THUMBNAIL_HEIGHT = METADATA.thumbnail_width, METADATA.thumbnail_height
-MAX_CROP_TOP = Crop(METADATA.zoom).max_top
+CROP = Crop(METADATA.zoom)
+MAX_CROP_TOP = CROP.max_top
 
 # Red for its first second, then blue. A white box in the top-left corner stands for the HUD the crop leaves out, and
 # a green one at the bottom shows only when the crop goes all the way down.
@@ -48,7 +49,7 @@ def colour_at(image: Path, x: int, y: int) -> tuple[int, int, int]:
 def test_cuts_the_frame_at_the_moment_to_the_thumbnail_size(source, tmp_path):
     frame = tmp_path / "frame.png"
 
-    extract_frame(source, probe(source), 1.5, MIN_CROP_TOP, METADATA, frame)
+    extract_frame(source, probe(source), 1.5, CROP, MIN_CROP_TOP, METADATA, frame)
 
     with Image.open(frame) as picture:
         assert picture.size == (THUMBNAIL_WIDTH, THUMBNAIL_HEIGHT)
@@ -59,7 +60,7 @@ def test_cuts_the_frame_at_the_moment_to_the_thumbnail_size(source, tmp_path):
 def test_leaves_out_what_is_outside_the_crop(source, tmp_path):
     frame = tmp_path / "frame.png"
 
-    extract_frame(source, probe(source), 0.5, MIN_CROP_TOP, METADATA, frame)
+    extract_frame(source, probe(source), 0.5, CROP, MIN_CROP_TOP, METADATA, frame)
 
     red, green, _ = colour_at(frame, 0, 0)
     assert red > 200 and green < 50
@@ -70,7 +71,7 @@ def test_leaves_out_what_is_outside_the_crop(source, tmp_path):
 def test_moves_the_crop_down_to_its_top(source, tmp_path):
     frame = tmp_path / "frame.png"
 
-    extract_frame(source, probe(source), 0.5, MAX_CROP_TOP, METADATA, frame)
+    extract_frame(source, probe(source), 0.5, CROP, MAX_CROP_TOP, METADATA, frame)
 
     red, green, _ = colour_at(frame, THUMBNAIL_WIDTH // 2, THUMBNAIL_HEIGHT - 5)
     assert green > 200 and red < 50
@@ -78,7 +79,7 @@ def test_moves_the_crop_down_to_its_top(source, tmp_path):
 
 def test_reports_a_moment_past_the_end(source, tmp_path):
     with pytest.raises(MediaError):
-        extract_frame(source, probe(source), 10, MIN_CROP_TOP, METADATA, tmp_path / "frame.png")
+        extract_frame(source, probe(source), 10, CROP, MIN_CROP_TOP, METADATA, tmp_path / "frame.png")
 
 
 def test_trims_the_badge_to_its_edges(tmp_path):
@@ -100,7 +101,7 @@ def test_rejects_a_fully_transparent_badge(tmp_path):
 
 def test_draws_the_thumbnail_over_the_frame(source, tmp_path):
     frame, badge, out = tmp_path / "frame.png", tmp_path / "badge.png", tmp_path / "thumbnail.png"
-    extract_frame(source, probe(source), 1.5, MIN_CROP_TOP, METADATA, frame)
+    extract_frame(source, probe(source), 1.5, CROP, MIN_CROP_TOP, METADATA, frame)
     Image.new("RGBA", (200, 120), (255, 255, 255, 255)).save(badge)
 
     draw_thumbnail(frame, badge, "SirRex", SETTINGS.channel.language, THUMBNAIL_WIDTH, out)
@@ -117,8 +118,8 @@ def test_cuts_the_frame_to_the_size_and_zoom_of_the_settings(source, tmp_path):
     zoomed, frame = tmp_path / "zoomed.png", tmp_path / "frame.png"
     settings = METADATA.model_copy(update={"thumbnail_width": 640, "thumbnail_height": 360, "zoom": 3})
 
-    extract_frame(source, probe(source), 0.5, Crop(3).max_top, settings, zoomed)
-    extract_frame(source, probe(source), 0.5, MAX_CROP_TOP, METADATA, frame)
+    extract_frame(source, probe(source), 0.5, Crop(3), Crop(3).max_top, settings, zoomed)
+    extract_frame(source, probe(source), 0.5, CROP, MAX_CROP_TOP, METADATA, frame)
 
     with Image.open(zoomed) as picture:
         assert picture.size == (640, 360)
@@ -131,7 +132,7 @@ def test_cuts_the_frame_to_the_size_and_zoom_of_the_settings(source, tmp_path):
 
 def test_draws_the_thumbnail_at_the_width_given(source, tmp_path):
     frame, badge, out = tmp_path / "frame.png", tmp_path / "badge.png", tmp_path / "thumbnail.png"
-    extract_frame(source, probe(source), 1.5, MIN_CROP_TOP, METADATA, frame)
+    extract_frame(source, probe(source), 1.5, CROP, MIN_CROP_TOP, METADATA, frame)
     Image.new("RGBA", (200, 120), (255, 255, 255, 255)).save(badge)
 
     draw_thumbnail(frame, badge, "SirRex", "en", 960, out)

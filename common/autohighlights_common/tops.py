@@ -86,7 +86,8 @@ class TopGoal:
 class Top:
     """A top, with its number in the series and how many goals it needs. `goals` are those it shows, the best one, in
     place 1, first. `replacements`, best first too, take the places of those dropped. `video` is the last edited video's
-    file name in folders.edits, if any."""
+    file name in folders.edits, if any. `title`, `description` and `thumbnail`, its file name in folders.thumbnails, are
+    what that video goes to YouTube with: all three, or None until the metadata job makes them."""
 
     id: int
     number: int
@@ -94,6 +95,9 @@ class Top:
     goals: tuple[TopGoal, ...]
     replacements: tuple[TopGoal, ...] = ()
     video: str | None = None
+    title: str | None = None
+    description: str | None = None
+    thumbnail: str | None = None
 
     @property
     def missing(self) -> int:
@@ -183,12 +187,13 @@ class TopRepository(Database):
     def unfinished_top(self) -> Top | None:
         """The top YouTube doesn't have yet, or None."""
         row = self._connection.execute(
-            "SELECT id, number, goal_count, video FROM tops WHERE uploaded_at IS NULL").fetchone()
+            "SELECT id, number, goal_count, video, title, description, thumbnail FROM tops "
+            "WHERE uploaded_at IS NULL").fetchone()
         if row is None:
             return None
-        top_id, number, goal_count, video = row
+        top_id, number, goal_count, *made = row
         goals = best_goals_first(self._goals_of(top_id))
-        return Top(top_id, number, goal_count, tuple(goals[:goal_count]), tuple(goals[goal_count:]), video)
+        return Top(top_id, number, goal_count, tuple(goals[:goal_count]), tuple(goals[goal_count:]), *made)
 
     def next_top(self, goal_count: int, listed: Sequence[Player]) -> Top | None:
         """The top to make now, or None if none is due.
@@ -285,11 +290,13 @@ class TopRepository(Database):
 
     def mark_edited(self, top_id: int, video: str, starts: Mapping[int, float]) -> None:
         """Save the unfinished top's edited video, as its file name in folders.edits, and when each goal it shows
-        starts in it, in seconds, by the goal's event ID. They replace those of an earlier edit. Raises LookupError
-        unless the top is unfinished and has every one of the goals."""
+        starts in it, in seconds, by the goal's event ID. They replace those of an earlier edit, whose title,
+        description and thumbnail are forgotten. Raises LookupError unless the top is unfinished and has every one of
+        the goals."""
         with self._connection.transaction():
             updated = self._connection.execute(
-                "UPDATE tops SET video = %s WHERE id = %s AND uploaded_at IS NULL", (video, top_id),
+                "UPDATE tops SET video = %s, title = NULL, description = NULL, thumbnail = NULL "
+                "WHERE id = %s AND uploaded_at IS NULL", (video, top_id),
             ).rowcount
             if updated != 1:
                 raise LookupError(f"Top {top_id} does not exist or is already uploaded.")
@@ -301,6 +308,16 @@ class TopRepository(Database):
                 ).rowcount
                 if saved != 1:
                     raise LookupError(f"Goal {event_id} is not in top {top_id}.")
+
+    def set_metadata(self, top_id: int, title: str, description: str, thumbnail: str) -> None:
+        """Save what the unfinished top's edited video goes to YouTube with, `thumbnail` as its file name in
+        folders.thumbnails, in place of what it had. Raises LookupError unless the top is unfinished and edited."""
+        updated = self._connection.execute(
+            "UPDATE tops SET title = %s, description = %s, thumbnail = %s "
+            "WHERE id = %s AND uploaded_at IS NULL AND video IS NOT NULL", (title, description, thumbnail, top_id),
+        ).rowcount
+        if updated != 1:
+            raise LookupError(f"Top {top_id} does not exist, has no video or is already uploaded.")
 
     def mark_uploaded(self, top_id: int) -> None:
         """Record that YouTube has the top, so the next one can be picked. Raises LookupError unless it is

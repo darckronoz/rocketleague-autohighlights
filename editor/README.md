@@ -146,7 +146,7 @@ It builds the image first, with ffmpeg and Chromium. The check then reads its se
 
 ## Overlays
 
-The pages are in `overlays/`: `intro.html`, `outro.html`, `hud.html`, `goal_card.html`, `replay_transition.html`, `short_label.html`, and the shared `overlay.css` and `overlay.js`. They use Barlow Condensed (`overlays/fonts`, SIL Open Font License). `thumbnail.html` is here too, so the thumbnails share the videos' look, but the [metadata job](../metadata/README.md) draws it, not the editor.
+The pages are in `overlays/`: `intro.html`, `outro.html`, `hud.html`, `goal_card.html`, `replay_transition.html`, `short_label.html`, and the shared `overlay.css` and `overlay.js`. They use Barlow Condensed (`overlays/fonts`, SIL Open Font License). `thumbnail.html` and `top_thumbnail.html` are here too, so the thumbnails share the videos' look, but the [metadata job](../metadata/README.md) draws them, not the editor.
 
 - **Layout.** A page is laid out 1920 CSS pixels wide, as tall as the video's shape makes it (1080 for the videos, 3413 for the shorts), and scaled to the video's size.
 - **Texts.** Every page's query has `lang`, the channel's language. The editor's pages also get every text of `[editor.texts]` under its name there, with one `ranks` per rank, and each page reads its own. A text too long for its place shrinks to fit, down to a smallest size.
@@ -158,6 +158,7 @@ The pages are in `overlays/`: `intro.html`, `outro.html`, `hud.html`, `goal_card
 - **Tops' transition.** `replay_transition.html` must cover every pixel on the frames before and after its `data-cut-seconds`. The editor holds its last frame, and the card's, so both must end as they are to stay.
 - **Short's label.** `short_label.html` is not animated: the editor draws it once, as one transparent picture of the short's size, and lays it over every frame. At `safe_top_percent` 25, the most allowed, it still ends above the gameplay, which starts 34 % of the way down a 9:16 short.
 - **Thumbnail.** `thumbnail.html` is not animated either. It shows the frame the metadata job picked, with the SSL badge and the POV player's name in a band across the top. The metadata job keeps the car and the ball below that band, so if the band's height changes, update `BAND_HEIGHT` in `metadata/framing.py`.
+- **A top's thumbnail.** `top_thumbnail.html` isn't animated. A dark slanted slab on the left holds the SSL badge, the series' texts and the top's number on a gold plate. Beside it is the frame of the best goal, with stronger colours. The frame is moved to the right, as the director camera keeps the play near its middle, which the slab would cover.
 
 To preview a page, open it in a browser, with the example's texts below. The animation plays once; reload to play it again. The HUD takes an optional `pov`, and an optional `boost` per row, blue rows first.
 
@@ -168,6 +169,7 @@ overlays/hud.html?blue=SirRex&blue=Ice&orange=Drzbble&orange=MKT_SENJU&pov=0&boo
 overlays/goal_card.html?place=20&name=Zen&team=orange&lang=es&top_place=%23{place}
 overlays/replay_transition.html?lang=es&replay_tag=REPLAY
 overlays/thumbnail.html?frame=<frame.png>&badge=../../data/assets/ssl.png&name=SirRex&lang=es
+overlays/top_thumbnail.html?frame=<frame.png>&badge=../../data/assets/ssl.png&top=TOP%2020&title=MEJORES%20GOLES&number=%231&lang=es
 overlays/short_label.html?text=SirRex&top=12&side=8&lang=es
 ```
 

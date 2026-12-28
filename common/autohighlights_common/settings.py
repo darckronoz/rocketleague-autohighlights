@@ -660,6 +660,74 @@ class FactWords(Section):
         return None
 
 
+# What the texts of a top may say: how many goals it has, and its number in the series.
+TOP_PLACEHOLDERS = {"goals", "number"}
+# What the line of each of its goals may say, and must.
+GOAL_LINE_PLACEHOLDERS = {"start", "place", "scorer"}
+# The highest number of the series a top's title is checked for.
+LARGEST_TOP_NUMBER = 9999
+
+
+class TopMetadataSettings(Section):
+    """The title, the description and the thumbnail of the "Top 20 goals" videos."""
+
+    title: Text
+    # The description: the intro, a line per goal in the order they play, and the call to subscribe.
+    intro: Text
+    goal_line: Text
+    call: Text
+    # The thumbnail's texts, from the biggest.
+    thumbnail_top: Text
+    thumbnail_title: Text
+    thumbnail_number: Text
+    # How long before the goal the thumbnail's frame is, in the slow-motion replay.
+    thumbnail_seconds_before: Annotated[float, Field(gt=0, le=5)]
+
+    @field_validator("title", "thumbnail_number")
+    @classmethod
+    def say_the_number(cls, text: str) -> str:
+        return without_angle_brackets(check_placeholders(text, TOP_PLACEHOLDERS, {"number"}))
+
+    @field_validator("intro", "call", "thumbnail_top", "thumbnail_title")
+    @classmethod
+    def top_placeholders(cls, text: str) -> str:
+        return without_angle_brackets(check_placeholders(text, TOP_PLACEHOLDERS))
+
+    @field_validator("goal_line")
+    @classmethod
+    def goal_line_is_a_chapter(cls, line: str) -> str:
+        check_placeholders(line, GOAL_LINE_PLACEHOLDERS, GOAL_LINE_PLACEHOLDERS)
+        if "\n" in line or not line.startswith("{start} "):
+            raise ValueError(f"{line!r} must be one line that starts with {{start}} and a space, as YouTube's chapters "
+                             "do")
+        return without_angle_brackets(line)
+
+    def filled_title(self, number: int, goals: int) -> str:
+        return fill(self.title, number=number, goals=goals)
+
+    def description(self, number: int, goals: Sequence[tuple[str, int, str]]) -> str:
+        """The description of the top `number`, with `goals` in the order they play: when each one starts, as the text
+        shows it, its place and its scorer."""
+        lines = "\n".join(fill(self.goal_line, start=start, place=place, scorer=scorer)
+                          for start, place, scorer in goals)
+        intro, call = (fill(text, number=number, goals=len(goals)) for text in (self.intro, self.call))
+        return paragraphs(intro, lines, call)
+
+    def problems(self, goals: int) -> list[str]:
+        """Which of the texts of a top of `goals` goals would be over YouTube's limits, with the longest names."""
+        problems = []
+        if len(self.filled_title(LARGEST_TOP_NUMBER, goals)) > MAX_TITLE_LENGTH:
+            problems.append(f"title would be longer than YouTube's {MAX_TITLE_LENGTH} characters with the number "
+                            f"{LARGEST_TOP_NUMBER}")
+        # A character takes up to 4 bytes.
+        longest = [("0:00:00", place, "\N{ROCKET}" * LONGEST_PLAYER_NAME)
+                   for place in range(goals, 0, -1)]
+        if len(self.description(LARGEST_TOP_NUMBER, longest).encode()) > MAX_DESCRIPTION_BYTES:
+            problems.append(f"the description of {goals} goals would be longer than YouTube's "
+                            f"{MAX_DESCRIPTION_BYTES} bytes with names of {LONGEST_PLAYER_NAME} characters")
+        return problems
+
+
 # What each line of a description's list of matches may say, and what it must.
 MATCH_LINE_PLACEHOLDERS = {"start", "number", "team", "opponents", "month", "year"}
 MATCH_LINE_REQUIRED = {"start", "team", "opponents", "month", "year"}
@@ -694,6 +762,7 @@ class MetadataSettings(Section):
     llm: LlmSettings
     moment: MomentRules
     shorts: ShortsMetadataSettings
+    top: TopMetadataSettings
 
     @field_validator("title_ending")
     @classmethod

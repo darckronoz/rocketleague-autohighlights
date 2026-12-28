@@ -21,6 +21,7 @@ from autohighlights_common.settings import (
     ScraperSettings,
     ShortsMetadataSettings,
     ShortsSettings,
+    TopMetadataSettings,
     TopSettings,
     UploaderSettings,
     check_placeholders,
@@ -574,6 +575,44 @@ def test_a_top_s_slow_motion_starts_within_its_replay():
     TopSettings.model_validate(example("top") | {"slow_seconds_before": 3.0})
     assert problems(TopSettings, example("top") | {"slow_seconds_before": 3.5}) == [
         "slow_seconds_before (3.5) must not be more than replay_seconds_before (3)"]
+
+
+TOP_TEXTS = EXAMPLE["metadata"]["top"]
+
+
+@pytest.mark.parametrize("change, error", [
+    ({"title": "Mejores goles"}, "title: {number} is missing from 'Mejores goles'"),
+    ({"thumbnail_number": "#1"}, "thumbnail_number: {number} is missing from '#1'"),
+    ({"title": "<{number}>"}, "title: YouTube refuses < and > in titles and descriptions: '<{number}>'"),
+    ({"call": "Sigue a {name}"},
+     "call: unknown placeholder {name} in 'Sigue a {name}'. It can use: {goals}, {number}"),
+    ({"goal_line": "{start} Top {place}"}, "goal_line: {scorer} is missing from '{start} Top {place}'"),
+    ({"goal_line": "Top {place}: {scorer} {start}"},
+     "goal_line: 'Top {place}: {scorer} {start}' must be one line that starts with {start} and a space, as YouTube's "
+     "chapters do"),
+    ({"thumbnail_seconds_before": 0.0}, "thumbnail_seconds_before: Input should be greater than 0"),
+])
+def test_a_top_s_texts_say_only_what_they_can(change, error):
+    assert problems(TopMetadataSettings, TOP_TEXTS | change) == [error]
+
+
+def test_a_top_s_description_has_a_line_per_goal_between_the_intro_and_the_call():
+    texts = TopMetadataSettings.model_validate(TOP_TEXTS | {"intro": "{goals} goles", "call": "Top {number}"})
+
+    assert texts.description(7, [("0:00", 2, "{place}"), ("0:41", 1, "Zen")]) == (
+        "2 goles\n\n0:00 Top 2: {place}\n0:41 Top 1: Zen\n\nTop 7")
+
+
+def test_a_top_s_texts_say_when_they_would_be_over_youtube_s_limits():
+    texts = TopMetadataSettings.model_validate(TOP_TEXTS)
+    assert texts.problems(20) == []
+    assert texts.problems(40) == [
+        "the description of 40 goals would be longer than YouTube's 5000 bytes with names of 32 characters"]
+
+    # With the number 9999, 100 characters, and then 101.
+    assert texts.model_copy(update={"title": "x" * 96 + "{number}"}).problems(20) == []
+    assert texts.model_copy(update={"title": "x" * 97 + "{number}"}).problems(20) == [
+        "title would be longer than YouTube's 100 characters with the number 9999"]
 
 
 def test_the_ball_may_not_be_nearer_than_it_may_be_far():

@@ -466,7 +466,8 @@ name_stand_in = "un PRO"
 title = "Mejores goles de la semana #{number} | rocket league compilation"
 # The description: the intro, then a line for each goal in the order they play, from the last place to the first, and
 # the call to subscribe. In goal_line, {start} is when the goal starts in the video, and must come first, so YouTube can
-# make a chapter of it. {place} is the goal's place and {scorer} its scorer. A # there could become a hashtag.
+# make a chapter of it. {place} is the goal's place and {scorer} its scorer. A # there could become a hashtag. A goal
+# under 10 s, too short for a chapter, shares the line of the next one. No text can have a time of its own, as in 0:30.
 intro = "Recopilación con los {goals} mejores goles de los videos del canal, del puesto {goals} al número 1 🚀"
 goal_line = "{start} Top {place}: {scorer}"
 call = """¿Cuál fue tu gol favorito? Te leemos en los comentarios 👇

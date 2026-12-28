@@ -26,12 +26,14 @@ from autohighlights_common.media import MediaError, VideoInfo, exit_unless_match
 from autohighlights_common.settings import (
     MAX_DESCRIPTION_BYTES,
     MAX_TITLE_LENGTH,
+    MIN_CHAPTERS,
     MetadataJobSettings,
     TopMetadataSettings,
     fill,
 )
 from autohighlights_common.tops import ClipView, Top, TopClip, TopRepository, scorer_name
 
+from chapters import MIN_CHAPTER_SECONDS, chapters
 from create_metadata import PARTIAL_DIR_NAME, THUMBNAIL_SUFFIX, exit_on_browser_error, load_badge
 from errors import MetadataFailed
 from framing import Crop
@@ -51,23 +53,38 @@ WHOLE_FRAME = Crop(1)
 
 @dataclass(frozen=True)
 class TopText:
+    """`joined` are the places of the goals that share a chapter, for each chapter that has several."""
+
     title: str
     description: str
+    chapters: int
+    joined: tuple[tuple[int, ...], ...]
 
 
-def write_text(top: Top, texts: TopMetadataSettings, listed_names: Mapping[Account, str]) -> TopText:
-    """The title and description of the edited top. Raises MetadataFailed if YouTube wouldn't take them."""
+def goals_end(top: Top, clips: Mapping[ClipView, TopClip]) -> float:
+    """When the best goal, the last one to play, ends in the edited top's video, in seconds, from what it shows of its
+    `clips`. The end card comes after, and isn't counted as part of the goal."""
+    return top.goals[0].start_seconds + sum(clip.stop_to_end - clip.start_to_end for clip in clips.values())
+
+
+def write_text(top: Top, end: float, texts: TopMetadataSettings, listed_names: Mapping[Account, str]) -> TopText:
+    """The title and description of the edited top, whose last goal ends at `end`, in seconds. Raises MetadataFailed if
+    YouTube wouldn't take them."""
     goals = sorted(enumerate(top.goals, start=1), key=lambda placed: placed[1].start_seconds)
     title = texts.filled_title(top.number, len(goals))
+    grouped = [goals[chapter.first:chapter.last + 1]
+               for chapter in chapters([goal.start_seconds for _, goal in goals], end)]
     description = texts.description(top.number, [
-        (timestamp(goal.start_seconds), place, plain_name(scorer_name(goal, listed_names))) for place, goal in goals])
+        (timestamp(group[0][1].start_seconds),
+         [(place, plain_name(scorer_name(goal, listed_names))) for place, goal in group]) for group in grouped])
     if len(title) > MAX_TITLE_LENGTH:
         raise MetadataFailed(f"The title is longer than YouTube's {MAX_TITLE_LENGTH} characters: {title!r}. Shorten "
                              "metadata.top.title in settings.toml.")
     if (size := len(description.encode())) > MAX_DESCRIPTION_BYTES:
         raise MetadataFailed(f"The description takes {size:,} bytes, more than YouTube's {MAX_DESCRIPTION_BYTES:,}. "
                              "Shorten the texts of metadata.top in settings.toml.")
-    return TopText(title, description)
+    joined = tuple(tuple(place for place, _ in group) for group in grouped if len(group) > 1)
+    return TopText(title, description, len(grouped), joined)
 
 
 def frame_seconds(clip: TopClip, info: VideoInfo, before: float) -> float:
@@ -96,8 +113,8 @@ def make_thumbnail(top: Top, clip: TopClip, replay: Path, badge: Image.Image, wo
     raise MetadataFailed(f"The thumbnail takes more than YouTube's {MAX_THUMBNAIL_BYTES:,} bytes at any size.")
 
 
-def not_ready(top: Top | None, clip: TopClip | None, thumbnails_dir: Path) -> str | None:
-    """Why there is no top to give its metadata now, or None if there is one. `clip` is the replay of its best goal."""
+def not_ready(top: Top | None, clips: Mapping[ClipView, TopClip], thumbnails_dir: Path) -> str | None:
+    """Why there is no top to give its metadata now, or None if there is one. `clips` are those of its best goal."""
     if top is None:
         return "No top is in progress."
     if not top.complete:
@@ -107,8 +124,8 @@ def not_ready(top: Top | None, clip: TopClip | None, thumbnails_dir: Path) -> st
     if top.thumbnail and (thumbnails_dir / top.thumbnail).is_file():
         return (f"Top {top.number} already has its title, description and thumbnail: {thumbnails_dir / top.thumbnail}. "
                 "To make them again, delete the file.")
-    if clip is None:
-        return f"Top {top.number} waits for the replay of its best goal: --job top records it."
+    if len(clips) < len(ClipView):
+        return f"Top {top.number} waits for the clips of its best goal: --job top records them."
     return None
 
 
@@ -128,10 +145,12 @@ def main() -> None:
             return
         with TopRepository.from_env() as tops:
             top = tops.unfinished_top()
-            clip = tops.clips(top.id).get((top.goals[0].event.id, ClipView.REPLAY)) if top and top.goals else None
-            if reason := not_ready(top, clip, thumbnails_dir):
+            clips = {view: clip for (event_id, view), clip in tops.clips(top.id).items()
+                     if event_id == top.goals[0].event.id} if top and top.goals else {}
+            if reason := not_ready(top, clips, thumbnails_dir):
                 print(reason)
                 return
+            clip = clips[ClipView.REPLAY]
             replay = renders_dir / clip.video
             if not replay.is_file():
                 exit_job(JobExit.SETUP, f"The replay of goal #1 was not found: {replay}. Check folders.renders in "
@@ -144,7 +163,7 @@ def main() -> None:
             shutil.rmtree(work_dir, ignore_errors=True)
             work_dir.mkdir(parents=True)
             try:
-                text = write_text(top, settings.metadata.top, settings.scraper.listed_names)
+                text = write_text(top, goals_end(top, clips), settings.metadata.top, settings.scraper.listed_names)
                 make_thumbnail(top, clip, replay, badge, work_dir, settings).replace(thumbnail)
             except (MetadataFailed, MediaError) as error:
                 if isinstance(error, MediaError):
@@ -158,6 +177,12 @@ def main() -> None:
     print(f"Thumbnail: {thumbnail} ({thumbnail.stat().st_size:,} bytes)")
     print(f"Title:     {text.title}")
     print(f"Description:\n{text.description}")
+    print(f"Chapters:  {text.chapters}")
+    for places in text.joined:
+        print(f"Joined:    {', '.join(f'#{place}' for place in places)} share a chapter: YouTube's last at least "
+              f"{MIN_CHAPTER_SECONDS} s.")
+    if text.chapters < MIN_CHAPTERS:
+        print(f"Warning:   YouTube will show no chapters: it needs at least {MIN_CHAPTERS}.")
     print(f"Took:      {time.monotonic() - started:.0f} s")
 
 

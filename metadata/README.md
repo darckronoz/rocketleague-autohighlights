@@ -197,6 +197,18 @@ Both text files are made from the text saved in the DB, so every run writes them
 4. **The thumbnail** shows the goal in first place, `thumbnail_seconds_before` before the ball goes in, from its slow-motion replay: the director camera has none of the game's HUD, so it isn't zoomed. That camera can follow another car than the scorer. The page is the editor's `overlays/top_thumbnail.html`, with the badge and `thumbnail_top`, `thumbnail_title` and `thumbnail_number`. YouTube refuses thumbnails over 2 MB, so one too big is drawn again a bit smaller until it fits.
 5. It saves the thumbnail as `<folders.thumbnails>/top-<top ID>.png`, then the three in the DB.
 
+### Chapters
+
+YouTube makes chapters of the times in the description when, as [its help](https://support.google.com/youtube/answer/9884579) said in December 2026, the first one is 0:00, there are at least 3, they go up, and each chapter lasts at least 10 s. A channel with an active strike gets none. So each goal of a top gets its own chapter, and:
+
+- A goal under 10 s shares the chapter of the next one, on one line: `0:40 Top 19: Daniel + Top 18: Zen`. The last ones, if too short, share the chapter before. The job prints which ones did. This counts the whole seconds the description shows, as YouTube reads them. The goal in first place counts without the end card that follows it.
+- If fewer than 3 chapters are left, the job warns that YouTube will show none, and goes on.
+- `intro`, `call` and `goal_line` can't have a time of their own, such as `0:30`.
+
+`chapters.py` groups the goals.
+
+### Failures of a top
+
 The orchestrator refuses settings whose texts wouldn't fit YouTube's 100 characters and 5,000 bytes, with `top.goals` goals and the longest names. If a top's texts still don't fit, as when it was picked with more goals, or a name has nothing a text can show, or ffmpeg can't read the replay, the job says why and exits with code 1. A missing replay or badge exits with 78, and headless Chromium failing with 75. Nothing is written to the DB then.
 
 Its `--check` connects to the DB, and checks the badge and that it can write to `folders.thumbnails`.

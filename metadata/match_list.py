@@ -13,9 +13,15 @@ from errors import MetadataFailed
 from phrases import plain_name
 
 
+def shown_second(seconds: float) -> int:
+    """The whole second a description shows for a time `seconds` into the video: rounded up, so that a click lands in
+    what starts there."""
+    return math.ceil(round(seconds, 3))
+
+
 def timestamp(seconds: float) -> str:
-    """A time `seconds` into the video, as a description links it: rounded up, so that a click lands in its match."""
-    minutes, seconds = divmod(math.ceil(round(seconds, 3)), 60)
+    """A time `seconds` into the video, as a description links it."""
+    minutes, seconds = divmod(shown_second(seconds), 60)
     hours, minutes = divmod(minutes, 60)
     return f"{hours}:{minutes:02}:{seconds:02}" if hours else f"{minutes}:{seconds:02}"
 

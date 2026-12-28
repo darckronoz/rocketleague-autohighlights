@@ -121,7 +121,7 @@ From the best goal to the worst:
 - `popularity`: the scorer's position in `scraper.players` when the goal was picked, or null if they weren't in it.
 - `drop_reason`: why the goal can't be used, such as its replay being gone. The next goal takes its place. With no replacement left, the top takes only as many as it needs of the best goals uploaded since, and waits if there are none.
 - `render_attempts`: how many times the [renderer](../renderer/README.md#tops) failed to record it.
-- `start_seconds`: when the goal starts in the edited video, or null if the video doesn't show it. An edit replaces them all. A goal that takes the place of a dropped one has none, which tells the editor to make the video again.
+- `start_seconds`: when the goal starts in the edited video, or null if the video doesn't show it. An edit replaces them all. The description's [chapters](../metadata/README.md#chapters) come from them. A goal that takes the place of a dropped one has none, which tells the editor to make the video again.
 
 `top_clips` holds the clips recorded of each goal, one per `view`: `player`, the scorer's, and `replay`, the slow motion.
 - `video` and `boost`: their file names in `folders.renders`. Only the scorer's view has a boost log. The cleaner doesn't delete them yet.

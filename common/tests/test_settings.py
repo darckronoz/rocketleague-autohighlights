@@ -571,10 +571,15 @@ def test_a_top_has_enough_goals_for_youtube_s_chapters():
         "goals: Input should be greater than or equal to 3"]
 
 
-def test_a_top_s_slow_motion_starts_within_its_replay():
-    TopSettings.model_validate(example("top") | {"slow_seconds_before": 3.0})
-    assert problems(TopSettings, example("top") | {"slow_seconds_before": 3.5}) == [
-        "slow_seconds_before (3.5) must not be more than replay_seconds_before (3)"]
+@pytest.mark.parametrize("change, error", [
+    ({"replay_seconds_before_hit": 0}, "replay_seconds_before_hit: Input should be greater than 0"),
+    ({"replay_seconds_before_hit": 8.5}, "replay_seconds_before_hit: Input should be less than or equal to 8"),
+    ({"slow_seconds_around": 0}, "slow_seconds_around: Input should be greater than 0"),
+    ({"slow_seconds_around": 2.5}, "slow_seconds_around: Input should be less than or equal to 2"),
+    ({"slow_seconds_before": 1.0}, "slow_seconds_before: Extra inputs are not permitted"),
+])
+def test_a_top_s_replay_has_its_limits(change, error):
+    assert problems(TopSettings, example("top") | change) == [error]
 
 
 TOP_TEXTS = EXAMPLE["metadata"]["top"]

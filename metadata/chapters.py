@@ -20,9 +20,9 @@ class Chapter:
 
 
 def chapters(starts: Sequence[float], end: float) -> list[Chapter]:
-    """The chapters of a video whose goals start at `starts`, in the order they play, the last one until `end`: one per goal,
-    but a goal too short for a chapter shares that of the next one, or of the one before if none is left. Measured with
-    the whole seconds the description shows, as YouTube reads them."""
+    """The chapters of a video whose goals start at `starts`, in the order they play, the last one until `end`: one per
+    goal, but a goal too short for a chapter shares that of the next one, or of the one before if none is left. Measured
+    with the whole seconds the description shows, as YouTube reads them."""
     shown = [shown_second(start) for start in starts]
     ends = [*shown[1:], math.floor(round(end, 3))]
     made: list[Chapter] = []

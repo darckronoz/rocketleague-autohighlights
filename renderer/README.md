@@ -104,8 +104,8 @@ The file is UTF-8 JSON:
 - **The clock skips ahead about 8 s after a goal**, over the goal replay the players saw. The game shows its `REPLAY` overlay 3.01 s after the goal, so a segment should end before that. A jump to a time in that gap never ends, so after 5 s `seek_time` tries 4 s earlier, up to 3 times. The segment is then a bit longer at its start.
 - **The plugin pauses the replay on the segment's end.** The video goes on for a moment with a still picture (`Clip.still_seconds`), to trim. A replay that got to its end can't jump anymore, so the plugin also pauses before its last frame.
 - **A jump** takes about 0.5 s, forwards or backwards. The game can't finish it while the replay is paused, and it resets the camera.
-- **Slow motion** (`slow_before`) starts on an exact time of the clock, as the plugin changes the speed itself. For a goal's replay: a few seconds at normal speed, then half speed from 1 s before the goal.
-- **The director camera** needs a few seconds of play after a jump to find the action: it can start on an empty corner. So record about 12 s before the goal, and cut the start. Even then it can show other cars than the scorer's.
+- **Slow motion** (`Segment.slow`) is at half speed, in as many parts as needed. The renderer sends them all before the segment plays, and the plugin changes the speed itself on the exact times of the clock.
+- **The director camera** needs a few seconds of play after a jump to find the action: it can start on an empty corner. So record about 12 s before what is shown, and cut the start. Even then it can show other cars than the scorer's.
 
 ## Tops
 
@@ -125,11 +125,13 @@ One run records the whole top, about 22 minutes for 20 goals:
 | Clip | File in `folders.renders` | What it shows |
 |---|---|---|
 | Scorer's view | `top<top ID>-<goal ID>-player.mp4`, and its boost log `.boost.csv` | From `top.seconds_before` before the goal, or from the last kickoff if that was later, to 2.9 s after it |
-| Slow-motion replay | `top<top ID>-<goal ID>-replay.mp4` | The director camera, without HUD, from `top.replay_seconds_before` before the goal, at half speed from `top.slow_seconds_before` before it, to 2.9 s after it |
+| Slow-motion replay | `top<top ID>-<goal ID>-replay.mp4` | The director camera, without HUD, from `top.replay_seconds_before_hit` before the scorer's last hit to 2.9 s after the goal, but never from before the scorer's view starts. At half speed for `top.slow_seconds_around` before and after the hit, and before and after the goal |
 
 The [editor](../editor/README.md#tops) makes the video of them, with `--job top_edit`.
 
 The files hold more than that: the previous play, the camera's run-up, the still picture at the end. They aren't cut. The DB says where to start and stop (`start_to_end`, `stop_to_end`), and where the goal is (`goal_to_end`).
+
+**The scorer's last hit** is their last touch since the previous goal, in the cars log of their view, which plays at normal speed (see [a touch](#how-a-goal-was-scored)). The renderer saves it with that clip, and plans the replay from it. When the hit and the goal are close, their two slow parts are one. If the game missed the hit, the goal stays: its replay counts from the goal, and is slow only around it. The job prints which ones.
 
 **The kickoff** is when the first car moves while the ball waits on the centre spot, in the plugin's cars log. Before each kickoff, nothing moves for about 4 s.
 

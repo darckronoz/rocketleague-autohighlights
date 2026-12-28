@@ -686,7 +686,7 @@ class TopMetadataSettings(Section):
     thumbnail_top: Text
     thumbnail_title: Text
     thumbnail_number: Text
-    # How long before the goal the thumbnail's frame is, in the slow-motion replay.
+    # How long before the goal the thumbnail's frame is, in seconds of the video of its replay, which is slow there.
     thumbnail_seconds_before: Annotated[float, Field(gt=0, le=5)]
 
     @field_validator("title", "thumbnail_number")

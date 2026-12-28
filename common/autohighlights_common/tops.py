@@ -42,7 +42,7 @@ class ClipView(StrEnum):
 
     # From the scorer's view, at normal speed.
     PLAYER = "player"
-    # From the director camera, in slow motion around the goal.
+    # From the director camera, in slow motion around the scorer's last hit and around the goal.
     REPLAY = "replay"
 
 

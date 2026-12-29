@@ -516,10 +516,18 @@ shorts_notify_subscribers = false
 
 # The "Top 20 goals" videos, made of the best goals of the videos already uploaded.
 [top]
-# How many goals a top has, at least 3. The next one is picked once this many goals of uploaded videos wait for it. It
-# takes all those waiting, and the ones that don't make it never enter a later top. A top already picked keeps its
-# number of goals.
+# Whether the runs make them. Once a top is due, a run makes it before its next video. It counts as one of the videos
+# asked for, and goes public at the next free one of uploader.slots. --job top makes the one due even when this is off.
+enabled = true
+# How many goals a top has, at least 3. A top already picked keeps its number of goals.
 goals = 20
+# A top is due once this many goals of uploaded videos wait for it, at least as many as goals. It takes all of them and
+# shows the best. The rest replace those that can't be recorded, and never enter a later top.
+goals_to_pick_from = 80
+# A goal whose recording fails renderer.max_attempts times gives its place to the next one, for good. Once a run lost
+# this many that way, something else is likely at fault: it leaves the top for the next run, and goes on with the videos.
+# The same once the editor could not use this many clips. Goals whose replay ballchasing no longer has don't count.
+max_failed_goals = 3
 # Each goal shows first from its scorer's view, from this long before it, or from the last kickoff if that was later. From
 # 5 to 60.
 seconds_before = 15.0

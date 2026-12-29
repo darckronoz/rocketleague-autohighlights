@@ -32,7 +32,8 @@ from autohighlights_common.highlights import HighlightRepository, ShortStage, Sk
 from autohighlights_common.jobs import use_published_db
 from autohighlights_common.matches import Eligibility
 from autohighlights_common.repository import MatchRepository
-from autohighlights_common.settings import ScraperSettings
+from autohighlights_common.settings import ScraperSettings, TopSettings
+from autohighlights_common.tops import TopRepository, TopStep
 from autohighlights_common.videos import VideoStatus
 
 from popups import NO_WINDOW
@@ -50,7 +51,7 @@ from settings import (
     read_settings_file,
     save_settings,
 )
-from stages import OpenMatches, OpenShorts
+from stages import OpenMatches, OpenShorts, OpenTops
 from status import RunResult, RunStatus, now, read_result, read_status, status_file
 
 ORCHESTRATOR_DIR = Path(__file__).resolve().parent
@@ -241,6 +242,27 @@ class Shorts(BaseModel):
     packages: list[Package] | None
 
 
+class TopInProgress(BaseModel):
+    """The top to work on, and what it needs next: `goals` when it waits for more of them."""
+
+    number: int
+    needs: TopStep | Literal["goals"]
+
+
+class Tops(BaseModel):
+    """The "Top 20 goals" videos: whether the runs make them, how many goals wait for the next one and how many it takes,
+    the one in progress or due, and how many YouTube is processing, has, or could not process. `enabled` and
+    `goals_needed` are None while the settings of the tops have a problem."""
+
+    enabled: bool | None
+    goals_waiting: int
+    goals_needed: int | None
+    in_progress: TopInProgress | None
+    processing: int
+    uploaded: int
+    failed: int
+
+
 class StatusAnswer(BaseModel):
     """`running` while a run, check or job holds the run lock, then `run` says what it does, if it said. `starting`
     while the run or check this server started has yet to take it, checking the settings, Docker and the DB. `check`
@@ -250,6 +272,7 @@ class StatusAnswer(BaseModel):
     run: RunStatus | None = None
     counts: Counts | None = None
     shorts: Shorts | None = None
+    tops: Tops | None = None
     db_error: str | None = None
     check: CheckIndicator
 
@@ -304,14 +327,34 @@ def read_shorts(shorts: HighlightRepository, folder: Path | None) -> Shorts:
     return Shorts(**asdict(shorts.short_counts()), packages=packages)
 
 
+def read_tops(tops: TopRepository, settings: TopSettings | None) -> Tops:
+    counts, unfinished = tops.top_counts(), tops.unfinished_top()
+    progress = tops.progress(settings.goals_to_pick_from) if settings else None
+    in_progress = None
+    if progress:
+        in_progress = TopInProgress(number=progress.number, needs=progress.step)
+    elif settings and unfinished:
+        in_progress = TopInProgress(number=unfinished.number, needs="goals")
+    return Tops(
+        enabled=settings.enabled if settings else None,
+        goals_waiting=counts.usable_goals,
+        goals_needed=settings.goals_to_pick_from if settings else None,
+        in_progress=in_progress,
+        processing=counts.processing,
+        uploaded=counts.uploaded,
+        failed=counts.failed,
+    )
+
+
 def problems(error: SettingsError) -> dict[str, list[str]]:
     return {"problems": list(error.problems)}
 
 
-def create_app(open_matches: OpenMatches, open_shorts: OpenShorts, launcher: RunLauncher,
+def create_app(open_matches: OpenMatches, open_shorts: OpenShorts, open_tops: OpenTops, launcher: RunLauncher,
                settings_file: Path = SETTINGS_FILE, example_file: Path = EXAMPLE_FILE, env_file: Path = ENV_FILE,
                page_dir: Path = PAGE_DIR, clock: Callable[[], datetime] = now) -> FastAPI:
-    """The page's server, which reads the DB with `open_matches` and `open_shorts`, and starts runs and checks with `launcher`."""
+    """The page's server, which reads the DB with `open_matches`, `open_shorts` and `open_tops`, and starts runs and checks with
+    `launcher`."""
     app = FastAPI(title="AutoHighlights orchestrator", docs_url=None, redoc_url=None, openapi_url=None)
     # Only this PC's own names: a page elsewhere can't reach the server through a name of its own that points here.
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=[HOST, "localhost"])
@@ -341,6 +384,13 @@ def create_app(open_matches: OpenMatches, open_shorts: OpenShorts, launcher: Run
         except (SettingsError, ValidationError):
             return None
 
+    def top_settings() -> TopSettings | None:
+        """The settings of the tops, or None while they have a problem."""
+        try:
+            return TopSettings.model_validate(read_settings_file(settings_file).get("top"))
+        except (SettingsError, ValidationError):
+            return None
+
     def current_status() -> StatusAnswer:
         nonlocal indicator
         with guard:
@@ -353,9 +403,12 @@ def create_app(open_matches: OpenMatches, open_shorts: OpenShorts, launcher: Run
                 lock_held: bool | None = matches.lock_held(RUN_LOCK)
                 counts = read_counts(matches, scraper_eligibility())
             with open_shorts() as opened:
-                shorts, db_error = read_shorts(opened, shorts_folder()), None
+                shorts = read_shorts(opened, shorts_folder())
+            with open_tops() as opened_tops:
+                tops, db_error = read_tops(opened_tops, top_settings()), None
         except psycopg.Error as error:
-            lock_held, counts, shorts, db_error = None, None, None, f"Could not read the DB: {str(error).strip()}"
+            lock_held = counts = shorts = tops = None
+            db_error = f"Could not read the DB: {str(error).strip()}"
         path = run_status_file()
         run = read_status(path) if path else None
         if lock_held is None and run is not None and own and run.pid == own.pid:
@@ -365,7 +418,8 @@ def create_app(open_matches: OpenMatches, open_shorts: OpenShorts, launcher: Run
             state: RunState = "running"
         else:
             state, run = ("starting" if own else "idle"), None
-        return StatusAnswer(state=state, run=run, counts=counts, shorts=shorts, db_error=db_error, check=check)
+        return StatusAnswer(state=state, run=run, counts=counts, shorts=shorts, tops=tops, db_error=db_error,
+                            check=check)
 
     def refuse_while_busy(what: str) -> None:
         """Raises HTTPException with 409 unless nothing is in progress. Call it holding `guard`."""
@@ -440,8 +494,8 @@ def main(serve: Callable[..., None] = uvicorn.run) -> None:
     MatchRepository.from_env()
     url = f"http://{HOST}:{arguments.port}"
     print(f"The orchestrator's page: {url}\nCtrl+C stops the page. A run or check it started goes on.", flush=True)
-    serve(create_app(MatchRepository.from_env, HighlightRepository.from_env, launcher), host=HOST, port=arguments.port, access_log=False,
-          log_level="warning")
+    app = create_app(MatchRepository.from_env, HighlightRepository.from_env, TopRepository.from_env, launcher)
+    serve(app, host=HOST, port=arguments.port, access_log=False, log_level="warning")
 
 
 if __name__ == "__main__":

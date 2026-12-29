@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 
 from autohighlights_common.highlights import PackagedShort, ShortCounts, ShortStage, SkipReason
 from autohighlights_common.settings import ScraperSettings
+from autohighlights_common.tops import TopStep
 from autohighlights_common.videos import VideoStatus
 
 from fakes import (
@@ -20,6 +21,7 @@ from fakes import (
     RENDERED,
     FakeMatches,
     FakeShorts,
+    FakeTops,
     edited,
     uploaded_to_youtube,
     video,
@@ -88,9 +90,10 @@ def files(tmp_path):
     return tmp_path
 
 
-def client(files, matches=None, launcher=None, shorts=None) -> TestClient:
+def client(files, matches=None, launcher=None, shorts=None, tops=None) -> TestClient:
     app = create_app(matches if matches is not None else FakeMatches(), shorts or FakeShorts(),
-                     launcher or FakeLauncher(), settings_file=files / "settings.toml", example_file=EXAMPLE_FILE, env_file=files / ".env",
+                     tops or FakeTops(), launcher or FakeLauncher(), settings_file=files / "settings.toml",
+                     example_file=EXAMPLE_FILE, env_file=files / ".env",
                      page_dir=files / "page", clock=lambda: NOW)
     return TestClient(app, base_url="http://127.0.0.1")
 
@@ -128,6 +131,8 @@ def test_status_counts_what_waits_for_each_stage_and_what_waits_for_none(files):
         "shorts": {"pending": 0, "blocked": 0, "rendered": 0, "ready": 0, "processing": 0,
                    "uploaded": 0, "skipped": {}, "failed": {},
                    "packages": []},
+        "tops": {"enabled": True, "goals_waiting": 0, "goals_needed": 80, "in_progress": None, "processing": 0,
+                 "uploaded": 0, "failed": 0},
         "db_error": None,
         "check": UNCHECKED,
     }
@@ -567,3 +572,33 @@ def test_a_check_that_passes_after_a_failure_makes_the_indicator_ready_again(fil
     checked(page, launcher, 1, CHECK_FAILED)
 
     assert checked(page, launcher)["state"] == "ready"
+
+
+@pytest.mark.parametrize(("needs", "in_progress"), [
+    (TopStep.EDIT, {"number": 1, "needs": "edit"}), (None, None),
+])
+def test_status_says_how_far_the_top_is_and_how_many_goals_wait_for_the_next_one(files, needs, in_progress):
+    tops = FakeTops(needs, goals=18, processing=(3,))
+    tops.uploaded = 2
+
+    answer = client(files, tops=tops).get("/api/status").json()["tops"]
+
+    assert answer == {"enabled": True, "goals_waiting": 18, "goals_needed": 80, "in_progress": in_progress,
+                      "processing": 1, "uploaded": 2, "failed": 0}
+
+
+def test_status_says_a_top_waits_for_goals(files):
+    tops = FakeTops(TopStep.RECORD)
+    tops.progress = lambda goals_to_pick_from: None
+
+    assert client(files, tops=tops).get("/api/status").json()["tops"]["in_progress"] == {"number": 1, "needs": "goals"}
+
+
+def test_status_counts_the_goals_while_the_settings_of_the_tops_have_a_problem(files):
+    path = files / "settings.toml"
+    path.write_text(path.read_text(encoding="utf-8").replace("goals_to_pick_from = 80", "goals_to_pick_from = 1"),
+                    encoding="utf-8")
+
+    answer = client(files, tops=FakeTops(goals=18)).get("/api/status").json()["tops"]
+
+    assert (answer["enabled"], answer["goals_waiting"], answer["goals_needed"]) == (None, 18, None)

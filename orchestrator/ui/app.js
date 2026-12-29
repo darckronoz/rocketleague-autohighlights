@@ -41,6 +41,14 @@ const FAILED_LABELS = {
   upload: "Failed while being uploaded to YouTube",
 };
 
+const TOP_NEEDS = {
+  record: "its clips recorded",
+  edit: "its video made",
+  metadata: "its thumbnail and title",
+  upload: "its upload to YouTube",
+  goals: "more goals: too few are left to replace those dropped",
+};
+
 const page = {
   connection: document.getElementById("connection"),
   checkState: document.getElementById("check-state"),
@@ -60,6 +68,9 @@ const page = {
   shortsCounts: document.getElementById("shorts-counts"),
   shortsReady: document.getElementById("shorts-ready"),
   shortsPackages: document.getElementById("shorts-packages"),
+  tops: document.getElementById("tops"),
+  topsState: document.getElementById("tops-state"),
+  topsCounts: document.getElementById("tops-counts"),
   settingsNew: document.getElementById("settings-new"),
   settingsRunning: document.getElementById("settings-running"),
   settingsMessage: document.getElementById("settings-message"),
@@ -242,11 +253,32 @@ function showShorts(shorts) {
     ...packages.flatMap((each) => [element("dt", each.title), element("dd", each.folder)]));
 }
 
+function describeTops(tops) {
+  const off = tops.enabled === false ? " The runs don't make tops: top.enabled is off." : "";
+  if (tops.enabled === null) return "The settings of the tops have a problem.";
+  if (tops.in_progress) return `Top ${tops.in_progress.number} needs ${TOP_NEEDS[tops.in_progress.needs]}.${off}`;
+  return `The next top is made once ${tops.goals_needed} goals wait for it.${off}`;
+}
+
+function showTops(tops) {
+  page.tops.hidden = !tops;
+  if (!tops) return;
+  page.topsState.textContent = describeTops(tops);
+  const needed = tops.goals_needed === null ? "" : ` of ${tops.goals_needed}`;
+  showRows(page.topsCounts, [
+    ["Goals waiting for the next top", `${tops.goals_waiting}${needed}`],
+    ["Tops processing on YouTube", tops.processing],
+    ["Tops uploaded to YouTube", tops.uploaded],
+    ["Tops YouTube could not process", tops.failed],
+  ]);
+}
+
 function showStatus(status) {
   showCheck(status.check);
   showRun(status);
   showCounts(status.counts);
   showShorts(status.shorts);
+  showTops(status.tops);
 }
 
 async function poll() {

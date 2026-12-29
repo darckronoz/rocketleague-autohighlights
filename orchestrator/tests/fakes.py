@@ -16,6 +16,7 @@ from autohighlights_common.highlights import (
     ShortState,
 )
 from autohighlights_common.matches import Eligibility, MatchProgress, MatchStatus, Player
+from autohighlights_common.tops import ProcessingTop, TopCounts, TopProgress, TopStep
 from autohighlights_common.videos import VideoProgress, VideoQueue, VideoStatus, WaitingVideo
 
 from popups import Answer, Buttons
@@ -25,6 +26,7 @@ from shorts import SHORTS_METADATA, SHORTS_UPLOAD
 from settings import EXAMPLE_FILE, RunSettings, check_settings, read_settings_file
 from stages import Run
 from steps import Step, StepResult
+from tops import JOBS
 
 # settings.toml as copied from settings.example.toml, with every default, and checked.
 EXAMPLE_SETTINGS = read_settings_file(EXAMPLE_FILE)
@@ -285,6 +287,80 @@ class FakeShorts:
         return [short for short in self.shorts.values() if waits(short) and short.id not in skip]
 
 
+TOP_STEPS = {JOBS[step].step: step for step in TopStep}
+
+
+class FakeTops:
+    """The tops, with the queries the orchestrator uses. `needs` is what the first one needs next, if one is due, and
+    `goals` how many wait for the next one, which is due once there are enough. Calling it opens it, as FakeMatches."""
+
+    def __init__(self, needs: TopStep | None = None, goals: int = 0, processing: tuple[int, ...] = ()):
+        self.top = TopProgress(1, needs, None if needs is TopStep.RECORD else 1) if needs else None
+        self.goals = goals
+        self.processing = {top_id: ProcessingTop(top_id, top_id, f"youtube{top_id}") for top_id in processing}
+        self.errors: dict[int, tuple[int, str]] = {}
+        self.warning: str | None = None
+        self.uploaded = 0
+
+    def __call__(self) -> "FakeTops":
+        return self
+
+    def __enter__(self) -> "FakeTops":
+        return self
+
+    def __exit__(self, *exc_info) -> None:
+        pass
+
+    def progress(self, goals_to_pick_from: int) -> TopProgress | None:
+        if self.top is None and self.goals >= goals_to_pick_from:
+            return TopProgress(self._last_id() + 1, TopStep.RECORD)
+        return self.top
+
+    def unfinished_top(self) -> TopProgress | None:
+        return self.top
+
+    def count_usable_goals(self) -> int:
+        return self.goals
+
+    def processing_uploads(self) -> list[ProcessingTop]:
+        return list(self.processing.values())
+
+    def upload_errors(self, top_ids: Collection[int]) -> dict[int, tuple[int, str]]:
+        return {top_id: error for top_id, error in self.errors.items() if top_id in top_ids}
+
+    def warning_of(self, top_id: int) -> str | None:
+        return self.warning
+
+    def top_counts(self) -> TopCounts:
+        return TopCounts(self.goals, len(self.processing), self.uploaded, len(self.errors))
+
+    def advance(self, step: TopStep, goals_to_pick_from: int) -> None:
+        """Do what the job of `step` does when it works."""
+        top = self.progress(goals_to_pick_from)
+        if top is None or top.step is not step:
+            return
+        top_id = top.id or top.number
+        if step is TopStep.RECORD and top.id is None:
+            self.goals = 0
+        if step is TopStep.UPLOAD:
+            self.top = None
+            self.processing[top_id] = ProcessingTop(top_id, top.number, f"youtube{top_id}")
+        else:
+            steps = list(TopStep)
+            self.top = replace(top, id=top_id, step=steps[steps.index(step) + 1])
+
+    def process(self) -> None:
+        """Do what the uploader's check does once YouTube is done with every top."""
+        self.uploaded += len(self.processing)
+        self.processing.clear()
+
+    def fail_processing(self, top_id: int, error: str) -> None:
+        self.errors[top_id] = self.processing.pop(top_id).number, error
+
+    def _last_id(self) -> int:
+        return max([*self.processing, *self.errors, self.uploaded], default=0)
+
+
 STAGE_OF = {stage.step.name: stage for stage in STAGES}
 SCRAPE_COUNT = "SCRAPE_COUNT="
 SKIP_SHORTS = "SKIP_SHORTS="
@@ -345,12 +421,14 @@ class FakeJobs:
     The editor first makes `shorts_per_video` shorts in `shorts`, whatever becomes of its video. The metadata job for
     the shorts only packages the oldest rendered one, but for those it is told to skip, and the uploader for the shorts
     only uploads the oldest ready one the same way. `packaging` and `uploading` hold how each short that isn't packaged
-    or uploaded ends, by ID: failed with that error, or left as it was, with that result."""
+    or uploaded ends, by ID: failed with that error, or left as it was, with that result.
+
+    Each job of the tops does its part of the one in `tops`, unless it has a queued run, which gets `tops`."""
 
     def __init__(self, matches: FakeMatches, new_videos: int = 0, spare_matches: int = 0,
                  checks: dict[str, list[Job]] | None = None, shorts: FakeShorts | None = None,
                  shorts_per_video: int = 0, packaging: dict[int, str | StepResult] | None = None,
-                 uploading: dict[int, str | StepResult] | None = None,
+                 uploading: dict[int, str | StepResult] | None = None, tops: FakeTops | None = None,
                  **queued: list[Job]):
         self.matches = matches
         self.new_videos = new_videos
@@ -359,6 +437,7 @@ class FakeJobs:
         self.shorts = shorts or FakeShorts()
         self.shorts_per_video = shorts_per_video
         self.shorts.matches = matches
+        self.tops = tops or FakeTops()
         self.packaging = packaging or {}
         self.uploading = uploading or {}
         self.queued = queued
@@ -381,6 +460,11 @@ class FakeJobs:
             return self._take_short(step, ShortQueue.PACKAGE, self.packaging, ShortState.READY, ShortStage.METADATA)
         if step.name == SHORTS_UPLOAD:
             return self._take_short(step, ShortQueue.UPLOAD, self.uploading, ShortState.PROCESSING, ShortStage.UPLOAD)
+        if step.name in TOP_STEPS:
+            if self.queued.get(step.name):
+                return self.queued[step.name].pop(0)(self.tops)
+            self.tops.advance(TOP_STEPS[step.name], SETTINGS.top.goals_to_pick_from)
+            return StepResult(0)
         if step.name == "editor":
             for _ in range(self.shorts_per_video):
                 self.shorts.add(ShortState.RENDERED, self.matches.next_video(VideoQueue.EDIT))
@@ -466,6 +550,7 @@ def fake_run(log: logging.Logger, jobs: FakeJobs, waits: list[float] | None = No
         log,
         open_matches=jobs.matches,
         open_shorts=jobs.shorts,
+        open_tops=jobs.tops,
         execute=jobs,
         sleep=(waits if waits is not None else []).append,
         ask=user or FakeUser(),
@@ -474,4 +559,5 @@ def fake_run(log: logging.Logger, jobs: FakeJobs, waits: list[float] | None = No
     )
     run.settings = settings
     run.shorts_enabled = shorts_enabled
+    run.top = SETTINGS.top
     return run

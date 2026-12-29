@@ -21,6 +21,8 @@ from autohighlights_common.highlights import HighlightRepository
 from autohighlights_common.jobs import JobExit, counted
 from autohighlights_common.matches import MatchProgress, MatchStatus
 from autohighlights_common.repository import MatchRepository
+from autohighlights_common.settings import TopSettings
+from autohighlights_common.tops import TopRepository
 from autohighlights_common.videos import VideoProgress, VideoQueue, VideoRef
 
 import popups
@@ -31,6 +33,7 @@ from steps import RunStep, RunStopped, Step, StepResult, run_step, start_step, s
 
 OpenMatches = Callable[[], MatchRepository]
 OpenShorts = Callable[[], HighlightRepository]
+OpenTops = Callable[[], TopRepository]
 # What the jobs have written about what they take.
 ItemProgress = MatchProgress | VideoProgress
 
@@ -169,6 +172,21 @@ class ShortsResult:
 
 
 @dataclass
+class TopsResult:
+    """What the run did with the tops, apart from the stages. Those it put on YouTube count as videos."""
+
+    # Whether the run looked at the tops at all.
+    looked: bool = False
+    # The number of each top the run put on YouTube that YouTube didn't fail to process, by ID.
+    made: dict[int, int] = field(default_factory=dict)
+    # The IDs of the tops YouTube was processing at some point of the run.
+    followed: set[int] = field(default_factory=set)
+    failed: list[Note] = field(default_factory=list)
+    # Why the run makes no more tops, once it left one for the next run.
+    set_aside: str | None = None
+
+
+@dataclass
 class Run:
     """One run of the pipeline: what it runs the jobs, uses the DB, waits, reaches the user, passes the jobs their
     settings and tells the UI what it does with, which the tests replace with fakes, its settings, and what it found so
@@ -191,8 +209,12 @@ class Run:
     open_shorts: OpenShorts = HighlightRepository.from_env
     # Whether shorts.enabled is on, set with the settings.
     shorts_enabled: bool = False
+    open_tops: OpenTops = TopRepository.from_env
+    # The settings of the tops, set with the others.
+    top: TopSettings = field(init=False)
     results: list[StageResult] = field(default_factory=list)
     shorts: ShortsResult = field(default_factory=ShortsResult)
+    tops: TopsResult = field(default_factory=TopsResult)
     # What the user needs to know once the run ends, for the pop-up at the end.
     notices: list[str] = field(default_factory=list)
     # Why nothing more can go up for now, once YouTube or the uploader's own limit says so. Then the run uploads nothing
@@ -333,34 +355,44 @@ def _take(queue: Queue, batch: Collection[int], matches: MatchRepository) -> tup
     return item and (item, queue.progress(matches, item.id), waiting)
 
 
-def _user_fixed(stage: Stage, item: Item, outcome: StepResult, result: StageResult, run: Run) -> bool:
-    """Ask the user to fix what the job needs for the match. Returns True if they did, to run the job on it again.
-    Sets its video aside until they answer if they choose to go on without it, or don't answer in time. Raises
-    RunStopped if they choose to stop the run."""
-    job, reason = stage.step.name, outcome.last_line or "It printed no reason."
-    what = f"{stage.queue.noun} {item.name}"
+def ask_to_fix(job: str, what: str, outcome: StepResult, try_again: str, go_on: str, run: Run) -> str | None:
+    """Ask the user to fix what the job needs for `what`, as `outcome` says. `try_again` and `go_on` tell them what
+    those two answers do. Returns None if they fixed it, else why the run goes on without: "you chose", or that nobody
+    answered in time. Raises RunStopped if they choose to stop the run."""
+    reason = outcome.last_line or "It printed no reason."
     timeout = run.settings.answer_timeout
     run.log.warning("The %s needs you for %s. Asking you what to do.", job, what)
     answer = run.ask(
         f"The {job} needs you for {what}:\n\n{reason}\n\n"
         "Fix it, then choose:\n"
-        "Try Again: render this match again from the start.\n"
-        "Continue: set its video aside, leave the other renders for the next run, and go on with the run. The next "
-        "run asks you about this video.\n"
+        f"Try Again: {try_again}\n"
+        f"Continue: {go_on}\n"
         "Cancel: stop the run.\n\n"
         f"Without an answer within {describe_wait(timeout)}, it works as Continue.",
         Buttons.CANCEL_TRY_CONTINUE,
         timeout,
     )
     if answer == Answer.TRY_AGAIN:
-        run.log.info("Trying %s again, as you chose.", item.name)
-        return True
+        run.log.info("Trying %s again, as you chose.", what)
+        return None
     if answer == Answer.CANCEL:
         raise RunStopped(f"you chose to stop it when the {job} needed you for {what}: {reason}")
+    return "you chose" if answer == Answer.CONTINUE else f"nobody answered within {describe_wait(timeout)}"
+
+
+def _user_fixed(stage: Stage, item: Item, outcome: StepResult, result: StageResult, run: Run) -> bool:
+    """Ask the user to fix what the job needs for the match. Returns True if they did, to run the job on it again.
+    Sets its video aside until they answer if they choose to go on without it, or don't answer in time. Raises
+    RunStopped if they choose to stop the run."""
+    job, reason = stage.step.name, outcome.last_line or "It printed no reason."
+    why = ask_to_fix(job, f"{stage.queue.noun} {item.name}", outcome, "render this match again from the start.",
+                     "set its video aside, leave the other renders for the next run, and go on with the run. The next "
+                     "run asks you about this video.", run)
+    if why is None:
+        return True
 
     with_db(run.open_matches, lambda matches: matches.wait_for_user(item.video.id, reason))
     result.waiting.append(Note(f"video {item.video.label}", job, reason))
-    why = "you chose" if answer == Answer.CONTINUE else f"nobody answered within {describe_wait(timeout)}"
     run.log.warning("Waiting for you: video %s, as %s. The %s stage ends here: the other matches wait for the next "
                     "run.", item.video.label, why, job)
     run.notices.append(f"Video {item.video.label} waits for you: {reason} The next run asks you about it.")
@@ -418,18 +450,17 @@ def recount_unprocessed(uploads: StageResult, run: Run) -> None:
 
 
 def check_processing(uploader: Step, run: Run) -> None:
-    """If videos or shorts wait on YouTube's processing and no video waits to be uploaded, run the uploader once more.
-    It marks uploaded those YouTube finished processing, so the cleaner deletes the videos' files, and has nothing to
+    """If videos, shorts or tops wait on YouTube's processing and no video waits to be uploaded, run the uploader once more.
+    It marks uploaded those YouTube finished processing, so the cleaner deletes the files of the videos and the tops, and has nothing to
     upload.
 
     A temporary failure is tried again after a wait, and a YouTube limit pauses uploads for the run. Raises
-    RunStopped if it fails otherwise and none of them changed, unless only shorts wait: those never stop the run, which
+    RunStopped if it fails otherwise and none of them changed, unless only shorts and tops wait: those never stop the run, which
     tells the user. It also fails when YouTube could not process one, which it marks failed: that is the video's fault,
     and the run goes on.
     """
     before = _processing(run)
-    videos, shorts = before
-    if not videos and not shorts:
+    if not any(before.values()):
         return
     try:
         result = run_job(uploader, run)
@@ -438,33 +469,34 @@ def check_processing(uploader: Step, run: Run) -> None:
         elif result.exit_code != 0 and _processing(run) == before:
             raise stopped(uploader, result)
     except RunStopped as error:
-        if videos:
+        if before["videos"]:
             raise
-        list_problems("Warning", [f"Could not check which shorts YouTube finished processing: {error}"], run)
+        waiting = " and ".join(kind for kind, count in before.items() if count)
+        list_problems("Warning", [f"Could not check which {waiting} YouTube finished processing: {error}"], run)
 
 
-def _processing(run: Run) -> tuple[int, int]:
-    """How many videos and, with shorts on, how many shorts wait on YouTube's processing. None if a video waits to be
+def _processing(run: Run) -> dict[str, int]:
+    """How many videos, tops and, with shorts on, shorts wait on YouTube's processing. None if a video waits to be
     uploaded: the uploader checks them all when it uploads it."""
     videos = with_db(run.open_matches,
                      lambda matches: None if matches.next_upload() else len(matches.processing_uploads()))
     if videos is None:
-        return 0, 0
-    if not run.shorts_enabled:
-        return videos, 0
-    return videos, with_db(run.open_shorts, lambda shorts: len(shorts.processing_uploads()))
+        return {}
+    shorts = with_db(run.open_shorts, lambda shorts: len(shorts.processing_uploads())) if run.shorts_enabled else 0
+    return {"videos": videos, "shorts": shorts,
+            "tops": with_db(run.open_tops, lambda tops: len(tops.processing_uploads()))}
 
 
 def failures(run: Run) -> list[str]:
-    """Each match or video that failed in the run, with the job that failed it and why."""
-    return [f"Failed in the {failed.job}: {failed.name}: {failed.reason}"
-            for result in run.results for failed in result.failed]
+    """Each match, video or top that failed in the run, with the job that failed it and why."""
+    failed = [*(note for result in run.results for note in result.failed), *run.tops.failed]
+    return [f"Failed in the {note.job}: {note.name}: {note.reason}" for note in failed]
 
 
 def log_summary(run: Run) -> None:
     """Each stage's count of matches or videos done, failed and set aside, then every failed one with its error, every
     video set aside with why, every warning, and why uploads were paused."""
-    if not run.results and not run.uploads_paused:
+    if not run.results and not run.uploads_paused and not run.tops.failed:
         return
     run.log.info("Summary:")
     for result in run.results:

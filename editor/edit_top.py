@@ -30,7 +30,7 @@ from hud import hud_stream, read_boost_timeline
 from media import Cut, EditFailed, HudStream, Layer, Overlay, add_overlays, join
 from overlays import OverlayRenderer, goal_card_query, page_query
 
-RECORD_AGAIN = "Run --job top to record it again."
+RECORD_AGAIN = "Run --job top_record to record it again."
 
 
 class ClipFailed(Exception):
@@ -198,7 +198,7 @@ def not_ready(top: Top | None, clips: Mapping[tuple[int, ClipView], TopClip], ed
         return f"Top {top.number} waits for {counted(top.missing, 'more goal')}."
     missing = sum((goal.event.id, view) not in clips for goal in top.goals for view in ClipView)
     if missing:
-        return f"Top {top.number} waits for {counted(missing, 'clip')}: --job top records them."
+        return f"Top {top.number} waits for {counted(missing, 'clip')}: --job top_record records them."
     if top.edited and (edits_dir / top.video).is_file():
         return f"Top {top.number} is already edited: {edits_dir / top.video}. To edit it again, delete the file."
     return None
@@ -236,6 +236,8 @@ def main() -> None:
                 with work_folder(edits_dir, dest.stem) as work_dir:
                     edited = edit(goals, dest, work_dir, settings)
             except ClipFailed as error:
+                # A failed try of the goal, so one whose clips never work is dropped in the end.
+                tops.add_render_attempt(error.goal.event.id)
                 tops.forget_clip(error.goal.event.id, error.view)
                 sys.exit(f"The {error.view} clip of goal #{top.goals.index(error.goal) + 1} can't be used: {error} "
                          f"{RECORD_AGAIN}")

@@ -88,7 +88,7 @@ def test_a_status_from_an_earlier_jump_is_never_taken(game):
 
 
 def test_sets_the_speed_and_the_director_camera(game):
-    rocket_league = game({"speed": 0.5})
+    rocket_league = game({"speed": 0.5, "speed_changes": 0})
 
     rocket_league.set_speed(0.5)
     rocket_league.director()
@@ -96,19 +96,21 @@ def test_sets_the_speed_and_the_director_camera(game):
     assert rocket_league.sent == ['autohighlights_speed "0.5"', "autohighlights_director"]
 
 
-def test_schedules_a_speed(game):
-    rocket_league = game({"last_event": "sought"}, {"last_event": "speed_scheduled"})
+def test_sets_the_speed_and_when_it_changes_at_once(game):
+    rocket_league = game({"last_event": "sought", "speed_changes": 0}, {"speed_changes": 2}, {"speed_changes": 7})
 
-    rocket_league.schedule_speed(0.5, 99)
+    rocket_league.set_speed(1.0, [(99, 0.5), (100.5, 1.0)])
 
-    assert rocket_league.sent == ['autohighlights_speed "0.5" "99.000"']
+    assert rocket_league.sent == ['autohighlights_speed "1.0" "99.000" "0.5" "100.500" "1.0"']
+    # It took the first status with all the changes, and none after it.
+    assert bakkesmod.read_status()["speed_changes"] == 7
 
 
 @pytest.mark.parametrize(("command", "message"), [
     (lambda game: game.seek(2000), "did not jump to frame 2000"),
     (lambda game: game.seek_time(73), "did not jump to 73.0 s"),
     (lambda game: game.set_speed(0.5), "Could not set the replay's speed to 0.5"),
-    (lambda game: game.schedule_speed(0.5, 99), "Could not set the replay's speed to 0.5"),
+    (lambda game: game.set_speed(1.0, [(99, 0.5)]), "Could not set the replay's speed to 1.0, with 1 changes"),
     (lambda game: game.director(), "Could not use the director camera"),
 ])
 @pytest.mark.parametrize("status", [{"last_event": "error: not in replay"}, {"view": {"player": "x", "ok": True}}])

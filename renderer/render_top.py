@@ -6,7 +6,7 @@ Runs with Windows Python, as render_replay.py does. The matches and videos the g
 """
 
 import time
-from collections.abc import Collection, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -40,8 +40,8 @@ from render_replay import (
     obs_recorder,
     print_game_fps,
 )
-from segments import record_segment
-from top_clips import clip_seconds, clip_segment, clip_window
+from segments import Clip, record_segment
+from top_clips import ClipPlan, clip_seconds, clip_window, kickoff_time, replay_plan, scorer_hit, scorer_plan
 
 # The most a minute of recording takes, in the heaviest arenas.
 MAX_GB_PER_MINUTE = 2.0
@@ -138,31 +138,51 @@ class TopRecorder:
             return
         goal_seconds = self._rocket_league.seek(goal.event.frame)
         for view in pending.views:
-            clip = self._record_clip(top, goal, view, scorer, goal_seconds, replay)
+            clip = (self._record_scorer(top, goal, scorer, goal_seconds, replay) if view is ClipView.PLAYER
+                    else self._record_replay(top, goal, goal_seconds, replay))
             self._tops.save_clip(goal.event.id, view, clip)
 
-    def _record_clip(self, top: Top, goal: TopGoal, view: ClipView, scorer: ReplayPlayer, goal_seconds: float,
-                     replay: LoadedReplay) -> TopClip:
-        """Record a clip and move it to its place in folders.renders."""
-        settings, of_player = self._settings, view is ClipView.PLAYER
-        segment = clip_segment(view, goal_seconds, replay.start_seconds, settings.top)
-        show = (lambda: self._rocket_league.view(scorer)) if of_player else self._rocket_league.director
-        clip = record_segment(self._rocket_league, self._obs, segment, goal.event.frame, show, settings.renderer)
-        cars_log = self._rocket_league.cars_log() if of_player else None
-        window = clip_window(view, clip, cars_log, goal.event.frame, settings.top)
-        stem = f"top{top.id}-{goal.event.id}-{view}"
-        video, boost = self._renders_dir / f"{stem}{VIDEO_SUFFIX}", None
-        if of_player:
-            boost = self._renders_dir / f"{stem}{BOOST_SUFFIX}"
-            boost.write_text(video_boost_csv(self._rocket_league.boost_log(), replay.players, clip.stopped_at),
-                             encoding="utf-8")
+    def _record_scorer(self, top: Top, goal: TopGoal, scorer: ReplayPlayer, goal_seconds: float,
+                       replay: LoadedReplay) -> TopClip:
+        """Record the goal from its scorer's view, with its boost log, and find their last hit in it."""
+        plan = scorer_plan(goal_seconds, replay.start_seconds, self._settings.top)
+        clip = self._record(plan, goal, lambda: self._rocket_league.view(scorer))
+        cars_log, frame = self._rocket_league.cars_log(), goal.event.frame
+        window = clip_window(plan, clip, kickoff_time(cars_log, frame, clip.stopped_at))
+        previous = replay.goals.goals[goal.event.order - 2].frame if goal.event.order > 1 else -1
+        hit = scorer_hit(cars_log, scorer.key, clip, frame, previous)
+        boost = self._renders_dir / f"{clip_stem(top, goal, ClipView.PLAYER)}{BOOST_SUFFIX}"
+        boost.write_text(video_boost_csv(self._rocket_league.boost_log(), replay.players, clip.stopped_at),
+                         encoding="utf-8")
+        video = self._keep(top, goal, ClipView.PLAYER, clip, window)
+        if hit is None:
+            print(f"Hit:      not found for {describe(goal)}: its replay is slow only around the goal")
+        else:
+            print(f"Hit:      {clip.goal.seconds_to_end - hit:.2f} s before the goal")
+        return TopClip(video, boost.name, *window, hit)
+
+    def _record_replay(self, top: Top, goal: TopGoal, goal_seconds: float, replay: LoadedReplay) -> TopClip:
+        """Record the goal's replay, planned from the clip of its scorer's view, which is recorded before it."""
+        scorer_clip = self._tops.clips(top.id)[goal.event.id, ClipView.PLAYER]
+        plan = replay_plan(goal_seconds, replay.start_seconds, scorer_clip, self._settings.top)
+        clip = self._record(plan, goal, self._rocket_league.director)
+        window = clip_window(plan, clip)
+        return TopClip(self._keep(top, goal, ClipView.REPLAY, clip, window), None, *window)
+
+    def _record(self, plan: ClipPlan, goal: TopGoal, show: Callable[[], None]) -> Clip:
+        return record_segment(self._rocket_league, self._obs, plan.segment, goal.event.frame, show,
+                              self._settings.renderer)
+
+    def _keep(self, top: Top, goal: TopGoal, view: ClipView, clip: Clip, window: tuple[float, float, float]) -> str:
+        """Move the clip's video to its place in folders.renders, and return its name there."""
+        video = self._renders_dir / f"{clip_stem(top, goal, view)}{VIDEO_SUFFIX}"
         size = clip.video.stat().st_size
         clip.video.replace(video)
         start, _, stop = window
         print(f"Clip:     {video.name}, {describe(goal)}: {stop - start:.1f} s shown of {clip.seconds:.1f} "
               f"({size:,} bytes), {clip.frames.render_skipped} frames skipped")
-        print_game_fps(clip.game_fps, settings.renderer.fps)
-        return TopClip(video.name, boost and boost.name, *window)
+        print_game_fps(clip.game_fps, self._settings.renderer.fps)
+        return video.name
 
     def _count_failure(self, top: Top, goal: TopGoal, error: str) -> None:
         attempts, limit = self._tops.add_render_attempt(goal.event.id), self._settings.renderer.max_attempts
@@ -177,6 +197,11 @@ class TopRecorder:
     def _drop_match(self, top: Top, goal: TopGoal, reason: str) -> None:
         dropped = self._tops.drop_match_goals(top.id, goal.match_id, reason)
         print(f"Dropped:  {counted(dropped, 'goal')} of match {goal.ballchasing_id}: {reason}")
+
+
+def clip_stem(top: Top, goal: TopGoal, view: ClipView) -> str:
+    """The name of a clip's files, without their suffix."""
+    return f"top{top.id}-{goal.event.id}-{view}"
 
 
 def describe(goal: TopGoal) -> str:

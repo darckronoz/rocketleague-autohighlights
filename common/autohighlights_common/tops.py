@@ -42,7 +42,7 @@ class ClipView(StrEnum):
 
     # From the scorer's view, at normal speed.
     PLAYER = "player"
-    # From the director camera, in slow motion around the goal.
+    # From the director camera, in slow motion around the scorer's last hit and around the goal.
     REPLAY = "replay"
 
 
@@ -50,13 +50,15 @@ class ClipView(StrEnum):
 class TopClip:
     """A clip of a goal, as recorded: its file and, from the scorer's view, its boost log, as names in folders.renders.
     What to show of it goes from `start_to_end` to `stop_to_end`, with the goal at `goal_to_end`, all in seconds counted
-    back from the end of the file."""
+    back from the end of the file. So is `hit_to_end`, the scorer's last hit before the goal: only the scorer's view has
+    it, and it is None if the game missed it."""
 
     video: str
     boost: str | None
     start_to_end: float
     goal_to_end: float
     stop_to_end: float
+    hit_to_end: float | None = None
 
 
 @dataclass(frozen=True)
@@ -263,20 +265,22 @@ class TopRepository(Database):
         """Save a clip of a top's goal, in place of the one it had, if any."""
         self._connection.execute(
             """
-            INSERT INTO top_clips (event_id, view, video, boost, start_to_end, goal_to_end, stop_to_end)
-            VALUES (%s, %s, %s, %s, %s, %s, %s)
+            INSERT INTO top_clips (event_id, view, video, boost, start_to_end, goal_to_end, stop_to_end, hit_to_end)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
             ON CONFLICT (event_id, view) DO UPDATE
             SET video = excluded.video, boost = excluded.boost, start_to_end = excluded.start_to_end,
-                goal_to_end = excluded.goal_to_end, stop_to_end = excluded.stop_to_end, created_at = now()
+                goal_to_end = excluded.goal_to_end, stop_to_end = excluded.stop_to_end,
+                hit_to_end = excluded.hit_to_end, created_at = now()
             """,
-            (event_id, view.value, clip.video, clip.boost, clip.start_to_end, clip.goal_to_end, clip.stop_to_end),
+            (event_id, view.value, clip.video, clip.boost, clip.start_to_end, clip.goal_to_end, clip.stop_to_end,
+             clip.hit_to_end),
         )
 
     def clips(self, top_id: int) -> dict[tuple[int, ClipView], TopClip]:
         """The clips recorded of the top's goals, dropped or not, by the goal's event ID and the view."""
         rows = self._connection.execute(
             """
-            SELECT top_clips.event_id, view, video, boost, start_to_end, goal_to_end, stop_to_end
+            SELECT top_clips.event_id, view, video, boost, start_to_end, goal_to_end, stop_to_end, hit_to_end
             FROM top_clips JOIN top_goals ON top_goals.event_id = top_clips.event_id
             WHERE top_goals.top_id = %s
             """,

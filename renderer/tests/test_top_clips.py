@@ -6,13 +6,13 @@ import pytest
 from autohighlights_common.highlights import FrameTimeStatus
 from autohighlights_common.settings import RendererJobSettings
 from autohighlights_common.testing import example_settings
-from autohighlights_common.tops import ClipView
+from autohighlights_common.tops import ClipView, TopClip
 
 from errors import CaptureProblem
 from goal_shot import CAR_FIELDS, LOG_COLUMNS
 from obs import FrameStats
 from segments import Clip, Segment
-from top_clips import clip_seconds, clip_segment, clip_window, kickoff_time
+from top_clips import ClipPlan, clip_seconds, clip_window, kickoff_time, replay_plan, scorer_hit, scorer_plan
 from video_log import FrameTick, FrameTime
 
 TOP = example_settings(RendererJobSettings).top
@@ -82,27 +82,68 @@ def clip(goal: float, stopped: float, still: float = 0.5) -> Clip:
                 (FrameTick(STARTED_AT, 0),), STARTED_AT + stopped, FrameStats(1, 0, 1, 0), (240.0,))
 
 
-def test_the_scorer_s_clip_shows_from_its_first_frame_to_just_before_the_replay_overlay():
-    log = cars_log((30, PLAYING, True))
+def test_what_is_recorded_of_the_scorer_s_view():
+    assert scorer_plan(100, 5, TOP) == ClipPlan(Segment(85, 102.9), 100, 85)
+    assert scorer_plan(12, 5, TOP) == ClipPlan(Segment(5, 14.9), 12, 5)
 
-    assert clip_window(ClipView.PLAYER, clip(27, 30.5, still=0.6), log, 27 * FPS, TOP) == (-30.5, -3.5, -0.6)
+
+def scorer_clip(shown: float = 15.0, hit: float | None = None) -> TopClip:
+    """The clip of a scorer's view with `shown` seconds before the goal, and their last hit `hit` seconds before it."""
+    return TopClip("player.mp4", "player.boost.csv", -3.5 - shown, -3.5, -0.6, None if hit is None else -3.5 - hit)
+
+
+@pytest.mark.parametrize("clip_shown, hit, shown_from, slow", [
+    pytest.param(15, 3, 93, ((96.25, 97.75), (99.25, 100.75)), id="far from the goal"),
+    pytest.param(15, 1, 95, ((98.25, 100.75),), id="close to the goal"),
+    pytest.param(15, 1.5, 94.5, ((97.75, 100.75),), id="where the slow parts touch"),
+    pytest.param(15, 0, 96, ((99.25, 100.75),), id="on the goal's frame"),
+    pytest.param(15, None, 96, ((99.25, 100.75),), id="not found"),
+    pytest.param(15, 9, 87, ((90.25, 91.75), (99.25, 100.75)), id="early, shown in full"),
+    pytest.param(15, 13, 85, ((86.25, 87.75), (99.25, 100.75)), id="so early that the scorer's view starts later"),
+    pytest.param(4.5, 4, 95.5, ((95.5, 96.75), (99.25, 100.75)), id="just after a kickoff"),
+    pytest.param(3, None, 97, ((99.25, 100.75),), id="not found, after a kickoff"),
+])
+def test_the_replay_starts_before_the_hit_and_is_slow_around_it_and_around_the_goal(clip_shown, hit, shown_from, slow):
+    plan = replay_plan(100, 5, scorer_clip(clip_shown, hit), TOP)
+
+    assert plan == ClipPlan(Segment(shown_from - 12, 102.9, slow), 100, shown_from)
+
+
+def test_a_replay_is_not_recorded_from_before_its_start():
+    assert replay_plan(12, 5, scorer_clip(7, 3), TOP) == ClipPlan(
+        Segment(5, 14.9, ((8.25, 9.75), (11.25, 12.75))), 12, 5)
+
+
+def test_the_scorer_s_clip_shows_from_15_s_before_the_goal_to_just_before_the_replay_overlay():
+    plan = scorer_plan(100, 5, TOP)
+
+    assert clip_window(plan, clip(15, 18.5, still=0.6)) == (-18.5, -3.5, -0.6)
     # The replay paused a bit late.
-    assert clip_window(ClipView.PLAYER, clip(27, 30.5, still=0.4), log, 27 * FPS, TOP) == (-30.5, -3.5, -0.6)
+    assert clip_window(plan, clip(15, 18.5, still=0.4)) == (-18.5, -3.5, -0.6)
+
+
+def test_a_jump_that_landed_early_adds_nothing_to_the_scorer_s_clip():
+    assert clip_window(scorer_plan(100, 5, TOP), clip(19, 22.5, still=0.6)) == (-18.5, -3.5, -0.6)
 
 
 def test_the_scorer_s_clip_starts_at_the_kickoff_however_short_it_is():
-    log = cars_log((10, PLAYING, True), (4, WAITING, False), (1.8, WAITING, True), (20, PLAYING, True))
-
-    assert clip_window(ClipView.PLAYER, clip(20, 23.5, still=0.6), log, 20 * FPS, TOP) == (-9.5, -3.5, -0.6)
+    assert clip_window(scorer_plan(100, 5, TOP), clip(15, 18.5, still=0.6), STARTED_AT + 9) == (-9.5, -3.5, -0.6)
 
 
-def test_the_replay_starts_3_seconds_of_play_before_the_goal_and_leaves_out_the_run_up():
-    # 2 s at normal speed and 1 at half speed, then 2.9 at half speed.
-    assert clip_window(ClipView.REPLAY, clip(13, 19.3), None, 390, TOP) == (-10.3, -6.3, -0.5)
+@pytest.mark.parametrize("hit, before, goal", [
+    # After the goal: 0.75 s at half speed, then 2.15.
+    pytest.param(3, 9.25, 21.25, id="two slow parts"),
+    pytest.param(1, 6.75, 18.75, id="one slow part"),
+    pytest.param(None, 4.75, 16.75, id="no hit, or a clip saved before the hits were"),
+])
+def test_what_a_replay_shows_leaves_out_the_run_up(hit, before, goal):
+    window = clip_window(replay_plan(100, 5, scorer_clip(hit=hit), TOP), clip(goal, goal + 4.15))
+
+    assert window == (pytest.approx(-4.15 - before), -4.15, -0.5)
 
 
-def test_a_replay_never_starts_before_its_first_frame():
-    assert clip_window(ClipView.REPLAY, clip(1, 7.3), None, 30, TOP) == (-7.3, -6.3, -0.5)
+def test_a_replay_never_shows_from_before_its_first_frame():
+    assert clip_window(replay_plan(100, 5, scorer_clip(hit=3), TOP), clip(2, 6.15)) == (-6.15, -4.15, -0.5)
 
 
 @pytest.mark.parametrize("change", [
@@ -110,15 +151,33 @@ def test_a_replay_never_starts_before_its_first_frame():
 ])
 def test_a_clip_without_its_goal_fails(change):
     with pytest.raises(CaptureProblem, match="goal"):
-        clip_window(ClipView.REPLAY, replace(clip(13, 19.3), **change), None, 390, TOP)
+        clip_window(replay_plan(100, 5, scorer_clip(), TOP), replace(clip(16.75, 20.9), **change))
 
 
-def test_what_is_recorded_of_the_replay():
-    assert clip_segment(ClipView.PLAYER, 100, 5, TOP) == Segment(73, 102.9)
-    assert clip_segment(ClipView.REPLAY, 100, 5, TOP) == Segment(88, 102.9, 99)
-    assert clip_segment(ClipView.PLAYER, 20, 5, TOP) == Segment(5, 22.9)
+def touches_log(*frames: int, length: int = 100) -> str:
+    """A cars log with a sample every 0.1 s and a replay frame each, where the player "a" touches the ball on each of
+    `frames`."""
+    rows = [",".join(LOG_COLUMNS + [f"a:{field}" for field in CAR_FIELDS])]
+    for index in range(length):
+        touches = sum(frame <= index for frame in frames)
+        rows.append(f"{STARTED_AT + index / 10:.4f},{index},0,0,93,100,0,17,0,4,4,0,{touches},{touches}")
+    return "\n".join(rows) + "\n"
 
 
-def test_how_long_a_clip_takes():
-    assert clip_seconds(ClipView.PLAYER, TOP) == pytest.approx(29.9)
-    assert clip_seconds(ClipView.REPLAY, TOP) == pytest.approx(11 + 3.9 * 2)
+@pytest.mark.parametrize("touches, hit", [((20, 40), -5.0), ((40, 75), -5.0), ((20,), None), ((), None)])
+def test_the_hit_is_the_scorer_s_last_touch_since_the_previous_goal(touches, hit):
+    assert scorer_hit(touches_log(*touches), "a", clip(7, 9), goal_frame=70, previous_goal_frame=30) == hit
+
+
+def test_a_hit_logged_a_moment_after_the_goal_is_on_the_goal():
+    assert scorer_hit(touches_log(70), "a", clip(6.95, 9), goal_frame=70, previous_goal_frame=-1) == -2.05
+
+
+def test_a_cars_log_that_ends_early_fails_the_clip():
+    with pytest.raises(CaptureProblem, match="ends before the recording"):
+        scorer_hit(touches_log(40, length=80), "a", clip(7, 9), goal_frame=70, previous_goal_frame=-1)
+
+
+def test_how_long_a_clip_takes_at_most():
+    assert clip_seconds(ClipView.PLAYER, TOP) == pytest.approx(17.9)
+    assert clip_seconds(ClipView.REPLAY, TOP) == pytest.approx(32.9)

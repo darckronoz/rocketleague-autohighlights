@@ -126,6 +126,7 @@ From the best goal to the worst:
 `top_clips` holds the clips recorded of each goal, one per `view`: `player`, the scorer's, and `replay`, the slow motion.
 - `video` and `boost`: their file names in `folders.renders`. Only the scorer's view has a boost log. The cleaner doesn't delete them yet.
 - `start_to_end`, `goal_to_end` and `stop_to_end`: where the clip starts, has its goal and stops, in seconds counted back from the end of the file.
+- `hit_to_end`: when the scorer last hit the ball before the goal, counted the same way. Only in the scorer's view, and null if the game missed that hit, or if the clip was recorded before this was saved. The replay is planned from it.
 
 Places aren't stored: the goals that weren't dropped take them in the order above.
 

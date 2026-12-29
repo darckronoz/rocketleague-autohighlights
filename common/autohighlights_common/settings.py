@@ -413,18 +413,12 @@ class TopSettings(Section):
 
     # How many goals a top has. It is picked once this many wait for one.
     goals: Annotated[int, Field(ge=MIN_CHAPTERS)]
-    # How much play each clip shows before its goal: the one from the scorer's view, then the replay, which is in slow
-    # motion from `slow_seconds_before` on. The replay is recorded from 12 s before, so the camera has time to settle.
+    # How much play the clip from the scorer's view shows before the goal.
     seconds_before: Annotated[float, Field(ge=5, le=60)]
-    replay_seconds_before: Annotated[float, Field(gt=0, le=8)]
-    slow_seconds_before: Annotated[float, Field(ge=0)]
-
-    @model_validator(mode="after")
-    def slow_motion_is_in_the_replay(self) -> Self:
-        if self.slow_seconds_before > self.replay_seconds_before:
-            raise ValueError(f"slow_seconds_before ({self.slow_seconds_before:g}) must not be more than "
-                             f"replay_seconds_before ({self.replay_seconds_before:g})")
-        return self
+    # How much play the replay shows before the scorer's last hit, or before the goal if that hit isn't known.
+    replay_seconds_before_hit: Annotated[float, Field(gt=0, le=8)]
+    # The replay is in slow motion this long before and after that hit, and before and after the goal.
+    slow_seconds_around: Annotated[float, Field(gt=0, le=2)]
 
 
 class MomentRules(Section):
@@ -692,7 +686,7 @@ class TopMetadataSettings(Section):
     thumbnail_top: Text
     thumbnail_title: Text
     thumbnail_number: Text
-    # How long before the goal the thumbnail's frame is, in the slow-motion replay.
+    # How long before the goal the thumbnail's frame is, in seconds of the video of its replay, which is slow there.
     thumbnail_seconds_before: Annotated[float, Field(gt=0, le=5)]
 
     @field_validator("title", "thumbnail_number")

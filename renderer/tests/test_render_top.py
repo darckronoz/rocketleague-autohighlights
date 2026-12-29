@@ -29,7 +29,7 @@ from errors import ReplayFailed, ReplayRejected, SetupError
 from events import ReplayGoal, ReplayGoals
 from obs import FrameStats
 from render_top import TopRecorder
-from segments import Clip
+from segments import Clip, Segment
 from video_log import FrameTick, FrameTime
 
 SETTINGS = example_settings(RendererJobSettings)
@@ -91,6 +91,14 @@ class FakeGame:
         self.fail: Callable[[int, int, str], None] = lambda *_: None
         self.goals = ReplayGoals(tuple(ReplayGoal(100 * order, "tom", "blue") for order in range(1, 21)), {"blue": 20})
         self.view_of = None
+        self.segments = {}
+        # How long before the goal the scorer's last hit is, if the game has it.
+        self.hit_before: float | None = 3.0
+        self.hits_asked: list[tuple[str, int, int]] = []
+
+    def scorer_hit(self, cars_log, scorer_key, clip, goal_frame, previous_goal_frame) -> float | None:
+        self.hits_asked.append((scorer_key, goal_frame, previous_goal_frame))
+        return None if self.hit_before is None else clip.goal.seconds_to_end - self.hit_before
 
     def ensure_plugin(self): pass
     def exit_replay(self): pass
@@ -119,8 +127,9 @@ class FakeGame:
         self.recorded.append((match, goal_frame, self.view_of))
         video = self.partial_dir / "recording.mp4"
         video.write_bytes(f"{match}-{goal_frame}-{self.view_of}-{len(self.recorded)}".encode())
-        after = 5.8 if segment.slow_from else 2.9
-        return Clip(video, 30, FrameTime(FrameTimeStatus.OK, -after - 0.5), 0.5, (FrameTick(STOPPED_AT - 30, 1),),
+        self.segments[match, goal_frame, self.view_of] = segment
+        after = segment.video_seconds(goal_frame / 10, segment.end)
+        return Clip(video, 30, FrameTime(FrameTimeStatus.OK, round(-after - 0.5, 4)), 0.5, (FrameTick(STOPPED_AT - 30, 1),),
                     STOPPED_AT, FrameStats(1, 0, 1, 0), (240.0,))
 
 
@@ -150,7 +159,8 @@ def game(renders, monkeypatch) -> FakeGame:
     monkeypatch.setattr(render_top, "download_file", download)
     monkeypatch.setattr(render_top, "record_segment", game.record_segment)
     monkeypatch.setattr(render_top, "check_free_space", lambda folder, needed_gb: None)
-    monkeypatch.setattr("top_clips.kickoff_time", lambda *_: None)
+    monkeypatch.setattr(render_top, "kickoff_time", lambda *_: None)
+    monkeypatch.setattr(render_top, "scorer_hit", game.scorer_hit)
     return game
 
 
@@ -182,10 +192,46 @@ def test_each_clip_keeps_its_file_its_boost_and_what_to_show(renders, game):
 
     clip, replay = tops.saved[101, PLAYER], tops.saved[101, REPLAY]
     assert (clip.video, clip.boost) == ("top1-101-player.mp4", "top1-101-player.boost.csv")
-    assert (clip.start_to_end, clip.goal_to_end, clip.stop_to_end) == (-30, -3.4, -0.5)
+    # The goal is at 10 s of the clock, and the replay starts at 3.
+    assert (clip.start_to_end, clip.goal_to_end, clip.stop_to_end) == (-10.4, -3.4, -0.5)
+    assert clip.hit_to_end == pytest.approx(-6.4)
     assert (renders / clip.boost).read_text() == "seconds_to_end,tom\n-1.0000,33\n"
     assert (replay.video, replay.boost) == ("top1-101-replay.mp4", None)
-    assert (replay.start_to_end, replay.goal_to_end, replay.stop_to_end) == (-10.3, -6.3, -0.5)
+    # 7 s of play before the goal, 2.25 of them at half speed, then 2.9 s, 0.75 of them at half speed.
+    assert (replay.start_to_end, replay.goal_to_end, replay.stop_to_end) == (-13.4, -4.15, -0.5)
+    assert replay.hit_to_end is None
+
+
+def test_the_replay_is_planned_from_the_hit_in_the_scorer_s_clip(renders, game):
+    tops = FakeTops(goal(1, 3), goal_count=1)
+
+    recorder(tops, game, renders).record()
+
+    assert game.hits_asked == [(SCORER.key, 300, 200)]
+    assert game.segments[1, 300, "director"] == Segment(11, 32.9, ((26.25, 27.75), (29.25, 30.75)))
+
+
+def test_a_run_that_only_lacks_the_replay_knows_the_hit(renders, game):
+    tops = FakeTops(goal(1, 3), goal_count=1)
+    recorder(tops, game, renders).record()
+    before = game.segments.pop((1, 300, "director"))
+    (renders / "top1-103-replay.mp4").unlink()
+    game.hits_asked = []
+
+    recorder(tops, game, renders).record()
+
+    assert game.segments[1, 300, "director"] == before and not game.hits_asked
+
+
+def test_a_goal_whose_hit_the_game_missed_is_kept(renders, game, capsys):
+    game.hit_before = None
+    tops = FakeTops(goal(1, 3), goal_count=1)
+
+    assert recorder(tops, game, renders).record().complete
+
+    assert tops.saved[103, PLAYER].hit_to_end is None and not tops.attempts and not tops.dropped
+    assert game.segments[1, 300, "director"] == Segment(14, 32.9, ((29.25, 30.75),))
+    assert "Hit:      not found for goal 3 of match" in capsys.readouterr().out
 
 
 def test_a_stopped_run_goes_on_with_only_what_is_missing(renders, game):
@@ -297,7 +343,7 @@ def test_the_free_space_asked_for_follows_the_clips_left(renders, game):
     job = recorder(FakeTops(*(goal(match) for match in range(20)), goal_count=20), game, renders)
     pending = job.pending(job.next_top())
 
-    assert job.needed_gb(pending) == pytest.approx(32.5, abs=0.1)
+    assert job.needed_gb(pending) == pytest.approx(33.9, abs=0.1)
     assert job.needed_gb(pending[:2]) == SETTINGS.renderer.min_free_disk_gb
 
 

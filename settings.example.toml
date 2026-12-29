@@ -478,7 +478,7 @@ thumbnail_top = "TOP {goals}"
 thumbnail_title = "MEJORES GOLES"
 thumbnail_number = "#{number}"
 # The thumbnail shows the goal in first place, from the camera of its replay, this long before the ball goes in. In
-# seconds of the replay, which is at half speed there. Up to 5.
+# seconds of the video, whose replay is at half speed near the goal (see top.slow_seconds_around). Up to 5.
 thumbnail_seconds_before = 0.4
 
 # The upload to YouTube. Each video stays private until its slot, then goes public.
@@ -522,10 +522,13 @@ shorts_notify_subscribers = false
 goals = 20
 # Each goal shows first from its scorer's view, from this long before it, or from the last kickoff if that was later. From
 # 5 to 60.
-seconds_before = 27.0
-# Then its replay, from this long before it, up to 8, and in slow motion, at half speed, from slow_seconds_before on.
-replay_seconds_before = 3.0
-slow_seconds_before = 1.0
+seconds_before = 15.0
+# Then its replay, from this long before the scorer's last hit, up to 8, but never from before the scorer's view starts.
+# If the game missed that hit, it counts from the goal.
+replay_seconds_before_hit = 4.0
+# The replay is at half speed from this long before to this long after the hit, and the same around the goal. Up to 2.
+# When the two are that close, they are one slow part.
+slow_seconds_around = 0.75
 
 # The vertical shorts for YouTube Shorts, Instagram Reels and TikTok: one per match of a video, made of the goals its
 # player scored in that match, or of a single goal. A match where they scored none gets no short.

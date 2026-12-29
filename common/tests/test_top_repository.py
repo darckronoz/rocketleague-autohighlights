@@ -599,8 +599,10 @@ def test_a_top_youtube_could_not_process_is_told_cleaned_and_never_made_again(ma
     top = tops.next_top(1, 1, LISTED)
     finish(tops, top)
 
+    assert tops.taken_slots(SLOT) == {SLOT}
     tops.mark_upload_failed(top.id, "rejected")
 
+    assert tops.taken_slots(SLOT) == set()
     assert tops.upload_errors([top.id, 99]) == {top.id: (1, "rejected")}
     assert tops.top_counts() == TopCounts(0, 0, 0, 1) and tops.progress(1) is None
     assert tops.processing_uploads() == []

@@ -7,13 +7,14 @@ ALTER TABLE tops ADD COLUMN upload_session_uri TEXT;
 ALTER TABLE tops ADD COLUMN youtube_video_id TEXT CONSTRAINT tops_youtube_video_id_key UNIQUE;
 ALTER TABLE tops ADD COLUMN thumbnail_set BOOLEAN NOT NULL DEFAULT false;
 ALTER TABLE tops ADD COLUMN warning TEXT;
--- After the upload: when YouTube finished processing the top, or why it couldn't, then when its files were deleted.
+-- After the upload: when YouTube finished processing the top, or why it couldn't, which frees its slot, then when its
+-- files were deleted.
 ALTER TABLE tops ADD COLUMN processed_at TIMESTAMPTZ;
 ALTER TABLE tops ADD COLUMN error TEXT;
 ALTER TABLE tops ADD COLUMN cleaned_at TIMESTAMPTZ;
 ALTER TABLE tops ADD CONSTRAINT tops_uploaded_check
     CHECK ((uploaded_at IS NULL) = (youtube_video_id IS NULL)
-           AND (uploaded_at IS NULL OR (publish_at IS NOT NULL AND title IS NOT NULL)));
+           AND (uploaded_at IS NULL OR (title IS NOT NULL AND (publish_at IS NOT NULL OR error IS NOT NULL))));
 ALTER TABLE tops ADD CONSTRAINT tops_processed_check
     CHECK (num_nonnulls(processed_at, error) = 0 OR (num_nonnulls(processed_at, error) = 1 AND uploaded_at IS NOT NULL));
 ALTER TABLE tops ADD CONSTRAINT tops_cleaned_check

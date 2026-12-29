@@ -513,8 +513,10 @@ class TopRepository(Database):
         self._update_top(top_id, "uploaded_at IS NOT NULL AND error IS NULL", "processed_at = now()")
 
     def mark_upload_failed(self, top_id: int, error: str) -> None:
-        """Record that YouTube lost the top or couldn't process it, and why. Its goals and its number stay used."""
-        self._update_top(top_id, "uploaded_at IS NOT NULL AND processed_at IS NULL", "error = %s", error)
+        """Record that YouTube lost the top or couldn't process it, and why, and free its publish slot. Its goals
+        and its number stay used."""
+        self._update_top(top_id, "uploaded_at IS NOT NULL AND processed_at IS NULL", "error = %s, publish_at = NULL",
+                         error)
 
     # --- The cleaner ---
 

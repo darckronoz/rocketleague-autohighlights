@@ -1,6 +1,7 @@
 """Make the video of the "Top 20 goals" in progress, once every goal has its clips: from the last place to the first,
 each goal's clip from its scorer's view, with the boost HUD, then a transition to its slow-motion replay, and the outro
-after the last one. A card with the goal's place and scorer comes in at its start, and stays small in a corner. It saves when each goal starts, for the description and the chapters.
+after the last one. A card with the goal's place and scorer comes in at its start, and stays small in a corner. It saves
+when each goal starts, for the description and the chapters.
 
 It never picks a top or changes its goals: the renderer does (see render_top.py)."""
 

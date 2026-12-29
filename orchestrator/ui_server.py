@@ -250,8 +250,8 @@ class TopInProgress(BaseModel):
 
 
 class Tops(BaseModel):
-    """The "Top 20 goals" videos: whether the runs make them, how many goals wait for the next one and how many it takes,
-    the one in progress or due, and how many YouTube is processing, has, or could not process. `enabled` and
+    """The "Top 20 goals" videos: whether the runs make them, how many goals wait for the next one and how many it
+    takes, the one in progress or due, and how many YouTube is processing, has, or could not process. `enabled` and
     `goals_needed` are None while the settings of the tops have a problem."""
 
     enabled: bool | None
@@ -353,8 +353,8 @@ def problems(error: SettingsError) -> dict[str, list[str]]:
 def create_app(open_matches: OpenMatches, open_shorts: OpenShorts, open_tops: OpenTops, launcher: RunLauncher,
                settings_file: Path = SETTINGS_FILE, example_file: Path = EXAMPLE_FILE, env_file: Path = ENV_FILE,
                page_dir: Path = PAGE_DIR, clock: Callable[[], datetime] = now) -> FastAPI:
-    """The page's server, which reads the DB with `open_matches`, `open_shorts` and `open_tops`, and starts runs and checks with
-    `launcher`."""
+    """The page's server, which reads the DB with `open_matches`, `open_shorts` and `open_tops`, and starts runs and
+    checks with `launcher`."""
     app = FastAPI(title="AutoHighlights orchestrator", docs_url=None, redoc_url=None, openapi_url=None)
     # Only this PC's own names: a page elsewhere can't reach the server through a name of its own that points here.
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=[HOST, "localhost"])

@@ -191,7 +191,8 @@ def open_log(folder: Path, day: date) -> Iterator[logging.Logger]:
 
 def clean_up(run: Run) -> None:
     """Mark uploaded the videos, shorts and tops YouTube finished processing, unless uploads are paused, and stop
-    counting the videos and tops it could not process. Then delete the files that are no longer needed. Raises RunStopped if a step fails."""
+    counting the videos and tops it could not process. Then delete the files that are no longer needed. Raises
+    RunStopped if a step fails."""
     follow_tops(run)
     if not run.uploads_paused:
         check_processing(PROCESSING_CHECK, run)
@@ -305,7 +306,8 @@ def run_batches(videos: int, batch_size: int, run: Run) -> None:
     """Package the shorts earlier runs left, clean up what else they left and ask about the videos waiting for the
     user. Then take batches of up to `batch_size` videos through the stages, cleaning up after each, until `videos`
     videos are on YouTube. A top that is due is made before the next batch, and counts as one video. The videos in
-    progress count too and go first, and a later batch makes up for each one that failed or lost a match. The shorts go up after the videos, and never count toward them.
+    progress count too and go first, and a later batch makes up for each one that failed or lost a match. The shorts go
+    up after the videos, and never count toward them.
 
     The run makes fewer videos, and tells the user why at the end, if the scraper runs out of replays, or once a
     batch sets a video aside for the user or pauses uploads. Raises RunStopped if the run can't go on, and after the
@@ -452,7 +454,8 @@ def run_top_job(run: Run, raw_settings: Mapping[str, Any], check_only: bool = Fa
         if check_only:
             run_checks(run, tuple(TOP_CHECKS.values()))
         elif not make_top(run):
-            if reason := run.tops.set_aside or run.uploads_paused or next((note.reason for note in run.tops.failed), None):
+            lost = next((note.reason for note in run.tops.failed), None)
+            if reason := run.tops.set_aside or run.uploads_paused or lost:
                 raise RunStopped(reason)
             log_goals_waiting(run)
 

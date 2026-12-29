@@ -1,6 +1,6 @@
-"""Mark uploaded the videos, shorts and tops YouTube finished processing. Then upload the next edited video that has a title
-and description to YouTube, scheduled for the next free publish slot, and set its thumbnail. With --shorts-only, only
-upload the next short that waits for it (see shorts.py)."""
+"""Mark uploaded the videos, shorts and tops YouTube finished processing. Then upload the next edited video that has a
+title and description to YouTube, scheduled for the next free publish slot, and set its thumbnail. With --shorts-only,
+only upload the next short that waits for it (see shorts.py)."""
 
 import sys
 import time

@@ -450,12 +450,12 @@ def recount_unprocessed(uploads: StageResult, run: Run) -> None:
 
 
 def check_processing(uploader: Step, run: Run) -> None:
-    """If videos, shorts or tops wait on YouTube's processing and no video waits to be uploaded, run the uploader once more.
-    It marks uploaded those YouTube finished processing, so the cleaner deletes the files of the videos and the tops, and has nothing to
-    upload.
+    """If videos, shorts or tops wait on YouTube's processing and no video waits to be uploaded, run the uploader once
+    more. It marks uploaded those YouTube finished processing, so the cleaner deletes the files of the videos and the
+    tops, and has nothing to upload.
 
-    A temporary failure is tried again after a wait, and a YouTube limit pauses uploads for the run. Raises
-    RunStopped if it fails otherwise and none of them changed, unless only shorts and tops wait: those never stop the run, which
+    A temporary failure is tried again after a wait, and a YouTube limit pauses uploads for the run. Raises RunStopped
+    if it fails otherwise and none of them changed, unless only shorts and tops wait: those never stop the run, which
     tells the user. It also fails when YouTube could not process one, which it marks failed: that is the video's fault,
     and the run goes on.
     """

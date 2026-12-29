@@ -1,6 +1,6 @@
 """Delete the files of every uploaded video and of its matches, which YouTube no longer needs, and mark each video as
-cleaned. Then delete those of every failed video, and those of every match that no video uses: it failed, or its video
-let it go."""
+cleaned. Then delete those of every failed video, those of every match that no video uses: it failed, or its video let it
+go, and those of every top that YouTube finished processing, or could not process."""
 
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from contextlib import AbstractContextManager, contextmanager
@@ -11,6 +11,7 @@ from pathlib import Path
 from autohighlights_common.jobs import JobExit, counted, exit_job, exit_on_error, parse_job_arguments, require_env
 from autohighlights_common.matches import Match, MatchFile, MatchFolder
 from autohighlights_common.repository import MatchRepository
+from autohighlights_common.tops import TopRepository, clip_prefix
 from autohighlights_common.videos import VideoQueue, VideoStatus
 
 FOLDER_ENV = {
@@ -24,7 +25,7 @@ GB = 1024**3
 
 @dataclass(frozen=True)
 class Leftovers:
-    """Files that nothing needs any more, of a video with its matches or of one match."""
+    """Files that nothing needs any more, of a video with its matches, of one match or of a top."""
 
     # What the log calls their owner.
     owner: str
@@ -127,6 +128,21 @@ def unused_match(matches: MatchRepository) -> Iterator[Leftovers | None]:
                         partial(matches.forget_match_files, match_id), "delete its rows in match_files")
 
 
+@contextmanager
+def finished_top(tops: TopRepository, renders_dir: Path) -> Iterator[Leftovers | None]:
+    """The files of the next top YouTube finished processing, or could not process. Its goals stay used."""
+    with tops.claim_finished() as top:
+        if top is None:
+            yield None
+            return
+        # The clips the editor could not use are no longer recorded, but their files may still be there.
+        clips = {*top.clips, *(path.name for path in renders_dir.glob(f"{clip_prefix(top.id)}*") if path.is_file())}
+        yield Leftovers(f"Top:      {top.number}{' (failed)' if top.failed else ''}",
+                        [*(MatchFile(MatchFolder.RENDERS, name) for name in sorted(clips)),
+                         MatchFile(MatchFolder.EDITS, top.video), MatchFile(MatchFolder.THUMBNAILS, top.thumbnail)],
+                        partial(tops.mark_cleaned, top.id), "set its cleaned_at in tops")
+
+
 def files_of(video_id: int, video_matches: Iterable[Match], matches: MatchRepository) -> list[MatchFile]:
     return [*matches.video_files(video_id), *(file for match in video_matches for file in matches.match_files(match.id))]
 
@@ -159,14 +175,15 @@ def report(cleanup: Cleanup) -> None:
     print(f"Freed:    {cleanup.freed / GB:.2f} GB")
 
 
-def total(uploaded: Collection[Cleanup], failed: Collection[Cleanup], unused: Collection[Cleanup]) -> str:
-    """The run's last line: how many videos and matches of each kind it cleaned, and the space it freed."""
+def total(uploaded: Collection[Cleanup], failed: Collection[Cleanup], unused: Collection[Cleanup],
+          tops: Collection[Cleanup]) -> str:
+    """The run's last line: how many videos, matches and tops of each kind it cleaned, and the space it freed."""
     kinds = [(uploaded, "uploaded video", None), (failed, "failed video", None),
-             (unused, "unused match", "unused matches")]
+             (unused, "unused match", "unused matches"), (tops, "top", None)]
     cleaned = [counted(len(cleanups), noun, plural) for cleanups, noun, plural in kinds if cleanups]
     if not cleaned:
         return "Nothing to clean."
-    freed = sum(cleanup.freed for cleanup in [*uploaded, *failed, *unused])
+    freed = sum(cleanup.freed for cleanup in [*uploaded, *failed, *unused, *tops])
     return f"Cleaned:  {', '.join(cleaned)}. {freed / GB:.2f} GB freed"
 
 
@@ -179,11 +196,13 @@ def main() -> None:
             MatchRepository.check_connection()
         print("Ready:    the DB accepts the settings, and the four data folders are there.")
         return
-    with exit_on_error(), MatchRepository.from_env() as matches:
+    with exit_on_error(), MatchRepository.from_env() as matches, TopRepository.from_env() as tops:
         # Taken before deleting anything: this run's deletions can empty a folder.
         empty = empty_folders(folders)
-        cleanups = [clean(partial(claim_next, matches), folders, empty)
-                    for claim_next in (uploaded_video, failed_video, unused_match)]
+        cleanups = [clean(claim_next, folders, empty)
+                    for claim_next in (partial(uploaded_video, matches), partial(failed_video, matches),
+                                       partial(unused_match, matches),
+                                       partial(finished_top, tops, folders[MatchFolder.RENDERS]))]
 
     print(total(*cleanups))
 

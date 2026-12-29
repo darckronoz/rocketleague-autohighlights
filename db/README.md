@@ -99,9 +99,9 @@ A finished short is never changed by a render: a match rendered again gets new g
 
 ## Tops
 
-A top is a "Top 20 goals" video, made of the best goals of the videos already uploaded. `top.goals` in `settings.toml` sets how many it has.
+A top is a "Top 20 goals" video, made of the best goals of the videos already uploaded. `top.goals` in `settings.toml` sets how many it has, and `top.goals_to_pick_from` how many must wait before one is picked. The [orchestrator](../orchestrator/README.md#top-goals) makes it.
 
-A goal is usable once it has points and YouTube has its video, with its thumbnail, even while it processes it. It must be of its match's current `render_token`, and in no top yet. A video that failed gives none. Once there are enough usable goals, the next top takes them all: the best ones get its places, and the rest are its replacements. No later top takes any of them, not even once their match is rendered again.
+A goal is usable once it has points and YouTube has its video, with its thumbnail, even while it processes it. It must be of its match's current `render_token`, and in no top yet. A video that failed gives none. Once `top.goals_to_pick_from` goals are usable, the next top takes them all: the best ones get its places, and the rest are its replacements. No later top takes any of them, not even once their match is rendered again.
 
 From the best goal to the worst:
 1. The goals of the players in `scraper.players`, before anyone else's.
@@ -113,18 +113,21 @@ From the best goal to the worst:
 `tops` holds one row per top, and only one is unfinished at a time: the next one isn't picked until YouTube has it.
 - `number`: its number in the series, from 1.
 - `goal_count`: how many goals it has, as set when it was picked.
-- `video`: the edited video's file name in `folders.edits`, or null until the [editor](../editor/README.md#tops) makes it. The cleaner doesn't delete it yet.
-- `title`, `description` and `thumbnail`: what the video goes to YouTube with, the last one as its file name in `folders.thumbnails`. The [metadata job](../metadata/README.md#tops) saves the three together. Null until then, and again once the top is edited again, as the description gives the time of each goal. The cleaner doesn't delete the thumbnail yet.
+- `video`: the edited video's file name in `folders.edits`, or null until the [editor](../editor/README.md#tops) makes it.
+- `title`, `description` and `thumbnail`: what the video goes to YouTube with, the last one as its file name in `folders.thumbnails`. The [metadata job](../metadata/README.md#tops) saves the three together. Null until then, and again once the top is edited again, as the description gives the time of each goal.
+- `publish_at`, `upload_session_uri`, `youtube_video_id`, `thumbnail_set` and `warning`: its upload, as in `videos`. Its slot is one no video has. The [uploader](../uploader/README.md#tops) writes them.
 - `uploaded_at`: when YouTube got it. Null while it is unfinished.
+- `processed_at` or `error`: when YouTube finished processing it, or why it couldn't. A top with an error frees its slot, but its goals and its number stay used.
+- `cleaned_at`: when the [cleaner](../cleaner/README.md) deleted its files.
 
 `top_goals` holds every goal it took, with or without a place. The pick is saved once, so a retry never changes it.
 - `popularity`: the scorer's position in `scraper.players` when the goal was picked, or null if they weren't in it.
 - `drop_reason`: why the goal can't be used, such as its replay being gone. The next goal takes its place. With no replacement left, the top takes only as many as it needs of the best goals uploaded since, and waits if there are none.
-- `render_attempts`: how many times the [renderer](../renderer/README.md#tops) failed to record it.
+- `render_attempts`: how many times the [renderer](../renderer/README.md#tops) failed to record it, plus how many times the editor could not use one of its clips. At `renderer.max_attempts`, the goal is dropped.
 - `start_seconds`: when the goal starts in the edited video, or null if the video doesn't show it. An edit replaces them all. The description's [chapters](../metadata/README.md#chapters) come from them. A goal that takes the place of a dropped one has none, which tells the editor to make the video again.
 
 `top_clips` holds the clips recorded of each goal, one per `view`: `player`, the scorer's, and `replay`, the slow motion.
-- `video` and `boost`: their file names in `folders.renders`. Only the scorer's view has a boost log. The cleaner doesn't delete them yet.
+- `video` and `boost`: their file names in `folders.renders`. Only the scorer's view has a boost log.
 - `start_to_end`, `goal_to_end` and `stop_to_end`: where the clip starts, has its goal and stops, in seconds counted back from the end of the file.
 - `hit_to_end`: when the scorer last hit the ball before the goal, counted the same way. Only in the scorer's view, and null if the game missed that hit, or if the clip was recorded before this was saved. The replay is planned from it.
 

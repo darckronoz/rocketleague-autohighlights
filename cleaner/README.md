@@ -5,6 +5,7 @@ One-shot job that deletes the files nothing needs any more:
 - of every `uploaded` video and its matches. It marks the video `cleaned`, the last status a video reaches. The [uploader](../uploader/README.md) only sets a video to `uploaded` once YouTube has processed it and has its thumbnail.
 - of every `failed` video and its matches. The video stays `failed`, with its error.
 - of every match that no video uses: a `failed` one, which keeps its error, or a `pending` one whose video let it go. If another video takes that one, it is downloaded and rendered again.
+- of every "Top 20 goals" that YouTube finished processing, or could not process: its clips and their boost logs, its video and its thumbnail (see the [DB](../db/README.md#tops)). Its goals stay used.
 
 On each run it:
 
@@ -25,11 +26,12 @@ On each run it:
 5. Sets the video to `cleaned` and prints how much space it freed. Each video is committed on its own.
 6. Goes back to step 2 until no `uploaded` video is left.
 7. Does the same for each `failed` video, then for each match that no video uses, if they still have files recorded. Instead of changing their status, it deletes those rows, so they aren't taken again.
-8. Prints the total, such as `Cleaned:  3 uploaded videos, 1 failed video, 2 unused matches. 5.50 GB freed`.
+8. Does the same for each top YouTube is done with, and sets its `cleaned_at`. Its clips are those in `top_clips`, of dropped goals too, and any other file in `folders.renders` that starts with `top<top ID>-`, such as a clip the editor could not use.
+9. Prints the total, such as `Cleaned:  3 uploaded videos, 1 failed video, 2 unused matches, 1 top. 5.50 GB freed`.
 
 If there is nothing to clean, it prints `Nothing to clean.` and exits without error.
 
-It deletes nothing else. It leaves alone the files of every other video, `incomplete` and `waiting_for_user` included, the `.partial` work folders, which their jobs clear themselves, and anything in the folders that the two tables do not list.
+It deletes nothing else. It leaves alone the files of every other video, `incomplete` and `waiting_for_user` included, the `.partial` work folders, which their jobs clear themselves, and, but for the clips of a finished top, anything in the folders that the DB does not list.
 
 ## Failures
 

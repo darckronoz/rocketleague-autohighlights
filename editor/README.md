@@ -83,7 +83,7 @@ A failed short isn't tried again: once the cleaner deletes the renders, it can't
 
 ## Tops
 
-`edit_top.py` makes the video of a "Top 20 goals" (see the [DB](../db/README.md#tops)) from the clips the [renderer](../renderer/README.md#tops) recorded. No run of the orchestrator starts it yet: run it with `--job top_edit`, from the `orchestrator` folder:
+`edit_top.py` makes the video of a "Top 20 goals" (see the [DB](../db/README.md#tops)) from the clips the [renderer](../renderer/README.md#tops) recorded. The [orchestrator](../orchestrator/README.md#top-goals) runs it once the clips are recorded. To run only this part, from the `orchestrator` folder:
 
 ```powershell
 .venv-win\Scripts\python run_pipeline.py --job top_edit
@@ -101,7 +101,7 @@ It shows only the part of each clip that the DB says, cut on the exact frame. To
 
 | What went wrong | What happens |
 |---|---|
-| ffmpeg or ffprobe can't read a clip, the clip is too short, or its boost log is missing data or isn't for its players | The clip is forgotten and the job exits with code 1. `--job top` records it again |
+| ffmpeg or ffprobe can't read a clip, the clip is too short, or its boost log is missing data or isn't for its players | The clip is forgotten, which counts as a failed try of its goal, and the job exits with code 1. The renderer records it again, or drops a goal that is out of tries |
 | A clip's file is missing, the clips differ in size or frame rate, or the disk is full | Exit code 78. Nothing is written to the DB |
 | Headless Chromium fails, or ffmpeg was stopped by a signal | Exit code 75. Nothing is written to the DB |
 

@@ -109,15 +109,15 @@ The file is UTF-8 JSON:
 
 ## Tops
 
-`render_top.py` records the clips of a "Top 20 goals" video (see the [DB](../db/README.md#tops)). It is a job of its own, with the same setup and exit codes. No run of the orchestrator starts it yet: run it with `--job top`, from the `orchestrator` folder:
+`render_top.py` records the clips of a "Top 20 goals" video (see the [DB](../db/README.md#tops)). It is a job of its own, with the same setup and exit codes. The [orchestrator](../orchestrator/README.md#top-goals) runs it once a top is due. To run only this part, from the `orchestrator` folder:
 
 ```powershell
-.venv-win\Scripts\python run_pipeline.py --job top
+.venv-win\Scripts\python run_pipeline.py --job top_record
 ```
 
 One run records the whole top, about 19 minutes for 20 goals:
 
-1. It takes the unfinished top, or picks the next one if enough goals wait. If none is due, it says so and exits with 0, without the game or OBS.
+1. It takes the unfinished top, or picks the next one if `top.goals_to_pick_from` goals wait. If none is due, it says so and exits with 0, without the game or OBS.
 2. It takes the best goal that lacks a clip, and every other one of the same match, so each replay loads once. It downloads the replay from ballchasing again, as the cleaner deleted it, into `<folders.renders>/.partial`, which it empties after each match.
 3. It records what each goal lacks, and saves each clip in the DB (`top_clips`) as soon as it is done. A run that stopped goes on from there. A clip whose file is gone is recorded again.
 4. It goes on until every goal has its clips. If goals were dropped and none is left to replace them, it records the rest and says how many more it waits for.
@@ -127,7 +127,7 @@ One run records the whole top, about 19 minutes for 20 goals:
 | Scorer's view | `top<top ID>-<goal ID>-player.mp4`, and its boost log `.boost.csv` | From `top.seconds_before` before the goal, or from the last kickoff if that was later, to 2.9 s after it |
 | Slow-motion replay | `top<top ID>-<goal ID>-replay.mp4` | The director camera, without HUD, from `top.replay_seconds_before_hit` before the scorer's last hit to 2.9 s after the goal, but never from before the scorer's view starts. At half speed for `top.slow_seconds_around` before and after the hit, and before and after the goal |
 
-The [editor](../editor/README.md#tops) makes the video of them, with `--job top_edit`.
+The [editor](../editor/README.md#tops) makes the video of them.
 
 The files hold more than that: the previous play, the camera's run-up, the still picture at the end. They aren't cut. The DB says where to start and stop (`start_to_end`, `stop_to_end`), and where the goal is (`goal_to_end`).
 
@@ -140,6 +140,8 @@ The files hold more than that: the previous play, the camera's run-up, the still
 | The replay is gone from ballchasing (404 or 410), or corrupted | Every goal of its match is dropped from the top |
 | The replay doesn't have the goal on its saved frame, or its scorer | The goal is dropped |
 | The replay didn't load or play, or the goal can't be timed | It counts a try. The goal is dropped after `renderer.max_attempts`. A replay that doesn't load counts one for each of its goals to record |
+| The editor could not use a clip | It counted a try and forgot the clip, so it is recorded again. A goal out of tries is dropped |
+| `top.max_failed_goals` recordings of this run failed for good: a dropped goal counts one, and so does a match whose goals were all dropped at once, unless its replay is gone from ballchasing | Something else is likely at fault, and dropped goals never come back: it stops with exit code 78, and keeps the clips it recorded |
 | The setup, such as the game losing focus (79), less free disk space than `min_free_disk_gb` or than the clips left may take, at 2 GB per minute (78), or ballchasing not answering (75) | Nothing is counted. The next run goes on |
 
 The next best goal takes the place of a dropped one. The matches and videos the goals come from never change.

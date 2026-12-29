@@ -1,12 +1,10 @@
-"""Mark uploaded the videos and shorts YouTube finished processing. Then upload the next edited video that has a title
+"""Mark uploaded the videos, shorts and tops YouTube finished processing. Then upload the next edited video that has a title
 and description to YouTube, scheduled for the next free publish slot, and set its thumbnail. With --shorts-only, only
 upload the next short that waits for it (see shorts.py)."""
 
 import sys
 import time
-from collections.abc import Callable
 from pathlib import Path
-from typing import NoReturn
 
 from autohighlights_common.highlights import HighlightRepository
 from autohighlights_common.jobs import (
@@ -20,57 +18,24 @@ from autohighlights_common.jobs import (
 )
 from autohighlights_common.matches import MatchFolder
 from autohighlights_common.repository import MatchRepository
-from autohighlights_common.settings import UploaderJobSettings, UploaderSettings
+from autohighlights_common.settings import UploaderJobSettings
+from autohighlights_common.tops import TopRepository
 from autohighlights_common.videos import PendingUpload
 
 from shorts import upload_next_short
 from uploads import (
+    JOB_LOCK,
     METADATA_ERRORS,
     confirm_processing,
     exit_on_youtube_error,
+    fail_upload,
     print_publish_time,
+    set_thumbnail,
+    sign_in,
     upload_file,
     youtube_link,
 )
-from youtube import YouTube, YouTubeError, authorized_session, check_sign_in
-
-# Held while a run lasts: one uploader at a time, so two never pick the same slot.
-JOB_LOCK = "uploader"
-# thumbnails.set: YouTube refused the image, or no longer has the video.
-INVALID_IMAGE = "invalidImage"
-VIDEO_NOT_FOUND = "videoNotFound"
-
-
-def fail_upload(matches: MatchRepository, upload: PendingUpload, failure: str) -> NoReturn:
-    matches.mark_video_failed(upload.id, failure)
-    sys.exit(f"Video {upload.label} marked as failed. {failure}")
-
-
-def set_thumbnail(matches: MatchRepository, youtube: YouTube, upload: PendingUpload, youtube_id: str, thumbnail: Path,
-                  settings: UploaderSettings, sleep: Callable[[float], None] = time.sleep) -> str | None:
-    """Give the video its thumbnail. If YouTube refuses the image as many times as the settings try it, the video goes
-    out with one YouTube picks: returns the warning stored with it then. Fails the video if YouTube no longer has it."""
-    tries = settings.thumbnail_tries
-    for attempt in range(1, tries + 1):
-        try:
-            youtube.set_thumbnail(youtube_id, thumbnail)
-        except YouTubeError as error:
-            if error.reason == VIDEO_NOT_FOUND:
-                fail_upload(matches, upload, f"YouTube no longer has it: {error}")
-            if error.reason != INVALID_IMAGE:
-                raise
-            refused = error
-        else:
-            matches.mark_thumbnail_set(upload.id)
-            return None
-        if attempt < tries:
-            print(f"Retrying: YouTube refused the thumbnail: {refused}. Try {attempt + 1} of {tries} in "
-                  f"{settings.thumbnail_retry_seconds} s.", flush=True)
-            sleep(settings.thumbnail_retry_seconds)
-    warning = (f"YouTube refused the thumbnail {counted(tries, 'time')}, so the video goes public with one YouTube "
-               f"picks: {refused}")
-    matches.skip_thumbnail(upload.id, warning)
-    return warning
+from youtube import YouTube, YouTubeError, check_sign_in
 
 
 def saved_file(matches: MatchRepository, upload: PendingUpload, folder: MatchFolder, directory: Path) -> Path | None:
@@ -129,9 +94,7 @@ def main() -> None:
     thumbnails_dir = Path(require_env("THUMBNAILS_DIR"))
     shorts_dir = Path(require_env("SHORTS_DIR"))
     skip = shorts_to_skip()
-    session = authorized_session(
-        require_env("YOUTUBE_CLIENT_ID"), require_env("YOUTUBE_CLIENT_SECRET"), require_env("YOUTUBE_REFRESH_TOKEN"),
-    )
+    session = sign_in()
     if arguments.check:
         with exit_on_error(), exit_on_youtube_error():
             MatchRepository.check_connection()
@@ -141,7 +104,7 @@ def main() -> None:
     youtube = YouTube(session)
 
     with (exit_on_error(), exit_on_youtube_error(), MatchRepository.from_env() as matches,
-          HighlightRepository.from_env() as shorts):
+          HighlightRepository.from_env() as shorts, TopRepository.from_env() as tops):
         if not matches.try_lock(JOB_LOCK):
             print("Another uploader is running.")
             return
@@ -150,12 +113,13 @@ def main() -> None:
             return
         failed = confirm_processing(matches, youtube)
         failed_shorts = confirm_processing(shorts, youtube)
+        failed_tops = confirm_processing(tops, youtube)
         upload_next(matches, youtube, settings, edits_dir, thumbnails_dir)
 
-    if failed or failed_shorts:
-        kinds = [counted(count, noun) for count, noun in ((failed, "video"), (failed_shorts, "short")) if count]
-        sys.exit(f"{' and '.join(kinds)} marked as failed: YouTube could not process "
-                 f"{'it' if failed + failed_shorts == 1 else 'them'}.")
+    if total := failed + failed_shorts + failed_tops:
+        kinds = [counted(count, noun)
+                 for count, noun in ((failed, "video"), (failed_shorts, "short"), (failed_tops, "top")) if count]
+        sys.exit(f"{' and '.join(kinds)} marked as failed: YouTube could not process {'it' if total == 1 else 'them'}.")
 
 
 if __name__ == "__main__":

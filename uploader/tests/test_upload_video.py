@@ -8,7 +8,8 @@ from autohighlights_common.settings import UploaderJobSettings, UploaderSettings
 from autohighlights_common.testing import example_settings
 from autohighlights_common.videos import PendingUpload
 
-from upload_video import main, saved_file, set_thumbnail
+from upload_video import main, saved_file
+from uploads import set_thumbnail
 from youtube import YouTubeError
 
 SETTINGS = example_settings(UploaderJobSettings).uploader
@@ -33,7 +34,7 @@ class FakeMatches:
     def skip_thumbnail(self, video_id: int, warning: str) -> None:
         self.calls.append(("skip_thumbnail", video_id, warning))
 
-    def mark_video_failed(self, video_id: int, error: str) -> None:
+    def mark_upload_failed(self, video_id: int, error: str) -> None:
         self.calls.append(("failed", video_id, error))
 
 

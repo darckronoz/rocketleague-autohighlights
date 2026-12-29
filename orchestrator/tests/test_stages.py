@@ -390,7 +390,7 @@ def test_run_stage_renders_the_match_again_when_the_user_fixed_what_the_renderer
     assert question.startswith(f"The renderer needs you for match {rendered}:\n\n{LOST_FOCUS}\n\n")
     assert buttons == Buttons.CANCEL_TRY_CONTINUE
     assert user.timeouts == [timedelta(minutes=5)]
-    assert f"Trying {rendered} again, as you chose." in caplog.messages
+    assert f"Trying match {rendered} again, as you chose." in caplog.messages
 
 
 def test_run_stage_waits_for_the_user_as_long_as_the_run_settings_say(log):

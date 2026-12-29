@@ -1,11 +1,11 @@
 # Uploader
 
-One-shot job that uploads one `edited` video to YouTube, scheduled to go public in the next free publish slot, and sets its thumbnail. A later run marks it `uploaded` once YouTube has finished processing the video. With `--shorts-only`, it uploads one short instead (see [Shorts](#shorts)). From then on its files and those of its matches are not needed, and the [cleaner](../cleaner/README.md) deletes them. A video scheduled to go public later still counts as uploaded: there is no `scheduled` or `published` status.
+One-shot job that uploads one `edited` video to YouTube, scheduled to go public in the next free publish slot, and sets its thumbnail. A later run marks it `uploaded` once YouTube has finished processing the video. With `--shorts-only`, it uploads one short instead (see [Shorts](#shorts)). A script of its own uploads the "Top 20 goals" videos (see [Tops](#tops)). From then on its files and those of its matches are not needed, and the [cleaner](../cleaner/README.md) deletes them. A video scheduled to go public later still counts as uploaded: there is no `scheduled` or `published` status.
 
 On each run it:
 
 1. Takes a DB lock, so only one uploader runs at a time and two never pick the same slot. If another uploader holds it, it prints a message and exits without error.
-2. Asks YouTube, in one request per 50 videos, how processing went for every video whose upload and thumbnail an earlier run finished, then for every short that is `processing`:
+2. Asks YouTube, in one request per 50 videos, how processing went for every video whose upload and thumbnail an earlier run finished, then for every short that is `processing`, and every top:
    - `processed`: sets the video or short to `uploaded`.
    - still processing: leaves it for a later run.
    - `failed`, `rejected` or `deleted` (YouTube no longer has it): sets it to `failed` with YouTube's reason in `error`, and frees its slot.
@@ -37,7 +37,7 @@ An upload costs 1 unit of the project's upload quota (100 a day), setting the th
 
 ## The limit of uploads
 
-YouTube limits how many videos a channel uploads in a day, apart from the API's quota, and doesn't say how many: on 2026-12-09 it refused one with `uploadLimitExceeded` after 10 in 24 hours. So `max_uploads_in_24_hours` (10 in the example) is the most the uploader sends in any 24 hours, videos and shorts together. It counts them by `uploaded_at` in the DB, which YouTube getting the whole file sets, even if YouTube then fails to process it. It doesn't see what you upload by hand, nor what it uploaded before 2026-12-23.
+YouTube limits how many videos a channel uploads in a day, apart from the API's quota, and doesn't say how many: on 2026-12-09 it refused one with `uploadLimitExceeded` after 10 in 24 hours. So `max_uploads_in_24_hours` (10 in the example) is the most the uploader sends in any 24 hours, videos, shorts and tops together. It counts them by `uploaded_at` in the DB, which YouTube getting the whole file sets, even if YouTube then fails to process it. It doesn't see what you upload by hand, nor what it uploaded before 2026-12-23.
 
 At the limit, the job exits with code 76 before it sends anything, and says when the next upload fits. A stopped upload keeps its session until then. One that had already finished is recorded all the same.
 
@@ -55,6 +55,23 @@ It resumes, starts again with a new slot and exits as a video's upload does (see
 
 - YouTube refuses its title or description, or can't process it.
 - Its file isn't in `ready/`: you deleted its package, so you don't want it uploaded. If `ready/` itself isn't there, `folders.shorts` is likely wrong: the job exits with code 78 and the short stays `ready`.
+
+## Tops
+
+`upload_top.py` uploads the "Top 20 goals" in progress (see the [DB](../db/README.md#tops)), once it has its title, description and thumbnail. The [orchestrator](../orchestrator/README.md#top-goals) runs it. To run only this part, from the `orchestrator` folder:
+
+```powershell
+.venv-win\Scripts\python run_pipeline.py --job top_upload
+```
+
+It works as a video's upload, with the same settings, limit, retries and thumbnail. It takes the next free slot of `slots`, which videos and tops share. As soon as YouTube has it, the top can't change any more, and the next one can be picked. A normal run of the job then sees when YouTube processed it.
+
+What differs is how it fails:
+
+- **YouTube refuses its title or description**: they are forgotten and the job exits with code 78. Change `[metadata.top]` in `settings.toml`: the next run makes them again.
+- **YouTube can't process it, or loses it**: the reason is saved in its `error`, and its slot is free. Its goals and its number stay used.
+- **Its video or thumbnail is missing from its folder**: exit code 78, before anything is sent.
+- **Another uploader is running**: exit code 75.
 
 ## Failures
 

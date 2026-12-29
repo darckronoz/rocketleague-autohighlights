@@ -104,6 +104,10 @@ class FakeTops:
     def clips(self, top_id):
         return self.saved
 
+    def add_render_attempt(self, event_id):
+        self.calls.append(("failed try", event_id))
+        return 1
+
     def forget_clip(self, event_id, view):
         self.calls.append(("forget", event_id, view))
 
@@ -190,7 +194,7 @@ def test_the_starts_are_exact_however_many_goals_come_before(folders):
     (None, {}, "No top is in progress."),
     (replace(TOP, goal_count=3), CLIPS, "Top 2 waits for 1 more goal."),
     (TOP, {key: each for key, each in CLIPS.items() if key != (11, ClipView.REPLAY)},
-     "Top 2 waits for 1 clip: --job top records them."),
+     "Top 2 waits for 1 clip: --job top_record records them."),
 ])
 def test_a_top_that_is_not_ready_is_not_edited(tops, folders, monkeypatch, capsys, top, clips, reason):
     tops.top, tops.saved = top, clips
@@ -221,8 +225,8 @@ def test_a_clip_at_fault_is_forgotten_so_it_is_recorded_again(tops, folders, mon
         run_job(monkeypatch)
 
     assert f"The {view} clip of goal #2 can't be used" in stopped.value.code and reason in stopped.value.code
-    assert "Run --job top" in stopped.value.code
-    assert tops.calls == [("forget", 12, view)]
+    assert "Run --job top_record" in stopped.value.code
+    assert tops.calls == [("failed try", 12), ("forget", 12, view)]
     assert not (folders[1] / "top-4.mp4").exists()
 
 
@@ -232,7 +236,7 @@ def test_a_clip_shorter_than_the_part_to_show_is_forgotten(tops, folders, monkey
     with pytest.raises(SystemExit, match="too short"):
         run_job(monkeypatch)
 
-    assert tops.calls == [("forget", 12, ClipView.REPLAY)]
+    assert tops.calls == [("failed try", 12), ("forget", 12, ClipView.REPLAY)]
 
 
 def missing(renders: Path) -> None:

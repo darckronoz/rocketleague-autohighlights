@@ -17,7 +17,7 @@ On each run it:
 5. Starts the [LLM](../llm/README.md) that writes the titles and descriptions, and downloads its model if it isn't there yet. If it can't, the run goes on without it. Then makes sure each job is ready: it runs each job's own check of its settings and of what it uses, such as ballchasing, YouTube, Rocket League and OBS. If anything is not ready, the run doesn't start. See [Ready to run](#ready-to-run).
 6. With `shorts.enabled`, gives the shorts that earlier runs left their packages (see [Shorts](#shorts)). Then cleans up what earlier runs left, with the same two steps it runs after each batch (11 and 12): the uploader marks `uploaded` the earlier videos YouTube has finished processing, then the cleaner deletes their files. So the last batch's files are gone before the new batch is rendered.
 7. If earlier runs set videos aside until you fix what a render needs, asks you whether to put them back in line. See [When it needs you](#when-it-needs-you).
-8. Works out the next batch: as many videos as are still to make, up to `run.batch_size`. It logs `Batch <n>: <made> of <N> videos on YouTube so far.` The videos in progress fill the batch first (see [How many videos](#how-many-videos)).
+8. With `top.enabled`, makes the "Top 20 goals" video that is due, if any, before the batch (see [Top goals](#top-goals)). It counts as a video. Then works out the next batch: as many videos as are still to make, up to `run.batch_size`. It logs `Batch <n>: <made> of <N> videos on YouTube so far.` The videos in progress fill the batch first (see [How many videos](#how-many-videos)).
 9. If the videos in progress don't fill the batch, runs the [scraper](../scraper/README.md) and asks it for the rest. It first finds another match for each video that lost one, then the replays of new videos, whose matches become `ready`. If it finds fewer, no listed player has enough replays for another video for now: the run asks it for no more, except to repair a video that loses a match later, and finishes the videos it has. Once there is no video to work on, the run ends with `Nothing waits for any stage.`
 10. Takes the batch through the stages. The first two run their job once per match, and the others once per video. A stage ends once no video of the batch waits for it:
 
@@ -32,10 +32,10 @@ On each run it:
    With `shorts.enabled`, the editor makes each video's shorts before the video, and the rendered shorts get their packages just before the upload stage, even if it is skipped. The ready ones are uploaded after each video (see [Shorts](#shorts)).
 
    Each upload goes public at the next free slot in `uploader.slots` (see the uploader's README). Once YouTube takes no more uploads, the upload stage is skipped for the rest of the run.
-11. Runs the uploader once more if videos or shorts wait on YouTube's processing and no video waits to be uploaded, so it has nothing to upload. It marks `uploaded` those YouTube has finished processing. This step is skipped while uploads are paused. A video of this run that YouTube could not process stops counting toward the videos, so a later batch makes another.
+11. Runs the uploader once more if videos, shorts or tops wait on YouTube's processing and no video waits to be uploaded, so it has nothing to upload. It marks `uploaded` those YouTube has finished processing. This step is skipped while uploads are paused. A video of this run that YouTube could not process stops counting toward the videos, so a later batch makes another.
 12. Runs the [cleaner](../cleaner/README.md), which deletes the files of every `uploaded` and every `failed` video, and of the matches that no video uses. What failed keeps its status and its error.
 13. Goes back to step 8 until the videos asked for are on YouTube. It starts no more batches once a batch set a video aside for you or paused uploads, and it stops if the renderer failed too many matches (see [How it follows the jobs](#how-it-follows-the-jobs)). Then it logs `Videos on YouTube: <made> of <N>.`
-14. Logs a summary: how many matches or videos each stage got through in the whole run, each one that failed with its error, each video set aside for you with why, each warning, and why uploads were paused. Then the shorts, on a line of their own.
+14. Logs a summary: how many matches or videos each stage got through in the whole run, each one that failed with its error, each video set aside for you with why, each warning, and why uploads were paused. Then the shorts, on a line of their own, the tops on YouTube, and how many goals wait for the next one.
 15. If something needs you, shows it in a pop-up. See [When it needs you](#when-it-needs-you).
 
 Each Docker job rebuilds its image before it runs, so it runs the current code.
@@ -141,6 +141,18 @@ Shorts: 3 processing on YouTube, 1 failed, 1 skipped (no eligible goals).
   Short v12-m31-0a1b2c3d failed at the render stage: <its error>
 ```
 
+### Top goals
+
+With `top.enabled`, a run also makes the "Top 20 goals" videos, from the best goals of the videos already uploaded. You start nothing: a top is due once `top.goals_to_pick_from` goals wait for one (see the [DB](../db/README.md#tops)).
+
+- **When**: before the first batch, then again before each later one. A top that becomes due with the last video of a run is made first by the next run.
+- **It counts as one video** of `--videos`, takes the next free one of the videos' slots, and counts toward the limit of 24 hours.
+- **How**: four jobs, logged as `[top_record]` ([renderer](../renderer/README.md#tops)), `[top_edit]` ([editor](../editor/README.md#tops)), `[top_metadata]` ([metadata](../metadata/README.md#tops)) and `[top_upload]` ([uploader](../uploader/README.md#tops)). The DB says what the top needs next, so a run goes on where a stopped one was. Then the ready shorts go up, and the clean-up runs. A top of 20 takes about 40 minutes and its upload.
+- **A top never stops the run.** After a temporary error (75), its job runs again after each wait of `run.retry_waits_seconds`. If the last try fails too, or at once with any other error, the top is left for the next run, and this one goes on with the videos. The same once `top.max_failed_goals` of its recordings failed for good, or the editor could not use that many clips.
+- **When the recording needs you**, the same pop-up asks (see [When it needs you](#when-it-needs-you)). **Continue**, or no answer in time, leaves the top for the next run and goes on with the videos.
+- **Once uploads are paused**, a finished top waits for the next run to upload it, and this run ends, as with a video.
+- **If YouTube can't process it**, it stops counting, its files are cleaned, and the pop-up at the end says so. Its goals and its number stay used: the next top needs new goals.
+
 ### When it needs you
 
 The orchestrator reaches you with Windows pop-ups. A question waits `run.answer_timeout_minutes` for an answer (5 in the example). Without one, the run goes on as described below, so a run that nobody watches, overnight for example, never gets stuck.
@@ -161,6 +173,7 @@ The orchestrator reaches you with Windows pop-ups. A question waits `run.answer_
 - videos set aside for you
 - warnings, such as a video that went public with a thumbnail YouTube picked, because YouTube refused the one the metadata job made, or a title that came from `settings.toml`, because the LLM gave nothing usable
 - shorts that failed or were set aside, and why
+- a top that failed, was left for the next run or lacks goals, and why
 
 This pop-up doesn't hold the run, and it is not in front of other windows, so it never takes the focus from Rocket League. It stays until you close it. Ctrl+C shows no pop-up.
 
@@ -313,12 +326,14 @@ For developers: `--job <name>` runs one job once, with the settings of `settings
 .venv-win\Scripts\python run_pipeline.py --job shorts           # makes the shorts of the next video waiting for its edit
 .venv-win\Scripts\python run_pipeline.py --job shorts_metadata  # packages the oldest rendered short
 .venv-win\Scripts\python run_pipeline.py --job shorts_upload    # uploads the oldest ready short to YouTube
-.venv-win\Scripts\python run_pipeline.py --job top              # records the clips of the top in progress, or of the next one
-.venv-win\Scripts\python run_pipeline.py --job top_edit         # makes the video of the top in progress
-.venv-win\Scripts\python run_pipeline.py --job top_metadata     # makes its title, description and thumbnail
+.venv-win\Scripts\python run_pipeline.py --job top              # makes the whole top in progress, or the next one if it is due, and uploads it
+.venv-win\Scripts\python run_pipeline.py --job top_record       # only records its clips
+.venv-win\Scripts\python run_pipeline.py --job top_edit         # only makes its video
+.venv-win\Scripts\python run_pipeline.py --job top_metadata     # only makes its title, description and thumbnail
+.venv-win\Scripts\python run_pipeline.py --job top_upload       # only uploads it
 ```
 
-The jobs are `scraper`, `downloader`, `renderer`, `editor`, `metadata`, `uploader` and `cleaner`, then `shorts`, `shorts_metadata` and `shorts_upload` (the editor, the metadata job and the uploader for the shorts only, which need `shorts.enabled`), and `top` (the renderer for the clips of a "Top 20 goals" video, see [its README](../renderer/README.md#tops)), `top_edit` (the editor for that video, see [its README](../editor/README.md#tops)) and `top_metadata` (the metadata job for its title, description and thumbnail, see [its README](../metadata/README.md#tops)). A job takes the first match or video in line for it, as in a run. The scraper needs `--count N`, how many videos to find the replays of. `--videos` doesn't go with `--job`.
+The jobs are `scraper`, `downloader`, `renderer`, `editor`, `metadata`, `uploader` and `cleaner`, then `shorts`, `shorts_metadata` and `shorts_upload` (the editor, the metadata job and the uploader for the shorts only, which need `shorts.enabled`), then `top_record`, `top_edit`, `top_metadata` and `top_upload`, each a part of a "Top 20 goals" video, and `top`, which does what the top still lacks. `top` works as in a run, even with `top.enabled` off: it tries again after a temporary error, and asks you with a pop-up. If no top is due, it says how many goals wait. With `--check`, it checks its four parts. A job takes the first match or video in line for it, as in a run. The scraper needs `--count N`, how many videos to find the replays of. `--videos` doesn't go with `--job`.
 
 ## UI
 
@@ -336,6 +351,7 @@ The page shows:
 - **Run**: whether a run, a check (`--check`) or a job (`--job`) is in progress, wherever it was started: the page, a console or Task Scheduler. For one in progress: when it started, and the step it started last, such as `Rendering match 2 of 5: <id> of video 12 (Zen)`, with how long ago. For a run, also its batch, and the videos on YouTube so far of the videos asked for. When a pop-up waits for your answer, the page shows its question: answer it in the pop-up on the desktop. The page refreshes every 3 s.
 - **Matches and videos**: how many matches wait for the download and the render, and how many videos for each later stage. How many videos YouTube is still processing, and how many are uploaded, cleaned, waiting for you, waiting for a match to replace one they lost, and failed. How many matches failed, and how many replays the scraper may use are saved until their player has enough for a video, or — while `[scraper]` has a problem.
 - **Shorts**: how many wait to be made, wait for their package, wait for their upload, are processing on YouTube, and are uploaded. How many are blocked: they were never made, and their video is past its edit. How many were skipped or failed, by reason. Then the last 20 with a package, on YouTube or not, newest first, with their title and folder, without those whose folder you deleted.
+- **Top goals**: what the top in progress needs next, or how many goals the next one takes. How many goals wait for it, and how many tops are processing on YouTube, uploaded, or failed.
 - **Settings**: every setting of `settings.toml`, by section. A list, such as `metadata.titles.hooks` or `uploader.slots`, takes one item per line.
 
 **Start** runs `run_pipeline.py --videos N`, with N the number in the box, which is `run.video_count` at first. It first checks the settings and `.env` as the run does, and lists what is wrong instead of starting. It is disabled while a run, check or job is in progress. Then the run goes as it does from a console: it makes sure everything is ready, its questions and its end pop-up show on the desktop, and it writes the day's log. It runs in the background, without a console window, so it opens no window that would take the focus from Rocket League, and it goes on when you stop the page or close its console. Opened again, the page shows it.
@@ -376,7 +392,7 @@ Every value a job can change lives in `settings.toml` at the repo root, which gi
 | `[metadata.shorts]` | The shorts' text when the LLM writes nothing usable: the titles for one goal and for several goals, all from one match, and the caption. Also the longest name a title shows and what shows instead (see [metadata](../metadata/README.md#shorts)) |
 | `[metadata.top]` | The title, the description and the thumbnail's texts of the "Top 20 goals" videos, and how long before the goal the thumbnail's frame is (see [metadata](../metadata/README.md#tops)). The texts must fit YouTube's limits with `top.goals` goals |
 | `[uploader]` | The publishing schedules of the videos and of the shorts, the YouTube fields, the most uploads in 24 hours, and the upload and thumbnail retries |
-| `[top]` | The "Top 20 goals" videos: how many goals one has, which is also how many must wait for the next one to be picked (see the [DB](../db/README.md#tops)), and how much of each goal its clips show. No run makes them yet: `--job top` records their clips (see the [renderer](../renderer/README.md#tops)), `--job top_edit` makes the video (see the [editor](../editor/README.md#tops)), and `--job top_metadata` its title, description and thumbnail |
+| `[top]` | The "Top 20 goals" videos (see [Top goals](#top-goals)): whether runs make them, how many goals one has, how many must wait for one to be due, when a run gives up on one, and how much of each goal its clips show (see the [renderer](../renderer/README.md#tops)) |
 | `[shorts]` | The vertical shorts, one per match, off to start: how long a short lasts, each play's window around its goal, the shortest build-up, the gap after the previous goal, the size and the highest frame rate, the label and its safe margins, the encoding, the sound's fades, and how many times a short is tried (see the [editor](../editor/README.md#shorts)) |
 
 `settings.toml` must list every setting. Before anything else, a run, `--check` and `--job` read it and list each setting that is missing, unknown or invalid, such as `editor.crf` over 51, a title phrase without `{name}` or a slot that is not `HH:MM`, and don't start until each one is fixed. A whole section missing, as when a new one comes with an update, says to copy it from `settings.example.toml`: nothing writes to `settings.toml` but you and the page's Save. Then the run passes each job the sections it reads, through its environment, and the folders as absolute paths.

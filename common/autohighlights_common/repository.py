@@ -4,6 +4,7 @@ from collections.abc import Collection, Iterator, Sequence
 from contextlib import contextmanager
 from datetime import datetime
 
+import psycopg
 from psycopg.types.json import Jsonb
 
 from autohighlights_common.database import Database
@@ -436,9 +437,8 @@ class MatchRepository(Database):
         return PendingUpload(row[0], Player.from_dict(row[1]), *row[2:]) if row else None
 
     def taken_slots(self, since: datetime) -> set[datetime]:
-        """The publish times reserved at or after `since`."""
-        rows = self._connection.execute("SELECT publish_at FROM videos WHERE publish_at >= %s", (since,)).fetchall()
-        return {publish_at for (publish_at,) in rows}
+        """The publish times reserved at or after `since`, for the videos and for the tops, which share their slots."""
+        return taken_slots(self._connection, since)
 
     def start_upload(self, video_id: int, publish_at: datetime, session_uri: str) -> None:
         self._update_video(video_id, "publish_at = %s, upload_session_uri = %s", publish_at, session_uri)
@@ -452,12 +452,14 @@ class MatchRepository(Database):
                            youtube_id)
 
     def recent_uploads(self, since: datetime) -> list[datetime]:
-        """When YouTube got each video and each short uploaded after `since`, earliest first."""
+        """When YouTube got each video, short and top uploaded after `since`, earliest first."""
         rows = self._connection.execute(
             """
             SELECT uploaded_at FROM videos WHERE uploaded_at > %(since)s
             UNION ALL
             SELECT uploaded_at FROM shorts WHERE uploaded_at > %(since)s
+            UNION ALL
+            SELECT uploaded_at FROM tops WHERE uploaded_at > %(since)s
             ORDER BY uploaded_at
             """,
             {"since": since},
@@ -565,6 +567,19 @@ class MatchRepository(Database):
     def _update_video(self, video_id: int, changes: str, *params) -> None:
         if self._connection.execute(f"UPDATE videos SET {changes} WHERE id = %s", (*params, video_id)).rowcount != 1:
             raise LookupError(f"Video {video_id} does not exist.")
+
+
+def taken_slots(connection: psycopg.Connection, since: datetime) -> set[datetime]:
+    """The publish times that the videos and the tops reserved at or after `since`."""
+    rows = connection.execute(
+        """
+        SELECT publish_at FROM videos WHERE publish_at >= %(since)s
+        UNION ALL
+        SELECT publish_at FROM tops WHERE publish_at >= %(since)s
+        """,
+        {"since": since},
+    ).fetchall()
+    return {publish_at for (publish_at,) in rows}
 
 
 def _ids(videos: Collection[int] | None) -> tuple[list[int] | None, list[int] | None]:

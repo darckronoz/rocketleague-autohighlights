@@ -8,6 +8,7 @@ import pytest
 
 from autohighlights_common.jobs import JobExit
 from autohighlights_common.matches import Match, MatchFile, MatchFolder, MatchProgress, MatchStatus, Player
+from autohighlights_common.tops import FinishedTop
 from autohighlights_common.videos import Video, VideoQueue, VideoStatus
 
 from clean_files import (
@@ -19,6 +20,7 @@ from clean_files import (
     delete_files,
     empty_folders,
     failed_video,
+    finished_top,
     load_folders,
     total,
     unused_match,
@@ -257,12 +259,61 @@ def test_stops_with_setup_when_a_file_is_in_a_folder_that_was_empty(folders, mat
     assert f"Check RENDERS_HOST_DIR. If you deleted its files by hand, {hint} yourself." in capsys.readouterr().err
 
 
+class FakeTops:
+    """Top 1, which YouTube is done with, until it is cleaned."""
+
+    def __init__(self, failed: bool = False):
+        self.top: FinishedTop | None = FinishedTop(1, 1, failed, ("top1-7-player.mp4", "top1-7-player.boost.csv"),
+                                                   "top-1.mp4", "top-1.png")
+
+    @contextmanager
+    def claim_finished(self) -> Iterator[FinishedTop | None]:
+        yield self.top
+
+    def mark_cleaned(self, top_id: int) -> None:
+        self.top = None
+
+
+def write_top(folders: dict[MatchFolder, Path]) -> set[str]:
+    """The files of top 1, with those of a clip that is no longer recorded, and those of others. Returns the others."""
+    for name in ("top1-7-player.mp4", "top1-7-player.boost.csv", "top1-8-replay.mp4"):
+        write(folders[MatchFolder.RENDERS] / name, 4)
+    write(folders[MatchFolder.EDITS] / "top-1.mp4", 4)
+    write(folders[MatchFolder.THUMBNAILS] / "top-1.png", 4)
+    others = {"top12-7-player.mp4", f"{MATCH}.mp4"}
+    for name in others:
+        write(folders[MatchFolder.RENDERS] / name, 4)
+    return others
+
+
+@pytest.mark.parametrize(("failed", "owner"), [(False, "Top:      1\n"), (True, "Top:      1 (failed)\n")])
+def test_a_top_youtube_is_done_with_is_cleaned_once_with_every_clip(folders, capsys, failed, owner):
+    others, tops = write_top(folders), FakeTops(failed)
+
+    cleanups = clean(partial(finished_top, tops, folders[MatchFolder.RENDERS]), folders, set())
+
+    assert [cleanup.freed for cleanup in cleanups] == [20] and tops.top is None
+    assert left(folders) == others
+    assert capsys.readouterr().out.startswith(owner)
+
+
+def test_a_top_stays_as_it_was_when_a_folder_was_empty(folders, capsys):
+    write_top(folders)
+    everything, tops = left(folders), FakeTops()
+
+    with pytest.raises(SystemExit) as exited:
+        clean(partial(finished_top, tops, folders[MatchFolder.RENDERS]), folders, {MatchFolder.EDITS})
+
+    assert exited.value.code == JobExit.SETUP and left(folders) == everything and tops.top
+    assert "set its cleaned_at in tops yourself" in capsys.readouterr().err
+
+
 @pytest.mark.parametrize(("sizes", "line"), [
-    (([], [], []), "Nothing to clean."),
-    (([GB], [], []), "Cleaned:  1 uploaded video. 1.00 GB freed"),
-    (([GB, GB, GB], [GB // 2], [GB, GB]),
-     "Cleaned:  3 uploaded videos, 1 failed video, 2 unused matches. 5.50 GB freed"),
-    (([], [], [GB]), "Cleaned:  1 unused match. 1.00 GB freed"),
+    (([], [], [], []), "Nothing to clean."),
+    (([GB], [], [], []), "Cleaned:  1 uploaded video. 1.00 GB freed"),
+    (([GB, GB, GB], [GB // 2], [GB, GB], [GB]),
+     "Cleaned:  3 uploaded videos, 1 failed video, 2 unused matches, 1 top. 6.50 GB freed"),
+    (([], [], [GB], []), "Cleaned:  1 unused match. 1.00 GB freed"),
 ])
 def test_total_counts_each_kind_and_the_space_freed(sizes, line):
     assert total(*([Cleanup(deleted={Path(f"file{index}"): size}) for index, size in enumerate(of_kind)]

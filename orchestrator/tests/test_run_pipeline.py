@@ -815,7 +815,8 @@ def test_stop_without_log_says_why_in_the_result_too(tmp_path, capsys):
 
 def test_the_jobs_are_every_job_in_the_order_of_the_pipeline():
     assert JOBS == ("scraper", "downloader", "renderer", "editor", "metadata", "uploader", "cleaner", "shorts",
-                    "shorts_metadata", "shorts_upload", "top", "top_edit", "top_metadata")
+                    "shorts_metadata", "shorts_upload", "top_record", "top_edit", "top_metadata", "top_upload",
+                    "top")
 
 
 @pytest.mark.parametrize("job", ["downloader", "editor", "metadata", "uploader", "cleaner", "shorts",
@@ -912,11 +913,11 @@ def test_the_shorts_jobs_run_their_job_for_the_shorts_only(job, service, script)
     assert check.command[-5:] == (service, "python", script, "--shorts-only", CHECK)
 
 
-def test_the_top_job_runs_the_renderer_s_own_script_for_the_tops():
-    step, check = job_run_step("top", None, False), job_run_step("top", None, True)
+def test_the_top_record_job_runs_the_renderer_s_own_script_for_the_tops():
+    step, check = job_run_step("top_record", None, False), job_run_step("top_record", None, True)
 
-    assert (step.name, step.folder, step.command[-1]) == ("top", REPO_DIR / "renderer", "render_top.py")
-    assert (check.name, check.command[-2:]) == ("top", ("render_top.py", CHECK))
+    assert (step.name, step.folder, step.command[-1]) == ("top_record", REPO_DIR / "renderer", "render_top.py")
+    assert (check.name, check.command[-2:]) == ("top_record", ("render_top.py", CHECK))
 
 
 def test_the_top_edit_job_runs_the_editor_s_own_script_for_the_tops():
@@ -935,8 +936,17 @@ def test_the_top_metadata_job_runs_the_metadata_job_s_own_script_for_the_tops():
     assert (check.name, check.command[-3:]) == ("top_metadata", ("python", "top_metadata.py", CHECK))
 
 
+def test_the_top_upload_job_runs_the_uploader_s_own_script_for_the_tops():
+    step, check = job_run_step("top_upload", None, False), job_run_step("top_upload", None, True)
+
+    assert (step.name, step.folder) == ("top_upload", REPO_DIR / "uploader")
+    assert step.command[-3:] == ("uploader", "python", "upload_top.py")
+    assert (check.name, check.command[-3:]) == ("top_upload", ("python", "upload_top.py", CHECK))
+
+
 def test_the_checks_of_a_run_leave_out_the_jobs_of_the_shorts_and_the_tops():
-    assert not ({"shorts", "shorts_metadata", "shorts_upload", "top", "top_edit", "top_metadata"}
+    assert not ({"shorts", "shorts_metadata", "shorts_upload", "top_record", "top_edit", "top_metadata",
+                 "top_upload"}
                 & {step.name for step in CHECKS})
 
 

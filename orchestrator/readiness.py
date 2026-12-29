@@ -68,6 +68,12 @@ def check_ready(run: Run, checks: Sequence[Step] = CHECKS, llm_required: bool = 
         start_llm(run, llm_required)
     except RunStopped as error:
         problems.append(str(error))
+    run_checks(run, checks, problems)
+
+
+def run_checks(run: Run, checks: Sequence[Step], problems: Sequence[str] = ()) -> None:
+    """Run each check, as `check_ready` does after it started the LLM, which left `problems`."""
+    problems = list(problems)
     for step in checks:
         try:
             result = run_job(step, run)

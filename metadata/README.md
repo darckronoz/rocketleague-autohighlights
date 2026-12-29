@@ -185,7 +185,7 @@ Both text files are made from the text saved in the DB, so every run writes them
 
 ## Tops
 
-`top_metadata.py` gives the edited video of a "Top 20 goals" (see the [DB](../db/README.md#tops)) its title, description and thumbnail. No LLM writes them: the texts are those of `[metadata.top]` in `settings.toml`. No run of the orchestrator starts it yet: run it with `--job top_metadata`, from the `orchestrator` folder:
+`top_metadata.py` gives the edited video of a "Top 20 goals" (see the [DB](../db/README.md#tops)) its title, description and thumbnail. No LLM writes them: the texts are those of `[metadata.top]` in `settings.toml`. The [orchestrator](../orchestrator/README.md#top-goals) runs it once the video is made. To run only this part, from the `orchestrator` folder:
 
 ```powershell
 .venv-win\Scripts\python run_pipeline.py --job top_metadata

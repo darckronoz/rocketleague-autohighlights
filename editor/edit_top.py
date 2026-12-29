@@ -1,6 +1,7 @@
 """Make the video of the "Top 20 goals" in progress, once every goal has its clips: from the last place to the first,
 each goal's clip from its scorer's view, with the boost HUD, then a transition to its slow-motion replay, and the outro
-after the last one. A card with the goal's place and scorer comes in at its start, and stays small in a corner. It saves when each goal starts, for the description and the chapters.
+after the last one. A card with the goal's place and scorer comes in at its start, and stays small in a corner. It saves
+when each goal starts, for the description and the chapters.
 
 It never picks a top or changes its goals: the renderer does (see render_top.py)."""
 
@@ -30,7 +31,7 @@ from hud import hud_stream, read_boost_timeline
 from media import Cut, EditFailed, HudStream, Layer, Overlay, add_overlays, join
 from overlays import OverlayRenderer, goal_card_query, page_query
 
-RECORD_AGAIN = "Run --job top to record it again."
+RECORD_AGAIN = "Run --job top_record to record it again."
 
 
 class ClipFailed(Exception):
@@ -198,7 +199,7 @@ def not_ready(top: Top | None, clips: Mapping[tuple[int, ClipView], TopClip], ed
         return f"Top {top.number} waits for {counted(top.missing, 'more goal')}."
     missing = sum((goal.event.id, view) not in clips for goal in top.goals for view in ClipView)
     if missing:
-        return f"Top {top.number} waits for {counted(missing, 'clip')}: --job top records them."
+        return f"Top {top.number} waits for {counted(missing, 'clip')}: --job top_record records them."
     if top.edited and (edits_dir / top.video).is_file():
         return f"Top {top.number} is already edited: {edits_dir / top.video}. To edit it again, delete the file."
     return None
@@ -236,6 +237,8 @@ def main() -> None:
                 with work_folder(edits_dir, dest.stem) as work_dir:
                     edited = edit(goals, dest, work_dir, settings)
             except ClipFailed as error:
+                # A failed try of the goal, so one whose clips never work is dropped in the end.
+                tops.add_render_attempt(error.goal.event.id)
                 tops.forget_clip(error.goal.event.id, error.view)
                 sys.exit(f"The {error.view} clip of goal #{top.goals.index(error.goal) + 1} can't be used: {error} "
                          f"{RECORD_AGAIN}")

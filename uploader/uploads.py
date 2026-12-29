@@ -1,22 +1,34 @@
-"""What uploading a video and uploading a short share: the resumable upload, scheduled for the next free slot, the limit
-of uploads in 24 hours, the check of how YouTube's processing went, and what each YouTube error means for the job."""
+"""What uploading a video, a short and a top share: the resumable upload, scheduled for the next free slot, the limit
+of uploads in 24 hours, the thumbnail, the check of how YouTube's processing went, and what each YouTube error means for the job."""
 
+import sys
+import time as clock
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from datetime import UTC, datetime, time, timedelta
 from pathlib import Path
-from typing import Protocol
+from typing import NoReturn, Protocol
 from zoneinfo import ZoneInfo
 
 import requests
 from google.auth.exceptions import RefreshError, TransportError
+from google.auth.transport.requests import AuthorizedSession
 
-from autohighlights_common.jobs import JobExit, counted, exit_job, is_temporary_http_status
+from autohighlights_common.jobs import JobExit, counted, exit_job, is_temporary_http_status, require_env
 from autohighlights_common.settings import UploaderJobSettings, UploaderSettings
 
 from schedule import Schedule
-from youtube import UploadIncomplete, UploadSessionExpired, YouTube, YouTubeError, video_resource
+from youtube import (
+    UploadIncomplete,
+    UploadSessionExpired,
+    YouTube,
+    YouTubeError,
+    authorized_session,
+    video_resource,
+)
 
+# Held while a run lasts: one uploader at a time, so two never pick the same slot.
+JOB_LOCK = "uploader"
 # YouTube refused the title or description: uploading it again would fail the same way.
 METADATA_ERRORS = {"invalidTitle", "invalidDescription"}
 # YouTube's daily API quota, or the channel's upload or thumbnail limit: nothing more goes up until it resets.
@@ -30,18 +42,25 @@ ERROR_HINTS = {
     "forbidden": "Check that the signed-in account owns the channel and that the channel can use custom thumbnails.",
     "insufficientPermissions": "The refresh token lacks a scope the uploader needs. Run authorize.py again "
                                "(see uploader/README.md).",
-}# What max_uploads_in_24_hours counts.
+}
+# thumbnails.set: YouTube refused the image, or no longer has the video.
+INVALID_IMAGE = "invalidImage"
+VIDEO_NOT_FOUND = "videoNotFound"
+# What max_uploads_in_24_hours counts.
 LIMIT_WINDOW = timedelta(hours=24)
 
-# When YouTube got each video and short uploaded after a time, earliest first.
+# When YouTube got each video, short and top uploaded after a time, earliest first.
 RecentUploads = Callable[[datetime], list[datetime]]
 
 
 class Upload(Protocol):
-    """A video or short to upload, and how far its upload got."""
+    """A video, short or top to upload, and how far its upload got."""
 
     @property
     def id(self) -> int: ...
+
+    @property
+    def label(self) -> str: ...
 
     @property
     def title(self) -> str: ...
@@ -57,7 +76,7 @@ class Upload(Protocol):
 
 
 class Processing(Protocol):
-    """A video or short YouTube has, waiting for YouTube to finish processing it."""
+    """A video, short or top YouTube has, waiting for YouTube to finish processing it."""
 
     @property
     def id(self) -> int: ...
@@ -70,7 +89,7 @@ class Processing(Protocol):
 
 
 class Uploads(Protocol):
-    """Where the uploads of the videos, or those of the shorts, are recorded, by ID."""
+    """Where the uploads of the videos, of the shorts or of the tops are recorded, by ID."""
 
     def taken_slots(self, since: datetime) -> set[datetime]: ...
 
@@ -85,6 +104,20 @@ class Uploads(Protocol):
     def mark_uploaded(self, upload_id: int, /) -> None: ...
 
     def mark_upload_failed(self, upload_id: int, error: str, /) -> None: ...
+
+
+class ThumbnailUploads(Uploads, Protocol):
+    """Where those that get a thumbnail are recorded."""
+
+    def mark_thumbnail_set(self, upload_id: int, /) -> None: ...
+
+    def skip_thumbnail(self, upload_id: int, warning: str, /) -> None: ...
+
+
+def sign_in() -> AuthorizedSession:
+    """A session that signs its requests as the channel owner, with the secrets of the environment."""
+    return authorized_session(require_env("YOUTUBE_CLIENT_ID"), require_env("YOUTUBE_CLIENT_SECRET"),
+                              require_env("YOUTUBE_REFRESH_TOKEN"))
 
 
 def youtube_exit(error: YouTubeError) -> JobExit:
@@ -165,6 +198,38 @@ def upload_file(uploads: Uploads, youtube: YouTube, upload: Upload, video: Path,
     youtube_id = youtube.upload(session_uri, video, uploader.upload_retries)
     uploads.set_youtube_video(upload.id, youtube_id)
     return youtube_id, publish_at
+
+
+def fail_upload(uploads: Uploads, upload: Upload, failure: str) -> NoReturn:
+    uploads.mark_upload_failed(upload.id, failure)
+    sys.exit(f"Video {upload.label} marked as failed. {failure}")
+
+
+def set_thumbnail(uploads: ThumbnailUploads, youtube: YouTube, upload: Upload, youtube_id: str, thumbnail: Path,
+                  settings: UploaderSettings, sleep: Callable[[float], None] = clock.sleep) -> str | None:
+    """Give the video its thumbnail. If YouTube refuses the image as many times as the settings try it, the video goes
+    out with one YouTube picks: returns the warning stored with it then. Fails the video if YouTube no longer has it."""
+    tries = settings.thumbnail_tries
+    for attempt in range(1, tries + 1):
+        try:
+            youtube.set_thumbnail(youtube_id, thumbnail)
+        except YouTubeError as error:
+            if error.reason == VIDEO_NOT_FOUND:
+                fail_upload(uploads, upload, f"YouTube no longer has it: {error}")
+            if error.reason != INVALID_IMAGE:
+                raise
+            refused = error
+        else:
+            uploads.mark_thumbnail_set(upload.id)
+            return None
+        if attempt < tries:
+            print(f"Retrying: YouTube refused the thumbnail: {refused}. Try {attempt + 1} of {tries} in "
+                  f"{settings.thumbnail_retry_seconds} s.", flush=True)
+            sleep(settings.thumbnail_retry_seconds)
+    warning = (f"YouTube refused the thumbnail {counted(tries, 'time')}, so the video goes public with one YouTube "
+               f"picks: {refused}")
+    uploads.skip_thumbnail(upload.id, warning)
+    return warning
 
 
 def confirm_processing(uploads: Uploads, youtube: YouTube) -> int:

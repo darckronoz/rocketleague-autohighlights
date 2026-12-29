@@ -2,6 +2,7 @@
 
 from collections import Counter
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import datetime, timezone
 from http import HTTPStatus
 from pathlib import Path
@@ -28,7 +29,7 @@ from bakkesmod import LoadedReplay
 from errors import ReplayFailed, ReplayRejected, SetupError
 from events import ReplayGoal, ReplayGoals
 from obs import FrameStats
-from render_top import TopRecorder
+from render_top import TooManyFailures, TopRecorder
 from segments import Clip, Segment
 from video_log import FrameTick, FrameTime
 
@@ -56,8 +57,8 @@ class FakeTops:
         self.saved: dict = {}
         self.attempts: Counter[int] = Counter()
 
-    def next_top(self, goal_count: int, listed) -> Top:
-        goals = [each for each in self.goals if each.event.id not in self.dropped]
+    def next_top(self, goal_count: int, goals_to_pick_from: int, listed) -> Top:
+        goals = [replace(each, render_attempts=self.attempts[each.event.id]) for each in self.goals if each.event.id not in self.dropped]
         return Top(1, 1, self.goal_count, tuple(goals[:self.goal_count]), tuple(goals[self.goal_count:]))
 
     def clips(self, top_id: int) -> dict:
@@ -339,6 +340,41 @@ def test_a_goal_the_replay_does_not_have_as_saved_is_dropped_at_once(renders, ga
     assert set(tops.saved) == both(goal(1), goal(1, 3)) and not tops.attempts
 
 
+def test_a_goal_whose_clips_the_editor_could_never_use_gives_its_place_to_the_next_one(renders, game):
+    tops = FakeTops(goal(1), goal(2), goal(3), goal_count=2)
+    recorder(tops, game, renders).record()
+    # What the editor does with a clip it can't use, up to the goal's last try.
+    tops.attempts[101] = SETTINGS.renderer.max_attempts
+    del tops.saved[101, REPLAY]
+    game.recorded = []
+
+    recorder(tops, game, renders).record()
+
+    assert tops.dropped == {101: "None of its 3 recordings could be used."}
+    assert game.recorded == [(3, 100, "tom"), (3, 100, "director")]
+
+
+def test_the_job_gives_up_once_too_many_recordings_failed_for_good(renders, game):
+    """A replay that never loads counts once, whatever its goals."""
+    game.load_error = ReplayFailed("The replay did not start.")
+    tops = FakeTops(goal(1), goal(1, 2), *(goal(match) for match in range(2, 9)), goal_count=2)
+
+    with pytest.raises(TooManyFailures, match="^3 recordings failed for good"):
+        recorder(tops, game, renders).record()
+
+    assert set(tops.dropped) == {101, 102, 201, 301}
+
+
+def test_replays_that_are_gone_never_make_the_job_give_up(renders, game):
+    session = FakeSession()
+    session.statuses |= {f"https://example/{match}": HTTPStatus.NOT_FOUND for match in range(1, 6)}
+    tops = FakeTops(*(goal(match) for match in range(1, 7)), goal_count=1)
+
+    assert recorder(tops, game, renders, session).record().complete
+
+    assert len(tops.dropped) == 5
+
+
 def test_the_free_space_asked_for_follows_the_clips_left(renders, game):
     job = recorder(FakeTops(*(goal(match) for match in range(20)), goal_count=20), game, renders)
     pending = job.pending(job.next_top())
@@ -353,7 +389,7 @@ def test_without_a_top_due_neither_the_game_nor_obs_is_used(renders, monkeypatch
     monkeypatch.setenv("POSTGRES_HOST_PORT", "5432")
     monkeypatch.setenv(RendererJobSettings.ENV, SETTINGS.model_dump_json())
     monkeypatch.setattr("sys.argv", ["render_top.py"])
-    tops = SimpleNamespace(next_top=lambda count, listed: None, count_usable_goals=lambda: 7,
+    tops = SimpleNamespace(next_top=lambda count, pick_from, listed: None, count_usable_goals=lambda: 7,
                            __enter__=None, __exit__=None)
 
     class Opened:
@@ -365,4 +401,4 @@ def test_without_a_top_due_neither_the_game_nor_obs_is_used(renders, monkeypatch
 
     render_top.main()
 
-    assert capsys.readouterr().out == "No top is due: 7 of 20 goals wait for one.\n"
+    assert capsys.readouterr().out == "No top is due: 7 of 80 goals wait for one.\n"

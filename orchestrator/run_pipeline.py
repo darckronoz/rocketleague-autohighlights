@@ -30,7 +30,7 @@ from autohighlights_common.matches import MatchStatus
 from autohighlights_common.videos import VideoQueue
 
 from popups import Answer, Buttons
-from readiness import CHECK, CHECKS, check_docker, check_ready, start_llm
+from readiness import CHECK, CHECKS, check_docker, check_ready, run_checks, start_llm
 from settings import (
     ENV_FILE,
     Settings,
@@ -69,6 +69,19 @@ from stages import (
 )
 from status import Mode, Progress, RunResult, status_file, write_result
 from steps import RunStopped, Step, compose_step, job_step, renderer_step, run_step, run_steps, start_step, stopped
+from tops import (
+    TOP,
+    TOP_EDIT,
+    TOP_METADATA,
+    TOP_RECORD,
+    TOP_UPLOAD,
+    follow_tops,
+    log_goals_waiting,
+    make_top,
+    recount_tops,
+    summarize_tops,
+    top_step,
+)
 
 LOG_FORMAT = "%(asctime)s %(message)s"
 LOG_DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
@@ -96,24 +109,9 @@ STAGES = (
 PROCESSING_CHECK = job_step("uploader", "Checking which uploads YouTube finished processing")
 CLEAN = job_step("cleaner", "Cleaning the files that are no longer needed")
 SCRAPER = "scraper"
-TOP = "top"
-TOP_SCRIPT = "render_top.py"
-TOP_EDIT = "top_edit"
-TOP_METADATA = "top_metadata"
-# The Docker job and its script that do each part of the tops.
-TOP_JOBS = {TOP_EDIT: ("editor", "edit_top.py"), TOP_METADATA: (METADATA, "top_metadata.py")}
-
-
-def top_step(name: str, description: str, *args: str) -> Step:
-    """One run of the script of `name`, one of TOP_JOBS, with `args` added to its command line."""
-    job, script = TOP_JOBS[name]
-    return replace(job_step(job, description, "python", script, *args), name=name)
-
-
 # The step of one run of each job for --job, as the pipeline runs it, and of its check. The scraper's takes --count.
-# The shorts' three do only a job's part of the shorts: in a run, the edit stage makes the shorts. The tops' three
-# record the clips of a "Top 20 goals" video, make it, and give it its title, description and thumbnail, which no run
-# does yet.
+# The shorts' three do only a job's part of the shorts: in a run, the edit stage makes the shorts. The tops' four each
+# do a part of the next "Top 20 goals" video: --job top does them all.
 JOB_STEPS = {
     stage.step.name: replace(stage.step, description=f"{stage.step.description} the next {stage.queue.noun}")
     for stage in STAGES
@@ -122,19 +120,23 @@ JOB_STEPS = {
     SHORTS: shorts_step(SHORTS, "Making the shorts of the next video"),
     SHORTS_METADATA: shorts_step(SHORTS_METADATA, "Packaging the next short"),
     SHORTS_UPLOAD: shorts_step(SHORTS_UPLOAD, "Uploading the next short"),
-    TOP: renderer_step("Recording the clips of the next top", name=TOP, script=TOP_SCRIPT),
+    TOP_RECORD: top_step(TOP_RECORD, "Recording the clips of the next top"),
     TOP_EDIT: top_step(TOP_EDIT, "Editing the top in progress"),
     TOP_METADATA: top_step(TOP_METADATA, "Making the thumbnail and title for the top in progress"),
+    TOP_UPLOAD: top_step(TOP_UPLOAD, "Uploading the top in progress"),
+}
+TOP_CHECKS = {
+    TOP_RECORD: top_step(TOP_RECORD, "Checking the renderer for the tops", CHECK),
+    TOP_EDIT: top_step(TOP_EDIT, "Checking the editor for the tops", CHECK),
+    TOP_METADATA: top_step(TOP_METADATA, "Checking the metadata job for the tops", CHECK),
+    TOP_UPLOAD: top_step(TOP_UPLOAD, "Checking the uploader for the tops", CHECK),
 }
 JOB_CHECKS = {step.name: step for step in CHECKS} | {
     SHORTS: shorts_step(SHORTS, "Checking the editor for the shorts only", CHECK),
     SHORTS_METADATA: shorts_step(SHORTS_METADATA, "Checking the metadata job for the shorts only", CHECK),
     SHORTS_UPLOAD: shorts_step(SHORTS_UPLOAD, "Checking the uploader for the shorts only", CHECK),
-    TOP: renderer_step("Checking the renderer for the tops", CHECK, name=TOP, script=TOP_SCRIPT),
-    TOP_EDIT: top_step(TOP_EDIT, "Checking the editor for the tops", CHECK),
-    TOP_METADATA: top_step(TOP_METADATA, "Checking the metadata job for the tops", CHECK),
-}
-JOBS = tuple(JOB_CHECKS)
+} | TOP_CHECKS
+JOBS = (*JOB_CHECKS, TOP)
 
 
 def scrape_step(count: int) -> Step:
@@ -188,10 +190,13 @@ def open_log(folder: Path, day: date) -> Iterator[logging.Logger]:
 
 
 def clean_up(run: Run) -> None:
-    """Mark uploaded the videos and shorts YouTube finished processing, unless uploads are paused, and stop counting the
-    videos it could not process. Then delete the files that are no longer needed. Raises RunStopped if a step fails."""
+    """Mark uploaded the videos, shorts and tops YouTube finished processing, unless uploads are paused, and stop
+    counting the videos and tops it could not process. Then delete the files that are no longer needed. Raises
+    RunStopped if a step fails."""
+    follow_tops(run)
     if not run.uploads_paused:
         check_processing(PROCESSING_CHECK, run)
+    recount_tops(run)
     if uploads := upload_result(run):
         recount_unprocessed(uploads, run)
     run_or_stop(CLEAN, run)
@@ -233,9 +238,9 @@ def upload_result(run: Run) -> StageResult | None:
 
 
 def videos_made(run: Run) -> int:
-    """How many videos the run put on YouTube, with their thumbnail, that YouTube didn't fail to process."""
+    """How many videos and tops the run put on YouTube, with their thumbnail, that YouTube didn't fail to process."""
     uploads = upload_result(run)
-    return uploads.done if uploads else 0
+    return (uploads.done if uploads else 0) + len(run.tops.made)
 
 
 def fill_batch(size: int, run: Run) -> list[int]:
@@ -284,11 +289,25 @@ def why_no_more_batches(run: Run) -> str | None:
     return None
 
 
+def make_due_top(run: Run) -> bool:
+    """With tops on, `make_top`, then upload the ready shorts and clean up, as after a batch. Returns whether the run
+    looks again at what to do next: YouTube got the top, or takes no more uploads for now."""
+    if not run.top.enabled:
+        return False
+    paused = run.uploads_paused
+    if not make_top(run):
+        return run.uploads_paused != paused
+    upload_shorts_after_video(run)
+    clean_up(run)
+    return True
+
+
 def run_batches(videos: int, batch_size: int, run: Run) -> None:
     """Package the shorts earlier runs left, clean up what else they left and ask about the videos waiting for the
     user. Then take batches of up to `batch_size` videos through the stages, cleaning up after each, until `videos`
-    videos are on YouTube. The videos in progress count toward them and go first, and a later batch makes up for each
-    one that failed or lost a match. The shorts go up after the videos, and never count toward them.
+    videos are on YouTube. A top that is due is made before the next batch, and counts as one video. The videos in
+    progress count too and go first, and a later batch makes up for each one that failed or lost a match. The shorts go
+    up after the videos, and never count toward them.
 
     The run makes fewer videos, and tells the user why at the end, if the scraper runs out of replays, or once a
     batch sets a video aside for the user or pauses uploads. Raises RunStopped if the run can't go on, and after the
@@ -299,6 +318,9 @@ def run_batches(videos: int, batch_size: int, run: Run) -> None:
     ask_about_waiting(run)
     batch, short_because = 0, None
     while short_because is None and (made := videos_made(run)) < videos:
+        if make_due_top(run):
+            short_because = why_no_more_batches(run)
+            continue
         batch += 1
         run.progress.batch(batch)
         run.log.info("Batch %d: %d of %s on YouTube so far.", batch, made, counted(videos, "video"))
@@ -335,6 +357,7 @@ def use_settings(run: Run, raw_settings: Mapping[str, Any], videos_argument: str
     settings, videos = run_settings(raw_settings, videos_argument, run.dotenv_keys)
     run.settings = settings.run
     run.shorts_enabled = settings.shorts.enabled
+    run.top = settings.top
     run.environ.update(job_environment(settings))
     return videos
 
@@ -422,6 +445,24 @@ def run_one_job(run: Run, raw_settings: Mapping[str, Any], step: Step, check_onl
     return with_run_lock(run, raw_settings, None, mode(check_only, step.name), work, busy, step.name)
 
 
+def run_top_job(run: Run, raw_settings: Mapping[str, Any], check_only: bool = False) -> bool:
+    """For developers: with the settings checked, Docker running and the DB started, unless another run is in progress,
+    make the top in progress, or the next one if it is due, as a run does, whatever top.enabled. With `check_only`,
+    only make sure its four jobs are ready. Returns whether YouTube got it, or none was due."""
+
+    def work(_: int) -> None:
+        if check_only:
+            run_checks(run, tuple(TOP_CHECKS.values()))
+        elif not make_top(run):
+            lost = next((note.reason for note in run.tops.failed), None)
+            if reason := run.tops.set_aside or run.uploads_paused or lost:
+                raise RunStopped(reason)
+            log_goals_waiting(run)
+
+    busy = "Running a job now would get in its way."
+    return with_run_lock(run, raw_settings, None, mode(check_only, TOP), work, busy, TOP)
+
+
 def run_stopped(run: Run, reason: str, name: str = "run") -> bool:
     """Log why the run, or the check with `name` "check", stopped, and put it first among what to tell the user.
     Returns False, as it failed."""
@@ -470,7 +511,7 @@ def parse_arguments(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--job", choices=JOBS,
         help="for developers: run only this job, once, with the settings of settings.toml, as the pipeline runs it, "
-             "without trying it again; with --check, only its check",
+             "without trying it again; top makes a whole top, trying again as a run does; with --check, only its check",
     )
     parser.add_argument("--count", metavar="N", help="with --job scraper: how many videos to find replays for")
     parser.add_argument("--result", metavar="FILE", type=Path,
@@ -534,7 +575,9 @@ def main() -> None:
                       progress=progress, dotenv_keys=tuple(dotenv_values(ENV_FILE)))
             log.info("%s started.", name)
             try:
-                if arguments.job:
+                if arguments.job == TOP:
+                    succeeded = run_top_job(run, raw_settings, arguments.check)
+                elif arguments.job:
                     step = job_run_step(arguments.job, arguments.count, arguments.check)
                     succeeded = run_one_job(run, raw_settings, step, arguments.check)
                 else:
@@ -545,6 +588,7 @@ def main() -> None:
                 sys.exit(INTERRUPTED_EXIT_CODE)
             log_summary(run)
             summarize_shorts(run)
+            summarize_tops(run)
             if succeeded:
                 log.info("%s finished in %s.", name, timedelta(seconds=round(time.monotonic() - started)))
             if not arguments.job:

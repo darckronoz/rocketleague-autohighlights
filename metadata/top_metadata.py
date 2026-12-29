@@ -125,7 +125,7 @@ def not_ready(top: Top | None, clips: Mapping[ClipView, TopClip], thumbnails_dir
         return (f"Top {top.number} already has its title, description and thumbnail: {thumbnails_dir / top.thumbnail}. "
                 "To make them again, delete the file.")
     if len(clips) < len(ClipView):
-        return f"Top {top.number} waits for the clips of its best goal: --job top records them."
+        return f"Top {top.number} waits for the clips of its best goal: --job top_record records them."
     return None
 
 
@@ -154,7 +154,7 @@ def main() -> None:
             replay = renders_dir / clip.video
             if not replay.is_file():
                 exit_job(JobExit.SETUP, f"The replay of goal #1 was not found: {replay}. Check folders.renders in "
-                                        "settings.toml. If the file is gone, run --job top to record it again.")
+                                        "settings.toml. If the file is gone, run --job top_record to record it again.")
 
             started = time.monotonic()
             thumbnail = thumbnails_dir / f"top-{top.id}{THUMBNAIL_SUFFIX}"

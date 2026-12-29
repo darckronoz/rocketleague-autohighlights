@@ -571,6 +571,12 @@ def test_a_top_has_enough_goals_for_youtube_s_chapters():
         "goals: Input should be greater than or equal to 3"]
 
 
+def test_a_top_picks_its_goals_from_at_least_as_many_as_it_shows():
+    assert TopSettings.model_validate(example("top") | {"goals": 20, "goals_to_pick_from": 20}).goals_to_pick_from == 20
+    assert "goals_to_pick_from (19) must be at least goals (20)" in problems(
+        TopSettings, example("top") | {"goals": 20, "goals_to_pick_from": 19})[0]
+
+
 @pytest.mark.parametrize("change, error", [
     ({"replay_seconds_before_hit": 0}, "replay_seconds_before_hit: Input should be greater than 0"),
     ({"replay_seconds_before_hit": 8.5}, "replay_seconds_before_hit: Input should be less than or equal to 8"),

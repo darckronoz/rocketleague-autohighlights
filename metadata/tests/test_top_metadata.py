@@ -164,7 +164,7 @@ def test_a_top_that_is_not_ready_says_what_it_waits_for(tmp_path):
     assert not_ready(replace(TOP, goals=(*TOP.goals[:2], goal(14, "new", None))), CLIPS, tmp_path) == waits_for_video
     for view in ClipView:
         assert not_ready(TOP, {view: CLIPS[view]}, tmp_path) == (
-            "Top 7 waits for the clips of its best goal: --job top records them.")
+            "Top 7 waits for the clips of its best goal: --job top_record records them.")
     assert not_ready(TOP, CLIPS, tmp_path) is None
     # Without its thumbnail's file, it is made again.
     assert not_ready(done, CLIPS, tmp_path) is None

@@ -1,7 +1,8 @@
 """The "Top 20 goals" videos, each one made of the best goals of the uploaded videos, as the `tops` and `top_goals`
 tables store them."""
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime
 from enum import StrEnum
@@ -10,6 +11,7 @@ from uuid import UUID
 from autohighlights_common.database import Database
 from autohighlights_common.highlights import EVENT_COLUMNS, EventType, ReplayEvent, to_event
 from autohighlights_common.matches import Account, MatchPlayer, MatchStatus, Player, shown_name, shown_players
+from autohighlights_common.repository import taken_slots
 from autohighlights_common.videos import VideoStatus
 
 # Held while a top is picked or filled, so two processes never do it at once.
@@ -32,7 +34,7 @@ USABLE_GOALS = f"""
 """
 
 
-# The columns `_to_goal` reads after a goal's popularity and its start.
+# The columns `_to_goal` reads after a goal's popularity, its start and its failed tries.
 GOAL_COLUMNS = ("matches.id, matches.ballchasing_id, matches.download_url, matches.played_at, matches.replay_players, "
                 f"videos.player, {EVENT_COLUMNS}")
 
@@ -78,6 +80,8 @@ class TopGoal:
     players: tuple[MatchPlayer, ...] = ()
     recorded: Player | None = None
     start_seconds: float | None = None
+    # How many times recording it failed.
+    render_attempts: int = 0
 
     def __post_init__(self) -> None:
         if self.event.score is None or self.event.id is None:
@@ -115,6 +119,106 @@ class Top:
         """Whether its video shows every goal that has a place now. A goal dropped since gave its place to one that the
         video lacks."""
         return self.video is not None and all(goal.start_seconds is not None for goal in self.goals)
+
+
+class TopStep(StrEnum):
+    """What a top needs next, in order."""
+
+    RECORD = "record"
+    EDIT = "edit"
+    METADATA = "metadata"
+    UPLOAD = "upload"
+
+
+@dataclass(frozen=True)
+class TopProgress:
+    """The top to work on, and how far it is: each run of a job that gets it further changes at least one of these. `id`
+    is None while the top is due but not picked yet."""
+
+    number: int
+    step: TopStep
+    id: int | None = None
+    # The clips that the goals with a place lack.
+    missing_clips: int = 0
+    # The failed tries at recording its goals, and the goals dropped.
+    failed_tries: int = 0
+    dropped: int = 0
+    # Whether YouTube has it, and it only lacks its thumbnail.
+    on_youtube: bool = False
+
+
+@dataclass(frozen=True)
+class TopUpload:
+    """A top with its video, title, description and thumbnail, and how far its upload got, as a PendingUpload."""
+
+    id: int
+    number: int
+    title: str
+    description: str
+    # File names in folders.edits and folders.thumbnails.
+    video: str
+    thumbnail: str
+    publish_at: datetime | None = None
+    session_uri: str | None = None
+    youtube_id: str | None = None
+
+    @property
+    def label(self) -> str:
+        return top_label(self.number)
+
+
+@dataclass(frozen=True)
+class ProcessingTop:
+    """A top that YouTube has, with its thumbnail, waiting for YouTube to finish processing it."""
+
+    id: int
+    number: int
+    youtube_id: str
+
+    @property
+    def label(self) -> str:
+        return top_label(self.number)
+
+
+@dataclass(frozen=True)
+class FinishedTop:
+    """A top YouTube finished processing, or could not process, whose files nothing needs any more. `clips` are the
+    file names recorded of its goals, dropped or not, in folders.renders."""
+
+    id: int
+    number: int
+    failed: bool
+    clips: tuple[str, ...]
+    video: str
+    thumbnail: str
+
+    @property
+    def label(self) -> str:
+        return top_label(self.number)
+
+
+@dataclass(frozen=True)
+class TopCounts:
+    """How many goals wait for a top, and how many tops YouTube is processing, has, or could not process."""
+
+    usable_goals: int
+    processing: int
+    uploaded: int
+    failed: int
+
+
+def top_label(number: int) -> str:
+    return f"top {number}"
+
+
+def clip_prefix(top_id: int) -> str:
+    """What the name of every clip file of the top starts with."""
+    return f"top{top_id}-"
+
+
+def clip_stem(top_id: int, event_id: int, view: ClipView) -> str:
+    """The name of the files of a goal's clip, without their suffix."""
+    return f"{clip_prefix(top_id)}{event_id}-{view}"
 
 
 def best_goals_first(goals: Iterable[TopGoal]) -> list[TopGoal]:
@@ -197,14 +301,14 @@ class TopRepository(Database):
         goals = best_goals_first(self._goals_of(top_id))
         return Top(top_id, number, goal_count, tuple(goals[:goal_count]), tuple(goals[goal_count:]), *made)
 
-    def next_top(self, goal_count: int, listed: Sequence[Player]) -> Top | None:
+    def next_top(self, goal_count: int, goals_to_pick_from: int, listed: Sequence[Player]) -> Top | None:
         """The top to make now, or None if none is due.
 
         The unfinished one, if any, keeps its goals, whatever `goal_count` and `listed` are now. If it lacks some, it
         takes only as many of the best usable goals, so it is complete unless there are too few.
 
-        Otherwise, once `goal_count` goals are usable, a new top with all of them: the best ones have a place, and the
-        rest are its replacements, which no later top takes. `listed` is the scraper's list, the most popular player
+        Otherwise, once `goals_to_pick_from` goals are usable, a new top with all of them: the best `goal_count` have a
+        place, and the rest are its replacements, which no later top takes. `listed` is the scraper's list, the most popular player
         first."""
         with self._connection.transaction():
             self._connection.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (PICK_LOCK,))
@@ -214,7 +318,7 @@ class TopRepository(Database):
             usable = best_goals_first(self._usable_goals(listed))
             if top is not None:
                 self._add_goals(top.id, usable[:top.missing])
-            elif len(usable) >= goal_count:
+            elif len(usable) >= max(goal_count, goals_to_pick_from):
                 top_id = self._connection.execute(
                     "INSERT INTO tops (number, goal_count) SELECT coalesce(max(number), 0) + 1, %s FROM tops "
                     "RETURNING id",
@@ -222,6 +326,35 @@ class TopRepository(Database):
                 ).fetchone()[0]
                 self._add_goals(top_id, usable)
             return self.unfinished_top()
+
+    def progress(self, goals_to_pick_from: int) -> TopProgress | None:
+        """What the top to work on needs next, or None if none is due, or if the unfinished one waits for more goals. A
+        top YouTube has without its thumbnail comes first."""
+        row = self._connection.execute(
+            "SELECT number, id FROM tops WHERE uploaded_at IS NOT NULL AND NOT thumbnail_set AND error IS NULL "
+            "ORDER BY id LIMIT 1").fetchone()
+        if row is not None:
+            return TopProgress(row[0], TopStep.UPLOAD, row[1], on_youtube=True)
+        top = self.unfinished_top()
+        if top is None:
+            if self.count_usable_goals() < goals_to_pick_from:
+                return None
+            number = self._connection.execute("SELECT coalesce(max(number), 0) + 1 FROM tops").fetchone()[0]
+            return TopProgress(number, TopStep.RECORD)
+        clips = self.clips(top.id)
+        missing = sum((goal.event.id, view) not in clips for goal in top.goals for view in ClipView)
+        if missing or not top.complete:
+            step = TopStep.RECORD
+            if not missing and not self.count_usable_goals():
+                return None
+        elif not top.edited:
+            step = TopStep.EDIT
+        else:
+            step = TopStep.METADATA if top.title is None else TopStep.UPLOAD
+        tries, dropped = self._connection.execute(
+            "SELECT coalesce(sum(render_attempts), 0), count(drop_reason) FROM top_goals WHERE top_id = %s",
+            (top.id,)).fetchone()
+        return TopProgress(top.number, step, top.id, missing, tries, dropped)
 
     def drop_goal(self, top_id: int, event_id: int, reason: str) -> None:
         """Take a goal that can't be used out of the unfinished top, and say why: the next one takes its place, and
@@ -295,12 +428,12 @@ class TopRepository(Database):
     def mark_edited(self, top_id: int, video: str, starts: Mapping[int, float]) -> None:
         """Save the unfinished top's edited video, as its file name in folders.edits, and when each goal it shows
         starts in it, in seconds, by the goal's event ID. They replace those of an earlier edit, whose title,
-        description and thumbnail are forgotten. Raises LookupError unless the top is unfinished and has every one of
+        description, thumbnail and upload in progress are forgotten. Raises LookupError unless the top is unfinished and has every one of
         the goals."""
         with self._connection.transaction():
             updated = self._connection.execute(
-                "UPDATE tops SET video = %s, title = NULL, description = NULL, thumbnail = NULL "
-                "WHERE id = %s AND uploaded_at IS NULL", (video, top_id),
+                "UPDATE tops SET video = %s, title = NULL, description = NULL, thumbnail = NULL, "
+                "publish_at = NULL, upload_session_uri = NULL WHERE id = %s AND uploaded_at IS NULL", (video, top_id),
             ).rowcount
             if updated != 1:
                 raise LookupError(f"Top {top_id} does not exist or is already uploaded.")
@@ -323,25 +456,130 @@ class TopRepository(Database):
         if updated != 1:
             raise LookupError(f"Top {top_id} does not exist, has no video or is already uploaded.")
 
+    # --- The uploader, which uses the methods MatchRepository has for the videos ---
+
+    def next_upload(self) -> TopUpload | None:
+        """The top to upload, or to give its thumbnail, which comes first."""
+        top = self.unfinished_top()
+        row = self._connection.execute(
+            """
+            SELECT id, number, title, description, video, thumbnail, publish_at, upload_session_uri, youtube_video_id
+            FROM tops
+            WHERE title IS NOT NULL AND NOT thumbnail_set AND error IS NULL AND (uploaded_at IS NOT NULL OR id = %s)
+            ORDER BY id
+            LIMIT 1
+            """,
+            (top.id if top and top.complete and top.edited else None,),
+        ).fetchone()
+        return TopUpload(*row) if row else None
+
+    def taken_slots(self, since: datetime) -> set[datetime]:
+        """The publish times reserved at or after `since`, for the tops and for the videos, which share their slots."""
+        return taken_slots(self._connection, since)
+
+    def start_upload(self, top_id: int, publish_at: datetime, session_uri: str) -> None:
+        self._update_top(top_id, "uploaded_at IS NULL", "publish_at = %s, upload_session_uri = %s", publish_at,
+                         session_uri)
+
+    def reset_upload(self, top_id: int) -> None:
+        """Forget an upload session that YouTube never finished, and free its slot."""
+        self._update_top(top_id, "uploaded_at IS NULL", "publish_at = NULL, upload_session_uri = NULL")
+
+    def set_youtube_video(self, top_id: int, youtube_id: str) -> None:
+        """Record that YouTube has the top, so it can't change any more and the next one can be picked."""
+        self._update_top(top_id, "uploaded_at IS NULL",
+                         "youtube_video_id = %s, upload_session_uri = NULL, uploaded_at = now()", youtube_id)
+
+    def mark_thumbnail_set(self, top_id: int) -> None:
+        self._update_top(top_id, "uploaded_at IS NOT NULL", "thumbnail_set = true")
+
+    def skip_thumbnail(self, top_id: int, warning: str) -> None:
+        """Record that the top goes out without its thumbnail, which YouTube refused, and why."""
+        self._update_top(top_id, "uploaded_at IS NOT NULL", "thumbnail_set = true, warning = %s", warning)
+
+    def forget_metadata(self, top_id: int) -> None:
+        """Forget the title, description and thumbnail, so the metadata job makes them again."""
+        self._update_top(top_id, "uploaded_at IS NULL", "title = NULL, description = NULL, thumbnail = NULL")
+
+    def processing_uploads(self) -> list[ProcessingTop]:
+        """The tops YouTube has with their thumbnail and hasn't finished processing, oldest first."""
+        rows = self._connection.execute(
+            "SELECT id, number, youtube_video_id FROM tops "
+            "WHERE thumbnail_set AND processed_at IS NULL AND error IS NULL ORDER BY id").fetchall()
+        return [ProcessingTop(*row) for row in rows]
+
     def mark_uploaded(self, top_id: int) -> None:
-        """Record that YouTube has the top, so the next one can be picked. Raises LookupError unless it is
-        unfinished."""
-        updated = self._connection.execute(
-            "UPDATE tops SET uploaded_at = now() WHERE id = %s AND uploaded_at IS NULL", (top_id,),
-        ).rowcount
+        """Record that YouTube processed the top, so its files aren't needed any more."""
+        self._update_top(top_id, "uploaded_at IS NOT NULL AND error IS NULL", "processed_at = now()")
+
+    def mark_upload_failed(self, top_id: int, error: str) -> None:
+        """Record that YouTube lost the top or couldn't process it, and why, and free its publish slot. Its goals
+        and its number stay used."""
+        self._update_top(top_id, "uploaded_at IS NOT NULL AND processed_at IS NULL", "error = %s, publish_at = NULL",
+                         error)
+
+    # --- The cleaner ---
+
+    @contextmanager
+    def claim_finished(self) -> Iterator[FinishedTop | None]:
+        """Lock the next top whose files can go for the duration of the block, or yield None if there is none."""
+        with self._connection.transaction():
+            row = self._connection.execute(
+                """
+                SELECT id, number, error IS NOT NULL, video, thumbnail FROM tops
+                WHERE (processed_at IS NOT NULL OR error IS NOT NULL) AND cleaned_at IS NULL
+                ORDER BY id LIMIT 1
+                FOR UPDATE SKIP LOCKED
+                """).fetchone()
+            if row is None:
+                yield None
+                return
+            top_id, number, failed, video, thumbnail = row
+            files = tuple(name for clip in self.clips(top_id).values() for name in (clip.video, clip.boost) if name)
+            yield FinishedTop(top_id, number, failed, files, video, thumbnail)
+
+    def mark_cleaned(self, top_id: int) -> None:
+        self._update_top(top_id, "cleaned_at IS NULL", "cleaned_at = now()")
+
+    # --- The orchestrator ---
+
+    def upload_errors(self, top_ids: Iterable[int]) -> dict[int, tuple[int, str]]:
+        """Of the tops given, those YouTube lost or could not process: their number and why, by ID."""
+        rows = self._connection.execute(
+            "SELECT id, number, error FROM tops WHERE id = ANY(%s) AND error IS NOT NULL ORDER BY id",
+            (list(top_ids),)).fetchall()
+        return {top_id: (number, error) for top_id, number, error in rows}
+
+    def warning_of(self, top_id: int) -> str | None:
+        """Why the top went out without its thumbnail, if it did."""
+        row = self._connection.execute("SELECT warning FROM tops WHERE id = %s", (top_id,)).fetchone()
+        return row[0] if row else None
+
+    def top_counts(self) -> TopCounts:
+        processing, uploaded, failed = self._connection.execute(
+            """
+            SELECT count(*) FILTER (WHERE processed_at IS NULL AND error IS NULL), count(processed_at), count(error)
+            FROM tops WHERE thumbnail_set OR error IS NOT NULL
+            """).fetchone()
+        return TopCounts(self.count_usable_goals(), processing, uploaded, failed)
+
+    def _update_top(self, top_id: int, state: str, changes: str, *params) -> None:
+        """Raises LookupError unless the top is in `state`, a condition on its columns."""
+        updated = self._connection.execute(f"UPDATE tops SET {changes} WHERE id = %s AND {state}",
+                                           (*params, top_id)).rowcount
         if updated != 1:
-            raise LookupError(f"Top {top_id} does not exist or is already uploaded.")
+            raise LookupError(f"Top {top_id} does not exist, or its upload is not at that point.")
 
     def _usable_goals(self, listed: Sequence[Player]) -> list[TopGoal]:
         rows = self._connection.execute(f"SELECT {GOAL_COLUMNS} {USABLE_GOALS}").fetchall()
-        goals = [_to_goal(None, None, *row) for row in rows]
+        goals = [_to_goal(None, None, 0, *row) for row in rows]
         return [replace(goal, popularity=popularity_of(goal.event, goal.recorded, listed)) for goal in goals]
 
     def _goals_of(self, top_id: int) -> list[TopGoal]:
         """The top's goals that weren't dropped."""
         rows = self._connection.execute(
             f"""
-            SELECT top_goals.popularity, top_goals.start_seconds, {GOAL_COLUMNS}
+            SELECT top_goals.popularity, top_goals.start_seconds, top_goals.render_attempts, {GOAL_COLUMNS}
             FROM top_goals
             JOIN replay_events ON replay_events.id = top_goals.event_id
             JOIN matches ON matches.id = replay_events.match_id
@@ -358,9 +596,9 @@ class TopRepository(Database):
                                [(top_id, goal.event.id, goal.popularity) for goal in goals])
 
 
-def _to_goal(popularity: int | None, start_seconds: float | None, match_id: int, ballchasing_id: UUID,
-             download_url: str, played_at: datetime, players: list[dict] | None, recorded: dict | None,
+def _to_goal(popularity: int | None, start_seconds: float | None, render_attempts: int, match_id: int,
+             ballchasing_id: UUID, download_url: str, played_at: datetime, players: list[dict] | None, recorded: dict | None,
              *event) -> TopGoal:
     return TopGoal(to_event(*event), match_id, ballchasing_id, download_url, played_at, popularity,
                    tuple(MatchPlayer.from_dict(player) for player in players or ()),
-                   Player.from_dict(recorded) if recorded else None, start_seconds)
+                   Player.from_dict(recorded) if recorded else None, start_seconds, render_attempts)

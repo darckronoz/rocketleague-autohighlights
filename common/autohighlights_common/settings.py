@@ -411,14 +411,26 @@ class ShortsSettings(Section):
 class TopSettings(Section):
     """The "Top 20 goals" videos, made of the best goals of the uploaded videos."""
 
-    # How many goals a top has. It is picked once this many wait for one.
+    # Whether the runs make tops.
+    enabled: bool
+    # How many goals a top has.
     goals: Annotated[int, Field(ge=MIN_CHAPTERS)]
+    # A top is picked once this many goals wait for one.
+    goals_to_pick_from: PositiveInt
+    # A run leaves the top for the next one once this many of its recordings failed for good.
+    max_failed_goals: PositiveInt
     # How much play the clip from the scorer's view shows before the goal.
     seconds_before: Annotated[float, Field(ge=5, le=60)]
     # How much play the replay shows before the scorer's last hit, or before the goal if that hit isn't known.
     replay_seconds_before_hit: Annotated[float, Field(gt=0, le=8)]
     # The replay is in slow motion this long before and after that hit, and before and after the goal.
     slow_seconds_around: Annotated[float, Field(gt=0, le=2)]
+
+    @model_validator(mode="after")
+    def enough_to_pick_from(self) -> Self:
+        if self.goals_to_pick_from < self.goals:
+            raise ValueError(f"goals_to_pick_from ({self.goals_to_pick_from}) must be at least goals ({self.goals})")
+        return self
 
 
 class MomentRules(Section):
